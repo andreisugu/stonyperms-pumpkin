@@ -1,5 +1,12 @@
 # Parity with the Paper / Fabric bridge
 
+> **Generated file — do not edit by hand.** Every row below comes from
+> [`parity.toml`](../parity.toml), the machine-readable claim list, and
+> `cargo test -p stonyperms-core --test parity` fails when this file differs from
+> what that source renders or when an evidence pointer stops resolving. Change a
+> claim in `parity.toml`, then run
+> `REGENERATE=1 cargo test -p stonyperms-core --test parity` to rewrite this file.
+
 `stonyperms-pumpkin` exists so a Pumpkin backend in a StonyPerms network answers
 the same questions as a Paper or Fabric backend, with or without a Gate proxy in
 front of it. This document is the honest comparison, including what is **not**

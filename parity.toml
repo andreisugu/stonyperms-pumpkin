@@ -1,0 +1,847 @@
+# The source of truth for `docs/parity.md`.
+#
+# `docs/parity.md` is generated from this file and must not be edited by hand:
+# `cargo test -p stonyperms-core --test parity` rewrites nothing and fails when the
+# checked-in markdown differs from what this file renders. Change a claim here, then run
+#
+#     REGENERATE=1 cargo test -p stonyperms-core --test parity
+#
+# to rewrite the document.
+#
+# Every claim, gap, and parity note carries an `evidence` list. Each entry is a pointer
+# the same test resolves, and a pointer that does not resolve is a test failure:
+#
+#   file:<path>            a repository path (file or directory) that must exist
+#   test:<fn>              a Rust test function that must appear as `fn <fn>(`
+#                          somewhere under `crates/`
+#   doc:<path>#<anchor>    a markdown anchor that must match a heading in that file,
+#                          slugged as GitHub does (lowercase, drop everything that is
+#                          not a letter, digit, space, or hyphen, then spaces to hyphens)
+#   job:<id>               a job key that must exist in a `.github/workflows/*.yml`
+#
+# `status` is the machine-readable verdict, one of: parity, partial, gap, impossible.
+# `assessment` is the exact words the matrix shows in bold, and `note` is the rest of
+# that cell. The two carry the document's own wording; `status` only normalises it, so a
+# reader can group claims without a row's argument being paraphrased away.
+
+schema = 1
+
+[document]
+title = "Parity with the Paper / Fabric bridge"
+
+# Everything between the generated banner and `## Matrix`, verbatim.
+intro = '''
+`stonyperms-pumpkin` exists so a Pumpkin backend in a StonyPerms network answers
+the same questions as a Paper or Fabric backend, with or without a Gate proxy in
+front of it. This document is the honest comparison, including what is **not**
+there yet.
+
+Three things bound what "parity" can mean:
+
+1. **Gate evaluates, the adapter renders.** In bridge mode both adapters receive
+   snapshots that Gate has already evaluated, so permission *semantics* are
+   identical by construction. What can diverge is the host integration: which
+   checks get answered, with which contexts, and how fresh the data is.
+2. **Standalone mode evaluates locally.** `stonyperms-core` carries the canonical
+   JSON storage and the Gate evaluation engine, so a Pumpkin backend without a
+   proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
+3. **Pumpkin is not Bukkit.** There is no Vault, no PlaceholderAPI, and no
+   permission attachment mechanism. Pumpkin asks the plugin through
+   `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
+   possible nor desirable.
+
+The comparison target is [`stonyperms-bridge`](https://github.com/andreisugu/stonyperms-bridge)
+in **bridge mode**, as documented in its README.
+
+Legend: **Yes** implemented | **Partial** works with limits | **Gap** not
+implemented here | **N/A** no equivalent on Pumpkin.
+'''
+
+# The `## Verifying parity yourself` section, verbatim.
+verifying = '''
+On a Pumpkin backend with a Gate snapshot available:
+
+```text
+/spb status
+/spb check <player> gate.command.server
+/spb refresh <player>
+/spb search <permission>
+```
+
+On a Paper or Fabric backend pointing at the same Gate instance:
+
+```text
+/spb check <player> gate.command.server
+```
+
+The `permission = value (source)` lines must match. If they do not, compare the
+context sets first (`server`/`world` must name the same backend), then the cache
+age — the Pumpkin adapter may simply be one refresh cycle behind.
+
+For standalone mode, stop Gate and compare against its own `/sp` console:
+
+```text
+/spb status                     # Mode: standalone, Source: data/data
+/spb group list
+/spb group <name> permission set <node> true
+/spb check <uuid> <node>        # answered by the local engine
+/spb log
+```
+'''
+
+# The `## Status note` section, verbatim.
+status_note = '''
+This matrix describes the code in this repository, not an intended roadmap. Gaps
+listed above are open work in the `stonyperms-core` and `stonyperms-pumpkin`
+crates; when one lands, update this file in the same pull request.
+'''
+
+[[claims]]
+id = "permission-source"
+capability = "Permission source of truth"
+pumpkin = "Gate snapshots over `/v1`"
+siblings = "Gate snapshots over `/v1`"
+status = "parity"
+assessment = "Yes"
+note = "— identical"
+evidence = [
+    "doc:docs/architecture.md#request-and-permission-flow",
+    "file:crates/stonyperms-core/src/api.rs",
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:fresh_snapshot_answers_from_cache",
+]
+
+[[claims]]
+id = "check-hook"
+capability = "Check hook"
+pumpkin = "`PlayerPermissionCheckEvent` (priority `High`, result-overriding)"
+siblings = "Bukkit `PermissionAttachment` / `fabric-permissions-api` provider"
+status = "parity"
+assessment = "Yes"
+note = "— adapted to the host API"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "doc:docs/architecture.md#request-and-permission-flow",
+]
+
+[[claims]]
+id = "evaluation-semantics"
+capability = "Evaluation semantics"
+pumpkin = "Snapshot-ordered resolver; spec sections 3-7"
+siblings = "Snapshot-ordered resolver; spec sections 3-7"
+status = "parity"
+assessment = "Yes"
+note = "— same ordering rules"
+evidence = [
+    "file:crates/stonyperms-core/src/resolver.rs",
+    "doc:spec/SPEC.md#5-single-entity-node-selection-selectbestnode",
+    "test:exact_nodes_beat_wildcards_and_longer_wildcards_win",
+    "job:spec",
+]
+
+[[claims]]
+id = "undefined-nodes"
+capability = "Undefined nodes"
+pumpkin = "Event left untouched -> Pumpkin default"
+siblings = "Node not attached -> server default"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "test:a_snapshot_without_the_node_stays_undefined",
+    "test:an_empty_cache_stays_undefined_when_open",
+]
+
+[[claims]]
+id = "explicit-denials"
+capability = "Explicit denials (`false`)"
+pumpkin = "Applied"
+siblings = "Applied"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/resolver.rs",
+    "test:wildcard_matches_and_negative_wins_ties",
+    "test:expiry_and_context_are_honoured",
+]
+
+[[claims]]
+id = "contexts-sent"
+capability = "Contexts sent"
+pumpkin = "`server` from config, `world` per player, plus static `chat.contexts`"
+siblings = "`server` from `server-name`; callers pass whatever else they need"
+status = "parity"
+assessment = "Yes"
+note = "— this adapter sends at least what the bridge sends (`StonyPermsClient.java:174` sends `server` alone) and additionally derives `world` per player, so it is not behind. Neither sibling has per-world or per-region config blocks, so there is nothing to match there"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "file:crates/stonyperms-core/src/context.rs",
+    "test:parses_trailing_contexts",
+    "doc:docs/configuration.md#chat",
+]
+
+[[claims]]
+id = "context-bounds"
+capability = "Context bounds"
+pumpkin = "16 entries, key <=32 chars, value <=128 bytes"
+siblings = "Same Gate API bounds"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/context.rs",
+    "test:rejects_invalid_context_maps",
+    "test:trailing_contexts_are_lowercased_and_validated",
+]
+
+[[claims]]
+id = "offline-players"
+capability = "Offline players"
+pumpkin = "`check`/`refresh` resolve a stored UUID or name through the API"
+siblings = "Fabric answers offline checks from cached snapshots"
+status = "partial"
+assessment = "Parity as far as the host allows, and the difference is host-side"
+note = "— Pumpkin offers no offline surface at all: the only permission hook is `player-permission-check-event`, which carries a live `player` handle (`pumpkin-plugin-api/wit/event.wit:77`); `register-permission` declares nodes rather than registering a resolver (`context.wit:55`); and `context.wit` exposes no player lookup by UUID or name, so a plugin cannot even name an offline subject. Fabric answers offline checks because it has a snapshot cache and a resolver registry Pumpkin does not. `/spb check` against a stored record remains the only offline path, and it is diagnostics by construction"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "test:a_bridge_subject_without_a_cached_snapshot_is_unavailable",
+    "doc:docs/configuration.md#bridge-vs-standalone",
+]
+
+[[claims]]
+id = "periodic-refresh"
+capability = "Periodic refresh"
+pumpkin = "30s repeating task, per-context batching"
+siblings = "`refresh-seconds` (30) polling"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:batch_snapshots_enforces_uuid_limits",
+    "doc:docs/architecture.md#refresh-flow",
+]
+
+[[claims]]
+id = "conditional-requests"
+capability = "Conditional requests"
+pumpkin = "`If-None-Match` / `304`, revision guard"
+siblings = "`ETag` / `304`, revision guard"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/api.rs",
+    "file:crates/stonyperms-core/src/cache.rs",
+    "test:ignores_older_revisions_and_honours_ttl",
+]
+
+[[claims]]
+id = "batch-snapshots"
+capability = "Batch snapshots"
+pumpkin = "`POST /v1/players/batch`, <=100 per call, grouped by context set"
+siblings = "Yes"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/api.rs",
+    "test:batch_snapshots_sends_body_and_reads_revision_header",
+    "test:batch_snapshots_enforces_uuid_limits",
+]
+
+[[claims]]
+id = "live-updates-sse"
+capability = "Live updates (SSE)"
+pumpkin = "One bounded `GET /v1/events` read per `api.sse_poll_seconds` (default 5s, off unless `api.sse_enabled`), body dropped after at most 250ms; no subscription is ever held open"
+siblings = "`GET /v1/events` with 1s-30s backoff"
+status = "partial"
+assessment = "Partial, and a workaround rather than parity"
+note = "— measured in the Pumpkin host: propagation 0.55-1.1s at a 1s poll and 2.4-2.9s at a 5s poll against 28-29s for the 30s polling baseline, with console commands still 4 of 4. The host bug that makes a subscription impossible is unchanged. See gap 1"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "file:crates/stonyperms-core/src/sse.rs",
+    "test:the_event_poll_is_opt_in_with_a_floored_interval",
+    "test:delivers_frames_that_arrive_within_the_deadline",
+    "doc:docs/upstream/sse-stalls-tick-loop.md#follow-up-measurement-a-bounded-read-avoids-the-stall-a-held-body-does-not",
+]
+
+[[claims]]
+id = "join-warm-up"
+capability = "Join warm-up"
+pumpkin = "Refresh scheduled +1 tick after join"
+siblings = "Yes"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+]
+
+[[claims]]
+id = "spb-command-tree"
+capability = "`/spb` command tree"
+pumpkin = "`status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees"
+siblings = "Same list minus `health`"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
+    "test:every_route_is_unique",
+]
+
+[[claims]]
+id = "sp-command"
+capability = "`/sp` command"
+pumpkin = "Never claimed"
+siblings = "Never claimed in bridge mode"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+]
+
+[[claims]]
+id = "admin-permission"
+capability = "Admin permission"
+pumpkin = "`stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3"
+siblings = "`stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/admin.rs",
+    "doc:docs/install.md#administration-access",
+]
+
+[[claims]]
+id = "operator-break-glass"
+capability = "Operator break-glass"
+pumpkin = "`bridge.apply_to_ops` for levels 3-4"
+siblings = "`apply-to-ops`"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "file:crates/stonyperms-core/src/config.rs",
+    "doc:docs/configuration.md#bridge",
+]
+
+[[claims]]
+id = "write-tier"
+capability = "Write tier"
+pumpkin = "Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default"
+siblings = "`stonyperms.bridge.write` plus `write.enabled`"
+status = "parity"
+assessment = "Yes"
+note = "— a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`BridgeCommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
+evidence = [
+    "file:crates/stonyperms-core/src/config.rs",
+    "test:rejects_write_without_distinct_token",
+    "test:writes_fail_closed_before_the_transport",
+    "test:write_enabled_requires_flag_and_token",
+    "doc:docs/configuration.md#credential-resolution-order",
+]
+
+[[claims]]
+id = "standalone-json-storage"
+capability = "Standalone JSON storage"
+pumpkin = "`mode = \"standalone\"`, canonical layout, full command surface"
+siblings = "Full JSON engine"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/local/storage.rs",
+    "test:creates_a_user_and_reads_it_back_by_uuid_and_name",
+    "doc:docs/configuration.md#standalone",
+]
+
+[[claims]]
+id = "standalone-sqlite"
+capability = "Standalone SQL (SQLite)"
+pumpkin = "`storage_type = \"sqlite\"` on Gate's exact 16-table schema, behind the optional `sqlite` feature"
+siblings = "Via HikariCP"
+status = "parity"
+assessment = "Done"
+note = "— the database file is interchangeable with Gate's in both directions: Gate's own `NewSQLStorage`/`manager.New` reads and writes a file this plugin created, and this plugin runs in the Pumpkin host against its own. Same DDL, columns and context encoding. Needs wasi-sdk at build time, and a file Gate left in WAL mode needs one `PRAGMA journal_mode=DELETE` first"
+evidence = [
+    "file:crates/stonyperms-core/src/local/sqlite.rs",
+    "test:contexts_round_trip_the_way_gate_writes_them",
+    "test:group_and_track_verbs_survive_a_reopen",
+    "doc:docs/configuration.md#storage_type--sqlite",
+    "job:sqlite",
+]
+
+[[claims]]
+id = "standalone-sql-network"
+capability = "Standalone SQL (MariaDB/MySQL, PostgreSQL)"
+pumpkin = "Rejected with an explicit error"
+siblings = "Both via HikariCP"
+status = "impossible"
+assessment = "Gap, closed as impossible"
+note = "— the component imports no `wasi:sockets` interface, so no TCP connection can exist on any host"
+evidence = [
+    "test:json_and_sqlite_are_the_only_supported_storage_types",
+    "doc:docs/research/standalone-sql.md#q7-is-there-an-http-to-postgresmysql-gateway-that-a-component-could-call-with-plain-httpoutbound",
+    "doc:docs/research/standalone-sql.md#q6-does-the-pumpkin-plugin-host-grant-wasisockets-or-any-tcp-and-is-it-configurable",
+]
+
+[[claims]]
+id = "offline-user-creation"
+capability = "Offline user creation"
+pumpkin = "Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure`"
+siblings = "Same"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/local/backend.rs",
+    "test:unknown_subjects_fail_closed",
+]
+
+[[claims]]
+id = "temporary-records"
+capability = "Temporary records in standalone"
+pumpkin = "Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata"
+siblings = "Stored with expiry"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/local/backend.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
+    "test:temporary_writes_store_an_expiry_and_apply_immediately",
+    "test:parent_modes_replace_or_accumulate_the_expiry",
+]
+
+[[claims]]
+id = "meta-priority"
+capability = "Meta priority in standalone"
+pumpkin = "Stored and used to order entries that match equally well"
+siblings = "Stored"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/local/engine.rs",
+    "test:metadata_priority_round_trips_and_orders_evaluation",
+    "test:metadata_prefers_specific_context_then_priority",
+]
+
+[[claims]]
+id = "editor-sessions"
+capability = "Editor sessions (`/spb editor`, `/spb applyedits`)"
+pumpkin = "Opened through Gate; refused in standalone"
+siblings = "`POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb"
+status = "parity"
+assessment = "Yes"
+note = "in bridge mode"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:editor_session_returns_the_browser_url",
+    "test:editor_session_needs_the_write_tier_before_the_transport",
+]
+
+[[claims]]
+id = "tree-sessions"
+capability = "Tree sessions (`/spb tree`)"
+pumpkin = "Opened through Gate; refused in standalone"
+siblings = "`POST /v1/tree/sessions`"
+status = "parity"
+assessment = "Yes"
+note = "in bridge mode"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:tree_session_reports_the_node_count",
+]
+
+[[claims]]
+id = "backend-catalog"
+capability = "Backend catalog"
+pumpkin = "`POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer"
+siblings = "Not needed (Gate knows its own state)"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "test:catalog_uses_the_read_tier_and_posts_the_vocabulary",
+]
+
+[[claims]]
+id = "track-assignment"
+capability = "Track assignment (`settrack`, `cleartrack`)"
+pumpkin = "Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does"
+siblings = "Yes"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/local/backend.rs",
+    "test:track_assignment_posts_and_clears_both_subjects",
+    "test:promotes_and_demotes_across_a_track",
+]
+
+[[claims]]
+id = "audit-log"
+capability = "Audit log (`/spb log`)"
+pumpkin = "`GET /v1/logs`, and the local audit trail in standalone"
+siblings = "`/spb log`, `GET /v1/logs`"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/commands/admin.rs",
+    "test:audit_log_grows_with_writes_and_filters",
+    "test:audit_rows_land_in_gates_logs_table",
+    "test:logs_use_the_write_token_and_query",
+]
+
+[[claims]]
+id = "bulk-update"
+capability = "Mass update / delete (`/spb bulkupdate`)"
+pumpkin = "Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing. The preview is `POST /v1/bulkupdate` with `dryRun: true`, the write the same call with `dryRun: false`"
+siblings = "`bulkupdate` previews with `dryRun: true`, then applies the same call with `dryRun: false`, and offers a clickable 60s `confirm <code>` over it plus the same `--confirm` flag"
+status = "parity"
+assessment = "Yes"
+note = "— the same preview/write pair on both sides; the code is a console convenience wrapped around the two calls, not a different contract"
+evidence = [
+    "file:crates/stonyperms-core/src/local/backend.rs",
+    "test:bulk_dry_run_reports_counts_without_mutating",
+    "test:bulk_update_posts_the_request_and_dry_run_flag",
+    "test:standalone_bulk_update_reports_the_gate_shape",
+]
+
+[[claims]]
+id = "export-import"
+capability = "Export / import"
+pumpkin = "Standalone: `/spb export [name]` and `/spb import <name> [--replace]` write and read Gate's own `ExportBundle` — `schemaVersion`, `exportedAt`, `exportedBy`, `groups`, `tracks`, `users`, with `model/*.go` json tags — under `exports/`, as `.json` or `.json.gz`, with Gate's name rules; bridge mode has no API to call"
+siblings = "`/sp export <file>` and `/sp import <file> [--replace]`"
+status = "parity"
+assessment = "Yes"
+note = "— the files are interchangeable in both directions, and the direction that matters was executed: Gate's own `ImportFromFile` imported an export written here, plain and `.json.gz`, restoring groups, tracks, users, priority meta entries with contexts, and affixes with priorities. This adapter also defaults to a timestamped name where Gate requires one"
+evidence = [
+    "file:crates/stonyperms-core/src/local/bundle.rs",
+    "test:an_export_carries_exactly_the_keys_gate_reads",
+    "test:a_bundle_this_crate_writes_restores_what_was_exported",
+    "test:standalone_export_and_import_share_gates_bundle",
+]
+
+[[claims]]
+id = "verbose"
+capability = "Verbose (`/spb verbose`)"
+pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `show [n]`, `clear`, rendered with source and contexts"
+siblings = "Gate-side recording plus the web viewer"
+status = "partial"
+assessment = "Partial, and the upload half is impossible"
+note = "— Gate's `POST /v1/verbose/sessions` accepts only `{actor, commandAlias}` and publishes `engine.StopVerboseRecording()`, its own in-process recording (`api/web.go:212`, `engine/engine.go:202`); it has no endpoint that accepts records from a client, so this adapter cannot push its ring buffer there. What remains genuinely different is the web viewer, which needs a browser and a server neither of which a WASI plugin provides"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/admin.rs",
+]
+
+[[claims]]
+id = "chat-formatting"
+capability = "Chat formatting"
+pumpkin = "`[chat] enabled/format/display`, prefix and suffix from the resolver"
+siblings = "Chat + tablist formatting, nickname support"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/chat.rs",
+    "file:crates/stonyperms-pumpkin/src/events.rs",
+    "test:appends_message_when_format_omits_it",
+    "doc:docs/configuration.md#chat",
+]
+
+[[claims]]
+id = "placeholders"
+capability = "Placeholders"
+pumpkin = "None"
+siblings = "`%stonyperms_*%` (PlaceholderAPI)"
+status = "gap"
+assessment = "Gap"
+note = "(no PAPI on Pumpkin)"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/chat.rs",
+    "test:player_text_is_not_treated_as_a_placeholder",
+]
+
+[[claims]]
+id = "vault-provider"
+capability = "Vault provider"
+pumpkin = "None"
+siblings = "Vault `Permission` / `Chat`"
+status = "impossible"
+assessment = "N/A"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "doc:docs/install.md#permissions-requested-by-the-component",
+]
+
+[[claims]]
+id = "third-party-api"
+capability = "Third-party API surface"
+pumpkin = "A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller"
+siblings = "`StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()`"
+status = "partial"
+assessment = "Partial"
+note = "— request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/ipc.rs",
+    "test:every_operation_answers_the_same_as_its_command_path",
+    "test:an_empty_allowlist_refuses_every_caller",
+    "doc:docs/configuration.md#ipc",
+]
+
+[[claims]]
+id = "update-events"
+capability = "Update events to plugins"
+pumpkin = "None: a caller polls the `revision` every IPC response carries"
+siblings = "`StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED`"
+status = "gap"
+assessment = "Gap, host-blocked"
+note = "— push needs the host to deliver an event another plugin wrote, and `register-event` subscribes only to the closed `pumpkin:plugin/event` union, which nothing outside the host can extend. `ipc.wit` has no subscription, no way to enumerate recipients, and no way to address anyone but a plugin id the caller already knows, so polling the revision is the only honest change signal"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/ipc.rs",
+    "test:a_refusal_carries_the_revision_too",
+    "doc:docs/upstream/ipc-api-proposal.md#what-this-cannot-do-and-should-say-so",
+]
+
+[[claims]]
+id = "failure-policy"
+capability = "Failure policy"
+pumpkin = "`fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise"
+siblings = "`fail-closed` enforced"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:an_empty_cache_fails_closed",
+    "test:a_stale_entry_is_served_only_with_the_stale_policy",
+    "test:an_entry_past_the_grace_window_is_unavailable",
+]
+
+[[claims]]
+id = "credential-model"
+capability = "Credential model"
+pumpkin = "Inline / file / env, read + distinct write token, 16-char floor"
+siblings = "Same model, same env names (`STONYPERMS_*`)"
+status = "parity"
+assessment = "Yes"
+evidence = [
+    "file:crates/stonyperms-core/src/config.rs",
+    "test:missing_read_token_fails_before_the_transport",
+    "test:rejects_write_without_distinct_token",
+    "doc:docs/configuration.md#credential-resolution-order",
+    "doc:docs/install.md#token-provisioning-gate-side",
+]
+
+# The gap list. `number` is the numeral the document has always shown; the source
+# document skips 4, and that gap in the numbering is preserved rather than quietly
+# renumbered.
+
+[[gaps]]
+id = "sse-host-bug"
+number = 1
+title = "Live updates need a workaround for a host bug"
+body = '''
+Holding a `wasi:http`
+response body open across host ticks stops this plugin's own dispatch: while
+the stream was open, `0` of `4` `/spb` commands were answered, and every
+console command queued behind them was never read. The server's own commands
+still answered (`/list` in 19ms) when one was issued before the block, so what
+dies is plugin-level command and permission dispatch, not the whole tick loop
+(measured in this harness on Pumpkin `0.3.0+26.4-26.70`; the upstream issue is
+`docs/upstream/sse-stalls-tick-loop.md`). The long-lived subscription type is
+therefore gone from `stonyperms-core`.
+
+What ships instead is a **bounded read**: one `GET /v1/events` request per
+`api.sse_poll_seconds`, resuming with `Last-Event-ID`, keeping whatever frames
+arrive, and dropping the body after at most 250ms. Because a pending body read
+blocks the plugin's own dispatch for exactly as long as it is pending, the
+read budget is what bounds the delay a check can be made to wait:
+`/spb status` answered in 0.65-0.74s under a 1s budget and 2.07-2.49s under a
+2.5s budget, so the shipped budget is 250ms (worst observed delay 196ms).
+
+Measured on the local harness with a mock Gate, `refresh_seconds = 30`, no
+player able to join (so the observable is the Gate revision the plugin acts
+on, which is what triggers the snapshot pull):
+
+| Scenario | Commands answered | Propagation |
+| :--- | :--- | :--- |
+| `sse_enabled = false`, 30s polling | 4 of 4, and 4 of 4 again 30s later | 28.11s and 29.2s over two runs (Gate's own revision poll 27.6s after the change) |
+| `sse_enabled = true`, `sse_poll_seconds = 1` | 4 of 4 and 4 of 4 | 0.55s and 1.1s over two runs |
+| `sse_enabled = true`, `sse_poll_seconds = 5` | 4 of 4 and 4 of 4 | 2.41s and 2.92s over two runs |
+| slow Gate: handshake then silence, `sse_poll_seconds = 5` | 4 of 4 and 4 of 4 | 2.91s (from the handshake revision) |
+| silent Gate: no bytes at all, `sse_poll_seconds = 1` | 4 of 4 and 4 of 4 | 27.50s (falls back to the polling cycle) |
+| control: body held open | **0 of 4** | n/a |
+
+So propagation is bounded by the poll period and no longer by
+`refresh_seconds`, and dispatch survives. It is still not parity with the
+Paper/Fabric bridge, which holds one subscription open: this adapter pays one
+request per poll and a subscription is not expressible on this host at all.
+'''
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:the_event_poll_is_opt_in_with_a_floored_interval",
+    "doc:docs/upstream/sse-stalls-tick-loop.md#follow-up-measurement-a-bounded-read-avoids-the-stall-a-held-body-does-not",
+]
+
+[[gaps]]
+id = "sqlite-feature"
+number = 2
+title = "SQLite is implemented behind a feature; the network databases stay impossible"
+body = '''
+
+`storage_type = "sqlite"` writes Gate's relational schema — the same 16
+prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`
+encoding that `gate-stonyperms/storage/sql.go` and the Java `SqlLocalStorage`
+emit — so Gate and `stonyperms-bridge` can open the file this plugin wrote.
+The store is opened with `journal_mode=DELETE` and `locking_mode=NORMAL`
+(never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not
+have), which is the configuration measured in
+`docs/research/standalone-sql.md` §4a.
+
+It was also run in the real Pumpkin host: configured for `sqlite`, the plugin
+created a 155,648-byte database through its data preopen with all 16 Gate
+tables, `journal_mode=delete`, and `schema_meta` at version 1.
+
+Two limits are worth stating plainly. It lives behind the optional `sqlite`
+cargo feature because `rusqlite` with `bundled` compiles SQLite's C sources,
+which makes **wasi-sdk a build prerequisite** for that artifact; the default
+build stays pure Rust and needs no C toolchain. And the file must be opened by
+one process at a time: the `fcntl` locks `locking_mode=NORMAL` asks for are
+no-ops that report success inside a WASI guest, which is safe only because the
+plugin is a single instance in a single process.
+
+`mysql`, `mariadb` and `postgres` remain impossible by construction: a probe
+that calls `std::net::TcpStream::connect` compiles but the linked module
+imports **no `wasi:sockets` interface at all**, so it cannot express a socket
+on any host. Those engines would need an HTTP SQL gateway and Gate deployment
+would have to provide one.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/local/sqlite.rs",
+    "test:audit_rows_land_in_gates_logs_table",
+    "doc:docs/research/standalone-sql.md#4a-spike-result--approach-a-is-blocked-2026-12-16",
+    "job:sqlite",
+]
+
+[[gaps]]
+id = "web-sessions-need-gate"
+number = 3
+title = "Web sessions need Gate"
+body = '''
+`/spb editor`, `/spb tree`, and `/spb applyedits`
+call Gate's session endpoints; in standalone mode there is no web server to
+serve the page, so they answer `Unsupported`.
+'''
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:editor_session_returns_the_browser_url",
+]
+
+[[gaps]]
+id = "no-placeholder-or-service"
+number = 5
+title = "No placeholder or in-process service surface"
+body = '''
+Pumpkin has no
+PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
+into. What exists instead is IPC: `handle-ipc-message` receives the sender's
+plugin id, so a plugin that knows this one's id can read permissions over
+`pumpkin:plugin/ipc@0.2.0` — see `[ipc]` in
+[configuration.md](configuration.md). It is read-only and refuses every caller
+until `ipc.allowed_plugins` names them.
+'''
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/ipc.rs",
+    "test:an_empty_allowlist_refuses_every_caller",
+    "doc:docs/configuration.md#ipc",
+]
+
+# `## What is genuinely at parity`, one bullet per entry.
+
+[[highlights]]
+id = "evaluation"
+label = "Evaluation"
+body = '''
+the same snapshots, resolved with Gate's own source and
+specificity ordering (`spec/SPEC.md` section 5), including wildcards, shorthand,
+`r=` regex, explicit denials, context specificity, and expiration.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/resolver.rs",
+    "test:every_eval_case_matches_the_canonical_engine",
+    "doc:spec/SPEC.md#5-single-entity-node-selection-selectbestnode",
+]
+
+[[highlights]]
+id = "standalone-evaluation"
+label = "Standalone evaluation"
+body = '''
+`local/engine.rs` reproduces gate's inheritance
+ordering, primary-group modes, affix stacking, and metadata resolution, checked
+against the canonical fixtures in `spec/`.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/local/engine.rs",
+    "test:regex_nodes_are_anchored_case_insensitive_and_fail_closed",
+    "test:check_agrees_with_an_engine_snapshot",
+]
+
+[[highlights]]
+id = "context-matching"
+label = "Context matching"
+body = '''
+identical normalisation and bounds for `server`, `world`,
+and custom keys.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/context.rs",
+    "test:rejects_invalid_context_maps",
+]
+
+[[highlights]]
+id = "caching-semantics"
+label = "Caching semantics"
+body = '''
+TTL from the payload, ETag revalidation, monotonic
+revision guard, stale grace window.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/cache.rs",
+    "test:ignores_older_revisions_and_honours_ttl",
+]
+
+[[highlights]]
+id = "failure-policy"
+label = "Failure policy"
+body = '''
+`fail_closed` and `use_stale_on_error` follow
+`BridgeService.resolve` case for case, including the `bridge:unavailable` label.
+'''
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+    "test:an_empty_cache_fails_closed",
+    "test:a_stale_entry_is_served_only_with_the_stale_policy",
+]
+
+[[highlights]]
+id = "credential-model"
+label = "Credential model"
+body = '''
+same precedence rules, same environment variable names,
+same distinct-write-token requirement.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/config.rs",
+    "test:rejects_write_without_distinct_token",
+]
+
+[[highlights]]
+id = "command-contract"
+label = "Command contract"
+body = '''
+`/spb` and `/stonyperms` are registered, `/sp` is never
+claimed, and the admin node is identical.
+'''
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
+    "test:every_route_is_unique",
+]

@@ -192,7 +192,11 @@ because the typed write client cannot express their duration, as described above
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |
 
 The full matrix, per-item reasoning, and the ordered gap list live in
-[docs/parity.md](docs/parity.md).
+[docs/parity.md](docs/parity.md), which is generated from [`parity.toml`](parity.toml).
+`cargo test --workspace` fails when the document and its source disagree, or when a
+claim points at a file, test, heading, or workflow job that is no longer there. Change a
+claim in `parity.toml`, then run
+`REGENERATE=1 cargo test -p stonyperms-core --test parity` to rewrite the document.
 
 ## Build
 
