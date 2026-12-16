@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust" alt="Rust 2024" />
   <img src="https://img.shields.io/badge/Pumpkin-26.4–26.70-orange?style=flat-square" alt="Pumpkin 26.4–26.70" />
   <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0" />
+  <a href="https://discord.gg/hMpK3QpXKn"><img src="https://img.shields.io/badge/Discord-Join_the_community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 
 </div>
@@ -180,6 +181,11 @@ manifest to GitHub Releases.
 | :--- | :--- |
 | `crates/stonyperms-core` | Models, resolver, snapshot cache, HTTP client, config, standalone engine/storage |
 | `crates/stonyperms-pumpkin` | Pumpkin plugin, WASI transport, events, `/spb` commands |
+
+## Community
+
+Setup questions, bug reports, and feature requests are welcome on Discord:
+**[discord.gg/hMpK3QpXKn](https://discord.gg/hMpK3QpXKn)**
 
 ## License
 
