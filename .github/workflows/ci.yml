@@ -326,11 +326,12 @@ jobs:
           assets=(dist/stonyperms_pumpkin.wasm dist/stonyperms_pumpkin-sqlite.wasm dist/SHA256SUMS)
 
           # Idempotent by construction: the first green `main` build creates the
-          # rolling release, every later one replaces its assets (`--clobber`)
-          # and rewrites the body. A re-run therefore never trips over the
-          # existing tag or release. `--prerelease --latest=false` keeps the
-          # release out of the "Latest release" slot, which the versioned `v*`
-          # workflow owns.
+          # rolling release, every later one moves the tag to the new commit,
+          # replaces its assets (`--clobber`) and rewrites the body. A re-run
+          # therefore never trips over the existing tag or release, and a re-run
+          # of the same commit moves the tag onto the commit it is already on.
+          # `--prerelease --latest=false` keeps the release out of the "Latest
+          # release" slot, which the versioned `v*` workflow owns.
           # Any failing `gh release view` used to be read as "no release yet", which
           # turned an unrelated failure (a missing repo context, a bad token) into a
           # confusing error from `create`. Only "not found" means absent; anything
@@ -347,10 +348,62 @@ jobs:
           fi
 
           if [[ "$release_exists" == true ]]; then
+            # The tag has to name the commit being published, and only the ref can
+            # do that: the API documents a release's `target_commitish` as "unused
+            # if the Git tag already exists", so `--target` alone rewrites the body
+            # and leaves the tag on the first commit ever published. The ref is a
+            # Git object, so it moves through the refs API instead. Both calls use
+            # the GH_TOKEN and GH_REPO this job already has, which is why no
+            # checkout is needed here.
+            #
+            # The current value is read first, so a re-run of the same commit is a
+            # no-op on this path instead of depending on how the API treats an
+            # update to the sha the ref already holds.
+            if ! tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha' 2>&1); then
+              case "$tag_sha" in
+                *"Not Found"*)
+                  # A release whose tag is gone is not a state this job creates, and
+                  # recreating the tag would republish a release nobody asked for.
+                  # Only "not found" is read as absent; anything else is itself.
+                  echo "::error::release $TAG exists but refs/tags/$TAG does not; delete the release and let the next green build recreate both"
+                  exit 1
+                  ;;
+                *)
+                  echo "::error::reading refs/tags/$TAG failed: $tag_sha"
+                  exit 1
+                  ;;
+              esac
+            fi
+
+            if [[ "$tag_sha" == "$GITHUB_SHA" ]]; then
+              echo "refs/tags/$TAG is already at $GITHUB_SHA"
+            else
+              echo "moving refs/tags/$TAG from $tag_sha to $GITHUB_SHA"
+              # force=true: moving a tag is not a fast-forward, and the API answers
+              # a non-fast-forward update to a ref with 422 when force is not set.
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+                -f sha="$GITHUB_SHA" \
+                -F force=true \
+                --jq '.object.sha'
+            fi
+
+            # Assert the move took effect rather than trusting the call: the tag
+            # naming this commit is the whole point of the step, and reading the ref
+            # back is what would have caught it staying on the first publish.
+            published_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+            if [[ "$published_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::refs/tags/$TAG is at $published_sha, expected $GITHUB_SHA"
+              exit 1
+            fi
+            echo "refs/tags/$TAG verified at $published_sha"
+
             # Assets before the body: if an upload fails, the body still
             # describes the bytes that are actually attached.
             gh release upload "$TAG" "${assets[@]}" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes-file body.md --prerelease --latest=false
+            # --target after the move above, so the release metadata names the same
+            # commit the ref now does instead of disagreeing with it.
+            gh release edit "$TAG" --title "$TITLE" --notes-file body.md --prerelease --latest=false \
+              --target "$GITHUB_SHA"
           else
             gh release create "$TAG" "${assets[@]}" \
               --target "$GITHUB_SHA" \
@@ -360,5 +413,5 @@ jobs:
               --latest=false
           fi
 
-          gh release view "$TAG" --json tagName,isPrerelease,url,assets \
-            --jq '"\(.tagName) prerelease=\(.isPrerelease) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
+          gh release view "$TAG" --json tagName,isPrerelease,targetCommitish,url,assets \
+            --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
