@@ -942,11 +942,33 @@ fn unknown_subjects_fail_closed() {
         Some(400)
     );
 
-    // Username-only ensure needs an offline UUID, which standalone mode cannot synthesize.
-    match backend.ensure_user(None, "ghost", None, true, None) {
-        Err(Error::Unsupported(message)) => assert!(message.contains("createOffline")),
-        other => panic!("expected unsupported offline synthesis, got {other:?}"),
-    }
+    // Username-only ensure derives the same offline identifier Gate and the Java bridge use:
+    // RFC 4122 v3 over "OfflinePlayer:<lowercase name>" in the DNS namespace.
+    backend
+        .ensure_user(None, "OfflineShopper", None, true, None)
+        .unwrap();
+    let offline = user(&backend, "OfflineShopper");
+    assert_eq!(
+        offline.uuid,
+        Uuid::parse_str("fdb60b7d-b293-3adf-91ff-71ed078e8e28").unwrap(),
+        "createOffline must reproduce Gate's MD5/DNS derivation"
+    );
+
+    // A differently-cased name resolves the same record instead of creating a second one.
+    let users_before = backend.users_page(0, 0, None).total;
+    backend
+        .ensure_user(None, "offlineshopper", None, true, None)
+        .unwrap();
+    assert_eq!(
+        user(&backend, "offlineshopper").uuid,
+        offline.uuid,
+        "the derived identifier is case-insensitive, like Gate's"
+    );
+    assert_eq!(
+        backend.users_page(0, 0, None).total,
+        users_before,
+        "no duplicate record was created"
+    );
 
     // Writes against an unknown UUID create the record, matching Gate.
     let created = Uuid::parse_str("f51d0bc4-8018-4c5c-8852-98aed2807587").unwrap();

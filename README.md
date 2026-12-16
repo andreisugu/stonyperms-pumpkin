@@ -78,6 +78,12 @@ no Gate and no HTTP: permission checks, `/spb check`, and every `user`/`group`/
 the command surface is identical in both modes — see
 [crates/stonyperms-pumpkin/src/runtime.rs](crates/stonyperms-pumpkin/src/runtime.rs).
 
+A write against a name that has no record answers `user_not_found`, exactly like the
+Paper/Fabric bridge (`withOnlineAutoEnsure` only creates a record for a player who is
+online). Offline pre-creation is available through `POST /v1/users` with
+`createOffline`; the local store reproduces Gate's identifier for it (UUID v3 over
+`OfflinePlayer:<name>` in the DNS namespace) but the console surface does not expose it.
+
 Records written in standalone mode are permanent. A temporary write (`addtemp`,
 `settemp`, or a duration on a metadata or affix verb) is refused with an explicit
 message instead of being stored as permanent; metadata priority is refused for the

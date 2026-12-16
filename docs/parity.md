@@ -49,6 +49,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Write tier | Full; gated on `api.write_enabled` plus a distinct write token | `stonyperms.bridge.write` node plus `write.enabled` | **Partial** — config gate only, no per-sender node |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
+| Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Refused with an explicit message | Stored with expiry | **Gap** — the local store is permanent-only |
 | Meta priority in standalone | Refused with an explicit message | Stored | **Gap** |
 | Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |

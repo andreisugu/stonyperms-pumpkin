@@ -23,13 +23,15 @@
 //! Validation, status codes, error codes, audit entry kinds and actions, weight ordering, and
 //! the `409 track_conflict` progression rules follow the Go manager in `gate-stonyperms`.
 //!
-//! Two deliberate differences from Gate:
+//! One deliberate difference from Gate:
 //!
 //! - Mutations are permanent. `durationSeconds`, `expiry`, and the `accumulate` / `deny`
 //!   collision modifiers are not modelled, so every write helper stores an unexpiring entry.
 //!   Temporary records written by Gate are still read and evaluated normally.
-//! - `createOffline` cannot synthesize a deterministic offline UUID because this crate does
-//!   not depend on an MD5 implementation; [`Error::Unsupported`] is returned instead.
+//!
+//! `createOffline` matches Gate byte for byte: the offline identifier is the RFC 4122 v3
+//! UUID over `OfflinePlayer:<lowercase name>` in the DNS namespace, the same value
+//! `manager.resolveOrCreateUser` and `LocalPermissionManager.offlinePlayerUuid` produce.
 //!
 //! Concurrency: reads share the engine behind an [`RwLock`] and never block each other.
 //! Writes serialise on a dedicated gate, then persist, append the audit entry, reload the
@@ -535,12 +537,7 @@ impl LocalBackend {
                 }
                 match self.find_user(&username) {
                     Ok(user) => user.uuid,
-                    Err(_) if create_offline => {
-                        return Err(Error::Unsupported(
-                            "createOffline needs an MD5 offline UUID, which standalone mode cannot synthesize"
-                                .to_owned(),
-                        ));
-                    }
+                    Err(_) if create_offline => offline_player_uuid(&username),
                     Err(error) => return Err(error),
                 }
             }
@@ -2247,4 +2244,16 @@ fn search_hit(target_type: &str, target: &str, uuid: Option<Uuid>, node: &Node) 
         expiry: node.expiry,
         contexts: node.contexts.clone(),
     }
+}
+
+/// Offline identifier for a username, matching Gate's `createOffline` derivation.
+///
+/// Gate hashes `"OfflinePlayer:" + lowercase(username)` with MD5 into a v3 UUID in the DNS
+/// namespace, and `stonyperms-bridge` builds the identical value, so a record created here is
+/// the same record either implementation would have created.
+fn offline_player_uuid(username: &str) -> Uuid {
+    Uuid::new_v3(
+        &Uuid::NAMESPACE_DNS,
+        format!("OfflinePlayer:{}", username.trim().to_lowercase()).as_bytes(),
+    )
 }
