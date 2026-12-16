@@ -306,9 +306,31 @@ SQLite VFS is therefore viable in principle; only the engine is missing.
 `schema_meta`), the same `prefix + name` scheme, and identical columns where
 spot-checked. The three-way contract is real.
 
-**Approach B is now the cheapest live experiment**, and it has a different
-blocker: a `wasm32-wasip3` C toolchain (wasi-sdk-34 is reported to exist) plus
-`rusqlite`'s `wasm32-wasi-vfs`.
+**Q1 and Q2 answered locally: approach B compiles.** Measured, not reported:
+
+- **wasi-sdk-35** (installed at `~/wasi-sdk-35`, 559 MB extracted) compiles C for
+  `wasm32-wasip3`: `clang --target=wasm32-wasip3` produced a 484-byte object.
+- `rusqlite` with `--features bundled` builds for `wasm32-wasip3`. It produced
+  `libsqlite3.a` (4.5 MB) and compiled a crate calling
+  `Connection::open_in_memory()`.
+
+The recipe, as environment variables or `~/.cargo/config.toml`:
+
+```
+CC_wasm32_wasip3=$HOME/wasi-sdk-35/bin/clang
+AR_wasm32_wasip3=$HOME/wasi-sdk-35/bin/llvm-ar
+CFLAGS_wasm32_wasip3="--sysroot=$HOME/wasi-sdk-35/share/wasi-sysroot"
+```
+
+Note that `wasm32-wasip3` is not in rustup's default target list; it needs an
+explicit `rustup target add wasm32-wasip3`.
+
+**Still unproven, two things.** Final *linking* — an rlib does not link, so the
+first `cdylib` build is the real test — and runtime behaviour: opening a
+file-backed database inside Pumpkin, where there is no `fcntl` and no `mmap`.
+The decisive experiment is a temporary probe in the plugin that opens a
+Gate-generated database, runs `PRAGMA journal_mode=DELETE` and
+`locking_mode=EXCLUSIVE`, and reads `schema_meta`.
 
 ---
 
@@ -468,18 +490,23 @@ Q10–Q12 are the fallbacks.
 | :-- | :--- | :--- | :--- | :--- | :--- |
 | A | Turso / limbo in-process | `turso_core` 0.8.4 | `sqlite` | yes, if it writes standard files | **confirmed blocked**: getrandom 0.3.4 hard-errors on wasip3 (2026-12-16) |
 | C | Custom VFS over our own btree | own code | `sqlite` | yes, if the format is exact | **viable now** that Q4 proved random access; months of work |
-| B | `rusqlite` bundled | `rusqlite` + `cc`, wasi-sdk | `sqlite` | yes | Q1 or Q2 fails |
+| B | `rusqlite` bundled | `rusqlite` + `cc`, wasi-sdk-35 | `sqlite` | yes | **compiles** (Q1, Q2 pass); dies only if linking or the no-fcntl runtime fails |
 | C | Custom VFS on a pure-Rust engine | `sqlite3-parser` + own btree — unrealistic | — | — | out of scope |
 | D | HTTP SQL gateway sidecar | gateway project + our `http.outbound` | `mysql`, `mariadb`, `postgres` | yes (gateway talks real protocol) | Q7 fails |
 | E | Direct driver over `wasi:sockets` | `sqlx` / `tokio-postgres` / `mysql_async` | all three | yes | Q6, Q8 or Q9 fails |
 | F | `gluesql` + JSON files under an SQL skin | `gluesql` | none honestly | **no** | always — not parity |
 | G | Defer SQL entirely | — | — | — | never fails; just stays a gap |
 
-Revised ranking after the spike: **B** (rusqlite + wasi-sdk-34), then **D**
-(PostgREST for postgres only), then **A** if someone pins a fork of `getrandom
-0.3.4`, then **E** (dead: no sockets, no tokio), with **G** as the honest default
-and **F** only if someone explicitly wants a SQL-flavoured local store that Gate
-cannot read.
+Revised ranking after the spikes: **B** (rusqlite + wasi-sdk-35, now compiling;
+one runtime experiment from done), then **D** (PostgREST for postgres only), then
+**A** if someone pins a fork of `getrandom 0.3.4`, then **E** (dead: no sockets,
+no tokio), with **G** as the honest default and **F** only if someone explicitly
+wants a SQL-flavoured local store that Gate cannot read.
+
+Must-do before B becomes a plan rather than a spike: add the three `CC`/`AR`/
+`CFLAGS` entries to the workspace's `config.toml` as a `[target.wasm32-wasip3]`
+block, or CI cannot reproduce the build. wasi-sdk is a 559 MB dependency, so the
+build docs need it named as a prerequisite alongside the Rust target.
 
 ---
 
