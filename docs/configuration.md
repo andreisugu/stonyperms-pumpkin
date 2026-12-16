@@ -38,7 +38,7 @@ Behaviour worth knowing before reading the tables:
 | `write_token_file` | string | `""` | Path to a single-line write-token file, resolved like `token_file`. |
 | `connect_timeout_ms` | integer | `1500` | TCP/TLS connect timeout. Values below `250` are clamped to `250` by the transport. |
 | `request_timeout_ms` | integer | `2500` | First-byte and between-bytes timeout for a request. Values below `250` are clamped to `250`. |
-| `sse_enabled` | bool | `true` | Reserved for the `/v1/events` subscription. Parsed and stored, but no subscription is opened in this release. |
+| `sse_enabled` | bool | `true` | Reserved for the `/v1/events` subscription. The parser and the streaming transport are implemented in `stonyperms-core`, but no subscription is opened: a scheduled task that never completes stops the host's tick loop. See [parity.md](parity.md). |
 
 Read requests send `authorization: Bearer <read token>`, `accept: application/json`,
 and `user-agent: stonyperms-pumpkin`.
@@ -47,7 +47,7 @@ and `user-agent: stonyperms-pumpkin`.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `fail_closed` | bool | `true` | Intent: deny bridge-managed nodes when no usable snapshot exists. **Parsed but not enforced yet** — a missing snapshot currently leaves Pumpkin's own default in place. See [parity.md](parity.md). |
+| `fail_closed` | bool | `true` | Deny bridge-managed nodes when no usable snapshot exists. `true` answers `false` from `bridge:unavailable`; `false` leaves Pumpkin's own default in place. Matches `BridgeService.resolve` in the Paper/Fabric bridge. |
 | `use_stale_on_error` | bool | `true` | Serve a snapshot that outlived its TTL but is still inside the stale grace window. When `false`, an expired entry is treated as missing. |
 | `refresh_seconds` | integer | `30` | Period of the full refresh task and the TTL granted on a `304 Not Modified` reply. Clamped to a minimum of `5`. |
 | `stale_grace_seconds` | integer | `300` | Extra window after the TTL during which a snapshot may still be served when `use_stale_on_error` is on. |
@@ -59,9 +59,12 @@ Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus
 
 ## `[standalone]`
 
-Consumed only when `mode = "standalone"`, which this release does not implement.
-`storage_type` is validated in **both** modes, so a leftover value from a bridge
-config still fails fast.
+Consumed only when `mode = "standalone"`. `storage_type` is validated in **both**
+modes, so a leftover value from a bridge config still fails fast.
+
+Standalone records are permanent: a temporary write (parent/permission `addtemp`,
+`settemp`, or a duration on a metadata or affix verb) and a metadata priority are
+refused with an explicit message rather than stored without the modifier.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |

@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use stonyperms_core::Error;
-use stonyperms_core::api::{ParentMode, WriteResponse};
+use stonyperms_core::api::ParentMode;
+use stonyperms_core::model::MutationResponse;
 
 use super::args::{self, parse_duration_seconds};
 use super::format;
@@ -29,7 +30,7 @@ fn report_user(
     context: &Ctx<'_>,
     target: &str,
     summary: &str,
-    result: Result<WriteResponse, Error>,
+    result: Result<MutationResponse, Error>,
 ) -> bool {
     match result {
         Ok(response) => {
@@ -51,7 +52,7 @@ fn report_user(
 }
 
 /// Reports a group mutation and returns whether it succeeded.
-fn report_group(context: &Ctx<'_>, summary: &str, result: Result<WriteResponse, Error>) -> bool {
+fn report_group(context: &Ctx<'_>, summary: &str, result: Result<MutationResponse, Error>) -> bool {
     match result {
         Ok(response) => {
             context.send(format_args!(
@@ -116,7 +117,6 @@ pub(crate) async fn resolve_user_id(context: &Ctx<'_>, target: &str) -> String {
     let actor = context.actor();
     if let Err(error) = context
         .runtime
-        .client()
         .ensure_user(Some(uuid), &player.get_name(), false, Some(&actor))
         .await
     {
@@ -135,7 +135,7 @@ pub(crate) async fn permission_info(
 ) {
     let page = args::parse_page(requested_page);
     if is_user {
-        match context.runtime.client().user(target).await {
+        match context.runtime.user(target).await {
             Ok(response) => context.send_record(&records::permission_lines(
                 &format!("User '{}'", records::text(&response.user, "username")),
                 records::array(&response.user, "nodes"),
@@ -147,7 +147,7 @@ pub(crate) async fn permission_info(
         }
         return;
     }
-    match context.runtime.client().group(target).await {
+    match context.runtime.group(target).await {
         Ok(response) => context.send_record(&records::permission_lines(
             &format!("Group '{}'", records::text(&response.group, "name")),
             records::array(&response.group, "nodes"),
@@ -230,7 +230,6 @@ pub(crate) async fn permission_set(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .client()
             .set_permission(&id, node, parsed.value, &contexts, Some(&actor))
             .await;
         let summary = format!("Set permission '{node}' = {}", parsed.value);
@@ -241,7 +240,6 @@ pub(crate) async fn permission_set(
     }
     let result = context
         .runtime
-        .client()
         .group_set_permission(target, node, parsed.value, &contexts, Some(&actor))
         .await;
     let summary = format!(
@@ -278,7 +276,6 @@ pub(crate) async fn permission_unset(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .client()
             .unset_permission(&id, node, &contexts, Some(&actor))
             .await;
         let summary = format!("Unset permission '{node}'");
@@ -289,7 +286,6 @@ pub(crate) async fn permission_unset(
     }
     let result = context
         .runtime
-        .client()
         .group_unset_permission(target, node, &contexts, Some(&actor))
         .await;
     let summary = format!("Unset group '{target}' permission '{node}'");
@@ -301,7 +297,7 @@ pub(crate) async fn permission_unset(
 /// `/spb <user|group> <target> parent info`
 pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) {
     if is_user {
-        match context.runtime.client().user(target).await {
+        match context.runtime.user(target).await {
             Ok(response) => context.send_record(&records::parent_lines(
                 &format!(
                     "User '{}' (primaryGroup={})",
@@ -316,7 +312,7 @@ pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) 
         }
         return;
     }
-    match context.runtime.client().group(target).await {
+    match context.runtime.group(target).await {
         Ok(response) => context.send_record(&records::parent_lines(
             &format!("Group '{}'", records::text(&response.group, "name")),
             records::array(&response.group, "parents"),
@@ -388,7 +384,6 @@ pub(crate) async fn user_parent_add(
     let id = resolve_user_id(context, target).await;
     let result = context
         .runtime
-        .client()
         .add_parent(
             &id,
             group,
@@ -397,7 +392,6 @@ pub(crate) async fn user_parent_add(
             &contexts,
             parsed.mode == ParentMode::Set,
             Some(&actor),
-            None,
         )
         .await;
     let summary = if parsed.duration > 0 {
@@ -423,7 +417,6 @@ pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &
     let id = resolve_user_id(context, target).await;
     let result = context
         .runtime
-        .client()
         .remove_parent(&id, group, &contexts, Some(&actor))
         .await;
     let summary = format!("Removed parent '{group}'");
@@ -441,7 +434,6 @@ pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &st
     let id = resolve_user_id(context, target).await;
     let result = context
         .runtime
-        .client()
         .set_primary_group(&id, group, Some(&actor))
         .await;
     let summary = format!("Set primary group to '{group}'");
@@ -459,7 +451,6 @@ pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .group_add_parent(name, parent, &contexts, Some(&actor))
         .await;
     let summary = format!("Added parent '{parent}' to group '{name}'");
@@ -477,7 +468,6 @@ pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .group_remove_parent(name, parent, &contexts, Some(&actor))
         .await;
     let summary = format!("Removed parent '{parent}' from group '{name}'");
@@ -512,7 +502,6 @@ pub(crate) async fn meta_set(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .client()
             .set_meta(&id, key, &value, None, &contexts, Some(&actor))
             .await;
         let summary = format!("Set meta '{key}'");
@@ -523,7 +512,6 @@ pub(crate) async fn meta_set(
     }
     let result = context
         .runtime
-        .client()
         .group_set_meta(target, key, &value, None, &contexts, Some(&actor))
         .await;
     let summary = format!("Set group '{target}' meta '{key}'");
@@ -549,7 +537,6 @@ pub(crate) async fn meta_unset(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .client()
             .unset_meta(&id, key, &contexts, Some(&actor))
             .await;
         let summary = format!("Unset meta '{key}'");
@@ -560,7 +547,6 @@ pub(crate) async fn meta_unset(
     }
     let result = context
         .runtime
-        .client()
         .group_unset_meta(target, key, &contexts, Some(&actor))
         .await;
     let summary = format!("Unset group '{target}' meta '{key}'");
@@ -603,13 +589,13 @@ pub(crate) async fn affix_set(
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
-        let client = context.runtime.client();
+        let runtime = context.runtime;
         let result = if is_prefix {
-            client
+            runtime
                 .add_prefix(&id, &value, priority, &contexts, Some(&actor))
                 .await
         } else {
-            client
+            runtime
                 .add_suffix(&id, &value, priority, &contexts, Some(&actor))
                 .await
         };
@@ -619,13 +605,13 @@ pub(crate) async fn affix_set(
         }
         return;
     }
-    let client = context.runtime.client();
+    let runtime = context.runtime;
     let result = if is_prefix {
-        client
+        runtime
             .group_add_prefix(target, &value, priority, &contexts, Some(&actor))
             .await
     } else {
-        client
+        runtime
             .group_add_suffix(target, &value, priority, &contexts, Some(&actor))
             .await
     };
@@ -662,11 +648,11 @@ pub(crate) async fn affix_remove(
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
-        let client = context.runtime.client();
+        let runtime = context.runtime;
         let result = if is_prefix {
-            client.remove_prefix(&id, priority, Some(&actor)).await
+            runtime.remove_prefix(&id, priority, Some(&actor)).await
         } else {
-            client.remove_suffix(&id, priority, Some(&actor)).await
+            runtime.remove_suffix(&id, priority, Some(&actor)).await
         };
         let summary = format!("Removed {noun} (priority {priority})");
         if report_user(context, target, &summary, result) {
@@ -674,13 +660,13 @@ pub(crate) async fn affix_remove(
         }
         return;
     }
-    let client = context.runtime.client();
+    let runtime = context.runtime;
     let result = if is_prefix {
-        client
+        runtime
             .group_remove_prefix(target, priority, Some(&actor))
             .await
     } else {
-        client
+        runtime
             .group_remove_suffix(target, priority, Some(&actor))
             .await
     };
@@ -779,12 +765,24 @@ async fn route_parent(
     match path {
         // Users take `[duration] [contexts...]`; groups take `[contexts...]` directly.
         [] | ["info"] => parent_info(context, is_user, target).await,
-        [action, "group"] | [action, "group", "duration"] => {
-            parent_verb(context, is_user, target, action, args, "").await;
+        [action, "group"] => parent_verb(context, is_user, target, action, args, "").await,
+        // `duration` is its own argument node, but the token may also be the first context, so
+        // both are forwarded as the tail the shared parser already understands.
+        [action, "group", "duration"] => {
+            let tail = args::word(args, "duration");
+            parent_verb(context, is_user, target, action, args, &tail).await;
         }
-        [action, "group", "rest"] | [action, "group", "duration", "rest"] => {
+        [action, "group", "rest"] => {
             let rest = args::greedy(args, "rest");
             parent_verb(context, is_user, target, action, args, &rest).await;
+        }
+        [action, "group", "duration", "rest"] => {
+            let tail = format!(
+                "{} {}",
+                args::word(args, "duration"),
+                args::greedy(args, "rest")
+            );
+            parent_verb(context, is_user, target, action, args, &tail).await;
         }
         _ => context.send(format_args!(
             "{}Expected info|add|addtemp|accumulate|set|remove|removetemp",

@@ -44,25 +44,49 @@ pub(crate) fn status(context: &Ctx<'_>) {
     let status = context.runtime.status();
     let config = context.runtime.config();
     context.send("&6StonyPerms status");
+    let source = if context.runtime.is_standalone() {
+        config
+            .storage_dir(context.runtime.data_folder())
+            .display()
+            .to_string()
+    } else {
+        config.api.base_url.clone()
+    };
     context.send(format_args!(
-        "&7Mode: &f{:?} &8| &7Server: &f{} &8| &7API: &f{}",
-        config.mode, config.server_name, config.api.base_url
+        "&7Mode: &f{} &8| &7Server: &f{} &8| &7Source: &f{}",
+        context.runtime.mode_name(),
+        config.server_name,
+        source
     ));
     context.send(format_args!(
         "&7Revision: &f{} &8| &7Write: &f{} &8| &7Cache: &f{} snapshot(s)",
         status.revision.max(status.polled_revision),
-        context.runtime.client().write_enabled(),
+        context.runtime.write_enabled(),
         status.cache_entries
     ));
-    context.send(format_args!(
-        "&7Refresh: &f{} &8| &7Poll: &f{}",
-        age_text(status.refresh_age()),
-        age_text(status.poll_age())
-    ));
+    if context.runtime.is_standalone() {
+        context.send(format_args!(
+            "&7Policy: &flocal engine &8| &7Stale grace: &fn/a"
+        ));
+    } else {
+        context.send(format_args!(
+            "&7Refresh: &f{} &8| &7Poll: &f{} &8| &7Policy: &f{}",
+            age_text(status.refresh_age()),
+            age_text(status.poll_age()),
+            if config.bridge.fail_closed {
+                "fail-closed"
+            } else {
+                "open"
+            }
+        ));
+    }
     context.send(format_args!(
         "&7Config: &f{}",
         context.runtime.data_folder().join("config.toml").display()
     ));
+    if context.runtime.is_standalone() {
+        return;
+    }
     match (status.last_error, status.last_refresh) {
         (Some(error), _) => context.send(format_args!("&cLast error: &f{error}")),
         (None, Some(_)) => context.send("&aLast refresh: ok"),
@@ -71,7 +95,7 @@ pub(crate) fn status(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn health(context: &Ctx<'_>) {
-    match context.runtime.client().health().await {
+    match context.runtime.health().await {
         Ok(health) => context.send(format_args!(
             "&aGate health: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
             health.status,
@@ -152,7 +176,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
             return;
         }
         let actor = context.actor();
-        match context.runtime.client().reload(Some(&actor)).await {
+        match context.runtime.reload(Some(&actor)).await {
             Ok(response) => context.send(format_args!(
                 "&aRemote StonyPerms reload triggered (revision {})",
                 response.revision
@@ -175,7 +199,7 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
         return;
     }
     let actor = context.actor();
-    match context.runtime.client().reload(Some(&actor)).await {
+    match context.runtime.reload(Some(&actor)).await {
         Ok(response) => {
             context.runtime.invalidate_all();
             match context.runtime.refresh_all(context.server).await {
@@ -231,7 +255,7 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         query_string.push('&');
         query_string.push_str(&part);
     }
-    match context.runtime.client().logs(&query_string).await {
+    match context.runtime.logs(&query_string).await {
         Ok(response) => context.send_record(&records::log_lines(records::array(&response, "logs"))),
         Err(error) => context.send(format_args!("&cFailed to fetch logs: {error}")),
     }
@@ -259,7 +283,7 @@ async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap
     let trimmed = name.trim();
     let uuid = match Uuid::parse_str(trimmed) {
         Ok(uuid) => uuid,
-        Err(_) => match context.runtime.client().user_by_name(trimmed).await {
+        Err(_) => match context.runtime.user_by_name(trimmed).await {
             Ok(record) => {
                 let raw = records::text(&record.user, "uuid");
                 match Uuid::parse_str(&raw) {
@@ -286,7 +310,7 @@ pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
         context.send("&cUsage: /spb search <permission|group.<group>> [page]");
         return;
     }
-    match context.runtime.client().search(&query).await {
+    match context.runtime.search(&query).await {
         Ok(response) => context.send_record(&search_lines(&response, page)),
         Err(error) => context.send(format_args!("&cSearch failed: {error}")),
     }
@@ -358,7 +382,6 @@ pub(crate) async fn editor(context: &Ctx<'_>) {
     });
     match context
         .runtime
-        .client()
         .create_editor_session(body, Some(&actor))
         .await
     {
@@ -391,7 +414,6 @@ pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
     });
     match context
         .runtime
-        .client()
         .create_tree_session(body, Some(&actor))
         .await
     {
@@ -419,12 +441,7 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
         return;
     }
     let actor = context.actor();
-    match context
-        .runtime
-        .client()
-        .apply_edits(code, Some(&actor))
-        .await
-    {
+    match context.runtime.apply_edits(code, Some(&actor)).await {
         Ok(response) => {
             let body = &response.body;
             context.send(format_args!(

@@ -1,5 +1,10 @@
 //! Shared runtime state for the Pumpkin adapter.
 //!
+//! A runtime owns exactly one [`Backend`]: Gate over HTTP in bridge mode, or the canonical
+//! JSON storage evaluated in-process in standalone mode. The command surface never branches on
+//! the mode itself: it calls the dispatch methods in this module, which forward to whichever
+//! backend is active.
+//!
 //! Cache and status live behind `std::sync::Mutex`. Every method that awaits releases its lock
 //! first: the Wasm component may interleave callbacks, so holding a guard across an `.await`
 //! would risk a deadlock against the scheduler tick.
@@ -10,10 +15,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{Player, Server};
+use stonyperms_core::api::WriteResponse;
+use stonyperms_core::config::Mode;
+use stonyperms_core::local::{ClearScope, EngineConfig, JsonStorage, LocalBackend, LogFilters};
+use stonyperms_core::model::{
+    CheckResponse, CreatedSession, GroupRecordResponse, Health, MutationResponse, SearchResponse,
+    TrackRecordResponse, UserRecordResponse,
+};
 use stonyperms_core::resolver::Decision;
 use stonyperms_core::{
-    CachedSnapshot, Config, Error, Lookup, SnapshotCache, SnapshotFetch, StonyPermsClient,
-    Transport, Tri,
+    CachedSnapshot, Config, Error, Lookup, ParentMode, SnapshotCache, SnapshotFetch,
+    StonyPermsClient, Transport, Tri,
 };
 use uuid::Uuid;
 
@@ -21,6 +33,14 @@ use crate::wasi_http::WasiTransport;
 
 /// Source label reported when no usable snapshot could answer a check.
 pub(crate) const UNAVAILABLE_SOURCE: &str = "bridge:unavailable";
+
+/// Where permission data comes from.
+enum Backend {
+    /// Gate over the scoped HTTP API, with a snapshot cache.
+    Bridge(StonyPermsClient),
+    /// A local JSON storage directory, evaluated in-process.
+    Standalone(LocalBackend),
+}
 
 /// Connection and cache status shown by `/spb status`.
 #[derive(Clone, Debug, Default)]
@@ -59,7 +79,7 @@ impl Status {
 pub struct Runtime {
     config: Config,
     data_folder: PathBuf,
-    client: StonyPermsClient,
+    backend: Backend,
     cache: Mutex<SnapshotCache>,
     status: Mutex<Status>,
 }
@@ -70,28 +90,30 @@ impl std::fmt::Debug for Runtime {
             .debug_struct("Runtime")
             .field("config", &self.config)
             .field("data_folder", &self.data_folder)
+            .field("mode", &self.mode_name())
             .finish_non_exhaustive()
     }
 }
 
 impl Runtime {
-    /// Creates the adapter runtime, including the WASI HTTP transport.
+    /// Creates the adapter runtime for the configured mode.
+    ///
+    /// Bridge mode wires the WASI HTTP transport. Standalone mode opens the JSON storage under
+    /// `[standalone] storage_dir`, seeds the defaults, and evaluates it in-process.
     pub fn new(
         _server: Server,
         config: Config,
         data_folder: PathBuf,
     ) -> stonyperms_core::Result<Self> {
-        if config.mode == stonyperms_core::config::Mode::Standalone {
-            return Err(Error::Unsupported(
-                "standalone mode is not wired yet; use bridge mode".to_owned(),
-            ));
+        match config.mode {
+            Mode::Bridge => Ok(Self::bridge(config, data_folder)),
+            Mode::Standalone => Self::standalone(config, data_folder),
         }
-        Ok(Self::build(config, data_folder))
     }
 
     /// Wires the transport and the empty cache. The server handle is not needed here, which
     /// also keeps the failure policy testable without a live Pumpkin instance.
-    fn build(config: Config, data_folder: PathBuf) -> Self {
+    fn bridge(config: Config, data_folder: PathBuf) -> Self {
         let transport: Arc<dyn Transport> = Arc::new(WasiTransport::new(
             Duration::from_millis(config.api.connect_timeout_ms.max(250)),
             config.request_timeout(),
@@ -100,10 +122,25 @@ impl Runtime {
         Self {
             config,
             data_folder,
-            client,
+            backend: Backend::Bridge(client),
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
         }
+    }
+
+    /// Opens local storage and builds the evaluating engine.
+    fn standalone(config: Config, data_folder: PathBuf) -> stonyperms_core::Result<Self> {
+        let directory = config.storage_dir(&data_folder);
+        let storage = JsonStorage::open(&directory)?;
+        let engine = EngineConfig::from(&config.standalone);
+        let backend = LocalBackend::new(storage, engine, config.bridge.default_actor.clone())?;
+        Ok(Self {
+            config,
+            data_folder,
+            backend: Backend::Standalone(backend),
+            cache: Mutex::new(SnapshotCache::new()),
+            status: Mutex::new(Status::default()),
+        })
     }
 
     /// Returns the active configuration.
@@ -112,10 +149,29 @@ impl Runtime {
         &self.config
     }
 
-    /// Returns the API client.
+    /// True when this runtime evaluates local storage instead of Gate.
     #[must_use]
-    pub fn client(&self) -> &StonyPermsClient {
-        &self.client
+    pub fn is_standalone(&self) -> bool {
+        matches!(self.backend, Backend::Standalone(_))
+    }
+
+    /// `standalone` or `bridge`, for `/spb status` and the load log.
+    #[must_use]
+    pub fn mode_name(&self) -> &'static str {
+        if self.is_standalone() {
+            "standalone"
+        } else {
+            "bridge"
+        }
+    }
+
+    /// True when writes may reach the backend.
+    #[must_use]
+    pub fn write_enabled(&self) -> bool {
+        match &self.backend {
+            Backend::Bridge(client) => client.write_enabled(),
+            Backend::Standalone(_) => true,
+        }
     }
 
     /// Returns the plugin data folder.
@@ -133,6 +189,13 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         status.cache_entries = self.cache_len();
+        if let Backend::Standalone(local) = &self.backend {
+            // A local backend is never stale and never polls: the engine is the source of truth.
+            status.revision = local.revision().revision;
+            status.last_refresh = None;
+            status.last_poll = None;
+            status.last_error = None;
+        }
         status
     }
 
@@ -173,10 +236,13 @@ impl Runtime {
 
     /// Resolves a cached permission, applying the stale-grace and fail-closed policy.
     ///
-    /// This follows `BridgeService.resolve` in the Paper/Fabric bridge: an entry that cannot be
-    /// served yields an explicit deny when `bridge.fail_closed` is set, and `undefined` otherwise.
-    /// Both carry the [`UNAVAILABLE_SOURCE`] label, and `undefined` leaves Pumpkin's own default in
-    /// place instead of guessing a value. The cache lock is released before resolution.
+    /// In bridge mode this follows `BridgeService.resolve` in the Paper/Fabric bridge: an entry
+    /// that cannot be served yields an explicit deny when `bridge.fail_closed` is set, and
+    /// `undefined` otherwise. Both carry the [`UNAVAILABLE_SOURCE`] label, and `undefined` leaves
+    /// Pumpkin's own default in place instead of guessing a value. The cache lock is released
+    /// before resolution.
+    ///
+    /// In standalone mode there is no cache and no staleness: the local engine answers directly.
     #[must_use]
     pub fn check_cached(
         &self,
@@ -184,6 +250,14 @@ impl Runtime {
         permission: &str,
         contexts: &BTreeMap<String, String>,
     ) -> Decision {
+        if let Backend::Standalone(local) = &self.backend {
+            let result = local.check(uuid, permission, contexts);
+            return Decision {
+                value: Tri::parse(&result.value),
+                source: result.source,
+                node: None,
+            };
+        }
         let entry = {
             let cache = self
                 .cache
@@ -209,16 +283,21 @@ impl Runtime {
         }
     }
 
-    /// Returns the cached stacked prefix and suffix for a player.
+    /// Returns the prefix and suffix for a player.
     ///
-    /// Chat and display-name formatting only ever read the cache: a formatting event must not
-    /// issue HTTP requests, because it runs inside the chat broadcast path.
+    /// Chat and display-name formatting only ever read cached state in bridge mode: a formatting
+    /// event must not issue HTTP requests, because it runs inside the chat broadcast path.
+    /// Standalone mode evaluates the local engine, which needs no I/O either.
     #[must_use]
     pub fn cached_affixes(
         &self,
         uuid: Uuid,
         contexts: &BTreeMap<String, String>,
     ) -> Option<(String, String)> {
+        if let Backend::Standalone(local) = &self.backend {
+            let snapshot = local.snapshot(uuid, contexts);
+            return Some((snapshot.user.prefix, snapshot.user.suffix));
+        }
         let cache = self
             .cache
             .lock()
@@ -233,12 +312,15 @@ impl Runtime {
         self.refresh_uuid(uuid_of(player), &contexts).await
     }
 
-    /// Refreshes one UUID for a known context set.
+    /// Refreshes one UUID for a known context set. A local backend has nothing to fetch.
     pub async fn refresh_uuid(
         &self,
         uuid: Uuid,
         contexts: &BTreeMap<String, String>,
     ) -> stonyperms_core::Result<()> {
+        let Backend::Bridge(client) = &self.backend else {
+            return Ok(());
+        };
         let etag = {
             let cache = self
                 .cache
@@ -246,7 +328,7 @@ impl Runtime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.etag(uuid, contexts)
         };
-        let fetch = self.client.snapshot(uuid, contexts, etag.as_deref()).await;
+        let fetch = client.snapshot(uuid, contexts, etag.as_deref()).await;
         match fetch {
             Ok(SnapshotFetch::NotModified { etag }) => {
                 // The guard is scoped so `record_success` cannot take the cache lock twice.
@@ -312,6 +394,9 @@ impl Runtime {
 
     /// Refreshes every online player, grouped by context set.
     pub async fn refresh_all(&self, server: &Server) -> stonyperms_core::Result<usize> {
+        let Backend::Bridge(client) = &self.backend else {
+            return Ok(0);
+        };
         let mut groups: BTreeMap<String, (BTreeMap<String, String>, Vec<Uuid>)> = BTreeMap::new();
         for player in server.get_all_players() {
             let contexts = self.contexts_for(&player);
@@ -327,7 +412,7 @@ impl Runtime {
         let mut revision = self.current_revision();
         for (_, (contexts, uuids)) in groups {
             for chunk in uuids.chunks(100) {
-                match self.client.batch_snapshots(chunk, &contexts).await {
+                match client.batch_snapshots(chunk, &contexts).await {
                     Ok(batch) => {
                         revision = revision.max(batch.revision);
                         for (id, snapshot) in batch.players {
@@ -361,19 +446,24 @@ impl Runtime {
     /// awaits, and the whole body is one short request pair, so the server tick is never blocked:
     /// the task is scheduled by the host and every call it makes is asynchronous.
     ///
-    /// An SSE subscription is not possible with this transport: `WasiTransport` collects the whole
-    /// `wasi:http` response body before returning, so `GET /v1/events` would never yield a frame.
-    /// `stonyperms-core`'s `sse` module is likewise reserved for the core API workstream. Polling
-    /// `/v1/revision` plus the batch snapshot refresh covers the same invalidation need at the
-    /// configured `bridge.refresh_seconds` cadence.
+    /// A local backend is always current, so the cycle is a no-op there.
+    ///
+    /// This is the only refresh path wired into the host scheduler. `stonyperms-core` can hold a
+    /// `GET /v1/events` subscription (`sse::SseSubscription`) and `WasiTransport` streams the
+    /// response body correctly, but a scheduled task that never completes stops the host's tick
+    /// loop, so command dispatch dies with the stream open. Propagation therefore stays at one
+    /// polling cycle until the host offers a task that can be awaited cooperatively.
     pub async fn periodic_refresh(&self, server: &Server) -> stonyperms_core::Result<()> {
+        let Backend::Bridge(client) = &self.backend else {
+            return Ok(());
+        };
         let interval = self.config.refresh_interval();
         let due = self
             .status()
             .last_refresh
             .is_none_or(|at| at.elapsed() >= interval / 2);
 
-        let polled = match self.client.revision().await {
+        let polled = match client.revision().await {
             Ok(revision) => {
                 let mut status = self
                     .status
@@ -395,18 +485,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Fetches an authoritative check for `/spb check`.
-    pub async fn check_authoritative(
-        &self,
-        uuid: Uuid,
-        permission: &str,
-        contexts: &BTreeMap<String, String>,
-    ) -> stonyperms_core::Result<stonyperms_core::CheckResponse> {
-        self.client.check(uuid, permission, contexts).await
-    }
-
     /// Invalidates one user's cache, used after a user write.
     pub fn invalidate_user(&self, uuid: Uuid) {
+        if self.is_standalone() {
+            return;
+        }
         let mut cache = self
             .cache
             .lock()
@@ -416,6 +499,9 @@ impl Runtime {
 
     /// Invalidates the whole cache, used after a group or track write.
     pub fn invalidate_all(&self) {
+        if self.is_standalone() {
+            return;
+        }
         let mut cache = self
             .cache
             .lock()
@@ -487,6 +573,780 @@ impl Runtime {
     }
 }
 
+/// Backend dispatch used by the command surface.
+///
+/// Every method answers with the same typed value the HTTP client would return, so a command
+/// handler never branches on the mode. Writes that a local backend cannot represent faithfully
+/// return [`Error::Unsupported`] instead of silently storing something different.
+impl Runtime {
+    /// Fetches `GET /v1/health`, or the local equivalent.
+    pub async fn health(&self) -> stonyperms_core::Result<Health> {
+        match &self.backend {
+            Backend::Bridge(client) => client.health().await,
+            Backend::Standalone(local) => Ok(local.health()),
+        }
+    }
+
+    /// Resolves one user record by UUID or username.
+    pub async fn user(&self, id: &str) -> stonyperms_core::Result<UserRecordResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.user(id).await,
+            Backend::Standalone(local) => local.user_record(id),
+        }
+    }
+
+    /// Resolves one user record by username.
+    pub async fn user_by_name(
+        &self,
+        username: &str,
+    ) -> stonyperms_core::Result<UserRecordResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.user_by_name(username).await,
+            Backend::Standalone(local) => local.user_record(username),
+        }
+    }
+
+    /// Lists every group.
+    pub async fn groups(&self) -> stonyperms_core::Result<serde_json::Value> {
+        match &self.backend {
+            Backend::Bridge(client) => client.groups().await,
+            Backend::Standalone(local) => Ok(local.groups()),
+        }
+    }
+
+    /// Resolves one group record.
+    pub async fn group(&self, name: &str) -> stonyperms_core::Result<GroupRecordResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.group(name).await,
+            Backend::Standalone(local) => local.group_record(name),
+        }
+    }
+
+    /// Lists the members of one group.
+    pub async fn group_members(&self, name: &str) -> stonyperms_core::Result<serde_json::Value> {
+        match &self.backend {
+            Backend::Bridge(client) => client.group_members(name).await,
+            Backend::Standalone(local) => local.group_members(name),
+        }
+    }
+
+    /// Lists every track.
+    pub async fn tracks(&self) -> stonyperms_core::Result<serde_json::Value> {
+        match &self.backend {
+            Backend::Bridge(client) => client.tracks().await,
+            Backend::Standalone(local) => Ok(local.tracks()),
+        }
+    }
+
+    /// Resolves one track record.
+    pub async fn track(&self, name: &str) -> stonyperms_core::Result<TrackRecordResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.track(name).await,
+            Backend::Standalone(local) => local.track_record(name),
+        }
+    }
+
+    /// Fetches audit log entries.
+    pub async fn logs(&self, query: &str) -> stonyperms_core::Result<serde_json::Value> {
+        match &self.backend {
+            Backend::Bridge(client) => client.logs(query).await,
+            Backend::Standalone(local) => Ok(local.logs(&log_filters(query))),
+        }
+    }
+
+    /// Searches groups and users for matching nodes.
+    pub async fn search(&self, query: &str) -> stonyperms_core::Result<SearchResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.search(query).await,
+            Backend::Standalone(local) => Ok(local.search(query)),
+        }
+    }
+
+    /// Fetches an authoritative check for `/spb check`.
+    pub async fn check_authoritative(
+        &self,
+        uuid: Uuid,
+        permission: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> stonyperms_core::Result<CheckResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.check(uuid, permission, contexts).await,
+            Backend::Standalone(local) => Ok(local.check(uuid, permission, contexts)),
+        }
+    }
+
+    /// Reloads the backend. A local backend reloads storage; Gate reloads its own state.
+    pub async fn reload(&self, actor: Option<&str>) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.reload(actor).await.map(mutation),
+            Backend::Standalone(local) => Ok(MutationResponse {
+                revision: local.revision().revision,
+                replayed: false,
+            }),
+        }
+    }
+
+    /// Opens a StonyPermsWeb editor session, which needs a Gate instance.
+    pub async fn create_editor_session(
+        &self,
+        request: serde_json::Value,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<CreatedSession> {
+        match &self.backend {
+            Backend::Bridge(client) => client.create_editor_session(request, actor).await,
+            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+        }
+    }
+
+    /// Opens a permission-tree session, which needs a Gate instance.
+    pub async fn create_tree_session(
+        &self,
+        request: serde_json::Value,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<CreatedSession> {
+        match &self.backend {
+            Backend::Bridge(client) => client.create_tree_session(request, actor).await,
+            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+        }
+    }
+
+    /// Applies a portable edit code, which needs a Gate instance.
+    pub async fn apply_edits(
+        &self,
+        code: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<WriteResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.apply_edits(code, actor).await,
+            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+        }
+    }
+
+    /// Creates or updates a user record.
+    pub async fn ensure_user(
+        &self,
+        uuid: Option<Uuid>,
+        username: &str,
+        create_offline: bool,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .ensure_user(uuid, username, create_offline, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.ensure_user(uuid, username, None, create_offline, actor)
+            }
+        }
+    }
+
+    /// Sets or clears one user permission node.
+    pub async fn set_permission(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_permission(id, key, value, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.set_permission(id, key, value, contexts, actor),
+        }
+    }
+
+    /// Removes one user permission node.
+    pub async fn unset_permission(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .unset_permission(id, key, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.unset_permission(id, key, contexts, actor),
+        }
+    }
+
+    /// Adds a parent group to a user.
+    // The signature mirrors `StonyPermsClient::add_parent`, minus the idempotency key the
+    // console never sets.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_parent(
+        &self,
+        id: &str,
+        group: &str,
+        mode: ParentMode,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        set_primary: bool,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .add_parent(
+                    id,
+                    group,
+                    mode,
+                    duration_seconds,
+                    contexts,
+                    set_primary,
+                    actor,
+                    None,
+                )
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                if duration_seconds > 0 {
+                    return Err(Error::Unsupported(temporary_write_message()));
+                }
+                local.add_parent(id, group, set_primary, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes a parent group from a user.
+    pub async fn remove_parent(
+        &self,
+        id: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .remove_parent(id, group, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.remove_parent(id, group, contexts, actor),
+        }
+    }
+
+    /// Stores the primary group of a user.
+    pub async fn set_primary_group(
+        &self,
+        id: &str,
+        group: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_primary_group(id, group, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.set_primary_group(id, group, actor),
+        }
+    }
+
+    /// Sets one user metadata entry.
+    pub async fn set_meta(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_meta(id, key, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                if priority.is_some_and(|priority| priority != 0) {
+                    return Err(Error::Unsupported(priority_message()));
+                }
+                local.set_meta(id, key, value, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes user metadata entries.
+    pub async fn unset_meta(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .unset_meta(id, key, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.unset_meta(id, key, contexts, actor),
+        }
+    }
+
+    /// Adds a user prefix.
+    pub async fn add_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .add_prefix(id, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.add_prefix(id, value, priority, contexts, actor),
+        }
+    }
+
+    /// Removes a user prefix at the given priority.
+    pub async fn remove_prefix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .remove_prefix(id, priority, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.remove_prefix(id, priority, actor),
+        }
+    }
+
+    /// Adds a user suffix.
+    pub async fn add_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .add_suffix(id, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.add_suffix(id, value, priority, contexts, actor),
+        }
+    }
+
+    /// Removes a user suffix at the given priority.
+    pub async fn remove_suffix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .remove_suffix(id, priority, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.remove_suffix(id, priority, actor),
+        }
+    }
+
+    /// Moves a user forward in a track.
+    pub async fn promote(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.promote(id, track, actor).await.map(mutation),
+            Backend::Standalone(local) => local.promote(id, track, actor),
+        }
+    }
+
+    /// Moves a user back in a track.
+    pub async fn demote(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.demote(id, track, actor).await.map(mutation),
+            Backend::Standalone(local) => local.demote(id, track, actor),
+        }
+    }
+
+    /// Clears part of a user record.
+    pub async fn clear_user(
+        &self,
+        id: &str,
+        scope: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.clear_user(id, scope, actor).await.map(mutation),
+            Backend::Standalone(local) => {
+                let scope = ClearScope::parse(scope)?;
+                local.clear_user(id, scope, actor)
+            }
+        }
+    }
+
+    /// Creates a group.
+    pub async fn create_group(
+        &self,
+        name: &str,
+        weight: i32,
+        display_name: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .create_group(name, weight, display_name, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.create_group(name, weight, display_name, actor),
+        }
+    }
+
+    /// Updates the weight or display name of a group.
+    pub async fn patch_group(
+        &self,
+        name: &str,
+        weight: Option<i32>,
+        display_name: Option<&str>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .patch_group(name, weight, display_name, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.patch_group(name, weight, display_name, actor),
+        }
+    }
+
+    /// Deletes a group.
+    pub async fn delete_group(
+        &self,
+        name: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.delete_group(name, actor).await.map(mutation),
+            Backend::Standalone(local) => local.delete_group(name, actor),
+        }
+    }
+
+    /// Sets or clears one group permission node.
+    pub async fn group_set_permission(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_set_permission(name, key, value, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.group_set_permission(name, key, value, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes one group permission node.
+    pub async fn group_unset_permission(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_unset_permission(name, key, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_unset_permission(name, key, contexts, actor),
+        }
+    }
+
+    /// Adds an inheritance link between two groups.
+    pub async fn group_add_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_add_parent(name, parent, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_add_parent(name, parent, contexts, actor),
+        }
+    }
+
+    /// Removes an inheritance link between two groups.
+    pub async fn group_remove_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_remove_parent(name, parent, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_remove_parent(name, parent, contexts, actor),
+        }
+    }
+
+    /// Sets one group metadata entry.
+    pub async fn group_set_meta(
+        &self,
+        name: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_set_meta(name, key, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                if priority.is_some_and(|priority| priority != 0) {
+                    return Err(Error::Unsupported(priority_message()));
+                }
+                local.group_set_meta(name, key, value, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes group metadata entries.
+    pub async fn group_unset_meta(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_unset_meta(name, key, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_unset_meta(name, key, contexts, actor),
+        }
+    }
+
+    /// Adds a group prefix.
+    pub async fn group_add_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_add_prefix(name, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.group_add_prefix(name, value, priority, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes a group prefix at the given priority.
+    pub async fn group_remove_prefix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_remove_prefix(name, priority, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_remove_prefix(name, priority, actor),
+        }
+    }
+
+    /// Adds a group suffix.
+    pub async fn group_add_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_add_suffix(name, value, priority, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.group_add_suffix(name, value, priority, contexts, actor)
+            }
+        }
+    }
+
+    /// Removes a group suffix at the given priority.
+    pub async fn group_remove_suffix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_remove_suffix(name, priority, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.group_remove_suffix(name, priority, actor),
+        }
+    }
+
+    /// Creates a track.
+    pub async fn create_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.create_track(name, groups, actor).await.map(mutation),
+            Backend::Standalone(local) => local.create_track(name, groups, actor),
+        }
+    }
+
+    /// Replaces the group list of a track.
+    pub async fn put_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.put_track(name, groups, actor).await.map(mutation),
+            Backend::Standalone(local) => local.put_track(name, groups, actor),
+        }
+    }
+
+    /// Deletes a track.
+    pub async fn delete_track(
+        &self,
+        name: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.delete_track(name, actor).await.map(mutation),
+            Backend::Standalone(local) => local.delete_track(name, actor),
+        }
+    }
+}
+
+/// Narrows a write response to the fields the command surface reads.
+fn mutation(response: WriteResponse) -> MutationResponse {
+    MutationResponse {
+        revision: response.revision,
+        replayed: response.replayed,
+    }
+}
+
+/// Message used when a temporary write reaches a backend that cannot store expiry.
+fn temporary_write_message() -> String {
+    "standalone mode stores permanent records only; temporary writes need bridge mode".to_owned()
+}
+
+/// Message used when a metadata priority reaches a backend that cannot store one.
+fn priority_message() -> String {
+    "standalone mode does not model meta priority; queue the write through Gate instead".to_owned()
+}
+
+/// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.
+fn web_session_message() -> String {
+    "StonyPermsWeb sessions need a Gate instance with the web UI enabled".to_owned()
+}
+
+/// Parses the `/v1/logs` query string the command surface builds into local filters.
+fn log_filters(query: &str) -> LogFilters {
+    let mut filters = LogFilters::default();
+    for pair in query.trim().trim_start_matches('?').split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let value = percent_decode(value);
+        match key.to_ascii_lowercase().as_str() {
+            "limit" => {
+                if let Ok(limit) = value.parse::<usize>() {
+                    filters.limit = limit;
+                }
+            }
+            "targettype" => filters.target_type = Some(value),
+            "target" => filters.target = Some(value),
+            "actor" => filters.actor = Some(value),
+            _ => {}
+        }
+    }
+    filters
+}
+
+/// Decodes `%XX` escapes and `+` separators, matching how `/v1/logs` is encoded.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        out.push(if bytes[index] == b'+' {
+            b' '
+        } else {
+            bytes[index]
+        });
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| value.to_owned())
+}
+
+/// Hex digit value, or `None` for anything else.
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Converts a Pumpkin player handle into the UUID used by the Gate API.
 #[must_use]
 pub(crate) fn uuid_of(player: &Player) -> Uuid {
@@ -548,7 +1408,7 @@ mod tests {
         grace: Duration,
         granted: bool,
     ) -> (Runtime, Uuid, BTreeMap<String, String>) {
-        let runtime = Runtime::build(config, PathBuf::from("/tmp/stonyperms-test"));
+        let runtime = Runtime::bridge(config, PathBuf::from("/tmp/stonyperms-test"));
         let uuid = Uuid::from_u64_pair(7, 9);
         let contexts = BTreeMap::new();
         runtime
@@ -587,7 +1447,7 @@ mod tests {
 
     #[test]
     fn an_empty_cache_fails_closed() {
-        let runtime = Runtime::build(config(true, true), PathBuf::from("/tmp/stonyperms-test"));
+        let runtime = Runtime::bridge(config(true, true), PathBuf::from("/tmp/stonyperms-test"));
         let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
         assert_eq!(decision.value, Tri::False);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);
@@ -595,7 +1455,7 @@ mod tests {
 
     #[test]
     fn an_empty_cache_stays_undefined_when_open() {
-        let runtime = Runtime::build(config(false, true), PathBuf::from("/tmp/stonyperms-test"));
+        let runtime = Runtime::bridge(config(false, true), PathBuf::from("/tmp/stonyperms-test"));
         let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
         assert_eq!(decision.value, Tri::Undefined);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);

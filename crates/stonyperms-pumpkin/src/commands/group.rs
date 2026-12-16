@@ -1,6 +1,7 @@
 //! `/spb group ...` routing.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use stonyperms_core::model::MutationResponse;
 
 use super::args;
 use super::entities;
@@ -55,7 +56,7 @@ fn is_shared(verb: &str) -> bool {
 }
 
 async fn list(context: &Ctx<'_>) {
-    match context.runtime.client().groups().await {
+    match context.runtime.groups().await {
         Ok(response) => {
             context.send_record(&records::group_list_lines(records::array(
                 &response, "groups",
@@ -69,7 +70,7 @@ async fn list(context: &Ctx<'_>) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
-    match context.runtime.client().group(name).await {
+    match context.runtime.group(name).await {
         Ok(response) => context.send_record(&records::group_lines(&response.group)),
         Err(error) => context.send(format_args!(
             "{}Group lookup failed: {error}",
@@ -79,7 +80,7 @@ async fn info(context: &Ctx<'_>, name: &str) {
 }
 
 async fn members(context: &Ctx<'_>, name: &str) {
-    match context.runtime.client().group_members(name).await {
+    match context.runtime.group_members(name).await {
         Ok(response) => context.send_record(&records::member_lines(
             name,
             records::array(&response, "members"),
@@ -109,7 +110,6 @@ async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_name: &str)
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .create_group(name, weight, display_name.trim(), Some(&actor))
         .await;
     let summary = format!("Created group '{name}'");
@@ -123,11 +123,7 @@ async fn delete(context: &Ctx<'_>, name: &str) {
         return;
     }
     let actor = context.actor();
-    let result = context
-        .runtime
-        .client()
-        .delete_group(name, Some(&actor))
-        .await;
+    let result = context.runtime.delete_group(name, Some(&actor)).await;
     let summary = format!("Deleted group '{name}'");
     if report(context, &summary, result) {
         entities::after_global_write(context).await;
@@ -148,7 +144,6 @@ async fn set_weight(context: &Ctx<'_>, name: &str, weight: &str) {
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .patch_group(name, Some(weight), None, Some(&actor))
         .await;
     let summary = format!("Updated weight for '{name}' to {weight}");
@@ -168,7 +163,6 @@ async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .patch_group(name, None, Some(display_name), Some(&actor))
         .await;
     let summary = format!("Updated displayName for '{name}'");
@@ -180,7 +174,7 @@ async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
 fn report(
     context: &Ctx<'_>,
     summary: &str,
-    result: stonyperms_core::Result<stonyperms_core::api::WriteResponse>,
+    result: stonyperms_core::Result<MutationResponse>,
 ) -> bool {
     match result {
         Ok(response) => {

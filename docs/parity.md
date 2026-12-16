@@ -1,16 +1,20 @@
 # Parity with the Paper / Fabric bridge
 
 `stonyperms-pumpkin` exists so a Pumpkin backend in a StonyPerms network answers
-the same questions as a Paper or Fabric backend. This document is the honest
-comparison, including what is **not** there yet.
+the same questions as a Paper or Fabric backend, with or without a Gate proxy in
+front of it. This document is the honest comparison, including what is **not**
+there yet.
 
-Two things limit what "parity" can mean:
+Three things bound what "parity" can mean:
 
 1. **Gate evaluates, the adapter renders.** In bridge mode both adapters receive
    snapshots that Gate has already evaluated, so permission *semantics* are
    identical by construction. What can diverge is the host integration: which
    checks get answered, with which contexts, and how fresh the data is.
-2. **Pumpkin is not Bukkit.** There is no Vault, no PlaceholderAPI, and no
+2. **Standalone mode evaluates locally.** `stonyperms-core` carries the canonical
+   JSON storage and the Gate evaluation engine, so a Pumpkin backend without a
+   proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
+3. **Pumpkin is not Bukkit.** There is no Vault, no PlaceholderAPI, and no
    permission attachment mechanism. Pumpkin asks the plugin through
    `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
    possible nor desirable.
@@ -32,71 +36,74 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Explicit denials (`false`) | Applied | Applied | **Yes** |
 | Contexts sent | `server`, `world`, static `chat.contexts` | `server`, `world`, configurable contexts | **Partial** — no per-world or per-region config blocks |
 | Context bounds | 16 entries, key <=32 chars, value <=128 bytes | Same Gate API bounds | **Yes** |
-| Offline players | Not answered (no event) | Fabric answers offline checks from cached snapshots | **Gap** |
+| Offline players | `check`/`refresh` resolve a stored UUID or name through the API | Fabric answers offline checks from cached snapshots | **Partial** — diagnostics only, no offline check hook |
 | Periodic refresh | 30s repeating task, per-context batching | `refresh-seconds` (30) polling | **Yes** |
 | Conditional requests | `If-None-Match` / `304`, revision guard | `ETag` / `304`, revision guard | **Yes** |
 | Batch snapshots | `POST /v1/players/batch`, <=100 per call, grouped by context set | Yes | **Yes** |
-| Live updates (SSE) | Not subscribed; `api.sse_enabled` parsed only | `GET /v1/events` with 1s-30s backoff | **Gap** — propagation is polling-only |
+| Live updates (SSE) | Parser and streaming transport exist in `stonyperms-core`; not wired | `GET /v1/events` with 1s-30s backoff | **Partial** — see below |
 | Join warm-up | Refresh scheduled +1 tick after join | Yes | **Yes** |
-| `/spb` command tree | `status`, `refresh [player]`, `check <player> <permission>` | `status`, `info`, `refresh`, `check`, `search`, `reload`, `user`/`group`/`track` info | **Gap** — read-only subset |
+| `/spb` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
 | Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
-| Write tier (`write`) | Client implemented, no command path | `stonyperms.bridge.write` + full mutations | **Gap** |
-| Standalone JSON storage | Plugin rejects `mode = "standalone"`; engine exists in `stonyperms-core` but is not dispatched | Full JSON engine | **Gap** |
-| Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** |
-| Editor sessions (`/spb editor`, `/spb applyedits`) | None | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Gap** |
-| Tree sessions (`/spb tree`) | None | `POST /v1/tree/sessions` | **Gap** |
-| Audit log (`/spb log`) | None | `/spb log`, `GET /v1/logs` | **Gap** |
-| Bulk update / search / export-import | None | `bulkupdate`, `search`, `export`/`import`, `networksync` | **Gap** |
-| Chat formatting | Parsed config, no handler | Chat + tablist formatting, nickname support | **Gap** |
+| Write tier | Full; gated on `api.write_enabled` plus a distinct write token | `stonyperms.bridge.write` node plus `write.enabled` | **Partial** — config gate only, no per-sender node |
+| Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
+| Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
+| Temporary records in standalone | Refused with an explicit message | Stored with expiry | **Gap** — the local store is permanent-only |
+| Meta priority in standalone | Refused with an explicit message | Stored | **Gap** |
+| Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
+| Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
+| Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
+| Bulk update / export-import | None | `bulkupdate`, `export`/`import`, `networksync` | **Gap** |
+| Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
 | Third-party API surface | None | `StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()` | **Gap** |
 | Update events to plugins | None | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap** |
-| Failure policy | `fail_closed` parsed but unenforced; stale grace honoured | `fail-closed` enforced, stale grace honoured | **Partial** |
+| Failure policy | `fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise | `fail-closed` enforced | **Yes** |
 | Credential model | Inline / file / env, read + distinct write token, 16-char floor | Same model, same env names (`STONYPERMS_*`) | **Yes** |
 
 ## Gaps, in the order they matter
 
-1. **SSE is not subscribed.** Permission changes land within one refresh cycle
-   (30s) instead of immediately. `api.sse_enabled` is parsed and the SSE parser is
-   being written in `stonyperms-core`; nothing opens the stream yet.
-2. **No write path.** The API client can mutate users, groups, tracks, parents,
-   permissions, meta, affixes, and reload; no `/spb` subcommand calls it, and no
-   `stonyperms.bridge.write` node exists. Administration happens in Gate's `/sp`
-   or StonyPermsWeb from a proxy console.
-3. **Standalone mode is disabled.** The canonical JSON engine and storage landed
-   in `stonyperms-core` (`local/engine.rs`, `local/storage.rs`), but
-   `crates/stonyperms-pumpkin/src/runtime.rs` still returns `Unsupported` for
-   `mode = "standalone"` and nothing constructs the engine. A Pumpkin backend
-   without Gate is not usable yet.
-4. **Standalone SQL is absent.** `storage_type` other than `json` is rejected in
-   both modes, and the crate has no database dependency.
-5. **Editor and tree sessions.** No `/spb editor` or `/spb applyedits`, so the
-   browser-based visual permission editor has no Pumpkin entry point and
-   `sp1_` portable codes cannot be applied from a Pumpkin console.
-6. **Offline permission checks.** Answers come only from
-   `PlayerPermissionCheckEvent`, which fires for online players. Commands or
-   plugins that resolve another player's node will get Pumpkin's default.
-7. **No chat, tablist, or placeholder output.** Prefix/suffix data is fetchable
-   but not rendered. Pumpkin has no PlaceholderAPI; a placeholder surface would
-   have to be Pumpkin-native.
-8. **`fail_closed` is not enforced.** On a cache miss the event is left untouched
-   rather than denied, so a Pumpkin backend keeps its own defaults when Gate is
-   unreachable and the grace window has expired. Operators who need hard denial
-   should keep Gate reachable and watch for the `Last error:` line in
-   `/spb status`.
+1. **Live updates stop at the parser.** `stonyperms-core` holds a working
+   `SseSubscription` and `WasiTransport` streams the `wasi:http` body, but a task
+   that opens `GET /v1/events` never completes, and a never-completing scheduled
+   task stops the host's tick loop: command dispatch dies while the stream is
+   open. Propagation therefore stays at one polling cycle (`refresh_seconds`)
+   until the host can await such a task cooperatively.
+2. **Standalone storage is permanent-only.** Parent links, permission nodes,
+   metadata, and affixes written through `/spb` in standalone mode have no expiry,
+   so a temporary write is refused rather than stored as permanent. Bridge mode is
+   unaffected. Metadata priority is refused for the same reason.
+3. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
+   no sockets and cannot link a C SQLite, so `storage_type` other than `json` is
+   rejected in both modes.
+4. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
+   call Gate's session endpoints; in standalone mode there is no web server to
+   serve the page, so they answer `Unsupported`.
+5. **The write gate is a config flag.** `api.write_enabled` plus a distinct write
+   token guard mutations. The bridge also checks a `stonyperms.bridge.write` node
+   per sender; a Pumpkin console may have no player behind it, so the adapter
+   keeps the config-level gate and documents it.
+6. **No `bulkupdate`, `export`, or `import`.** Gate exposes `POST /v1/bulkupdate`
+   and file-based export/import; neither is wired to the command tree yet.
+7. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
+   and the plugin does not publish a service other plugins can consume.
 
 ## What is genuinely at parity
 
 - **Evaluation**: the same snapshots, resolved with Gate's own source and
   specificity ordering (`spec/SPEC.md` section 5), including wildcards, shorthand,
   `r=` regex, explicit denials, context specificity, and expiration.
+- **Standalone evaluation**: `local/engine.rs` reproduces gate's inheritance
+  ordering, primary-group modes, affix stacking, and metadata resolution, checked
+  against the canonical fixtures in `spec/`.
 - **Context matching**: identical normalisation and bounds for `server`, `world`,
   and custom keys.
 - **Caching semantics**: TTL from the payload, ETag revalidation, monotonic
   revision guard, stale grace window.
+- **Failure policy**: `fail_closed` and `use_stale_on_error` follow
+  `BridgeService.resolve` case for case, including the `bridge:unavailable` label.
 - **Credential model**: same precedence rules, same environment variable names,
   same distinct-write-token requirement.
 - **Command contract**: `/spb` and `/stonyperms` are registered, `/sp` is never
@@ -110,6 +117,7 @@ On a Pumpkin backend with a Gate snapshot available:
 /spb status
 /spb check <player> gate.command.server
 /spb refresh <player>
+/spb search <permission>
 ```
 
 On a Paper or Fabric backend pointing at the same Gate instance:
@@ -121,6 +129,16 @@ On a Paper or Fabric backend pointing at the same Gate instance:
 The `permission = value (source)` lines must match. If they do not, compare the
 context sets first (`server`/`world` must name the same backend), then the cache
 age — the Pumpkin adapter may simply be one refresh cycle behind.
+
+For standalone mode, stop Gate and compare against its own `/sp` console:
+
+```text
+/spb status                     # Mode: standalone, Source: data/data
+/spb group list
+/spb group <name> permission set <node> true
+/spb check <uuid> <node>        # answered by the local engine
+/spb log
+```
 
 ## Status note
 

@@ -72,12 +72,19 @@ nodes with a defined value. Unmanaged nodes keep Pumpkin's own defaults.
 
 ## Standalone mode
 
-**Not enabled in this release.** The canonical engine and JSON storage exist in
-`crates/stonyperms-core/src/local/`, but the Pumpkin plugin does not dispatch to
-them yet: `mode = "standalone"` fails at load with `standalone mode is not wired
-yet`. Status is tracked in [docs/parity.md](docs/parity.md).
+`mode = "standalone"` runs the canonical engine and JSON storage in-process, with
+no Gate and no HTTP: permission checks, `/spb check`, and every `user`/`group`/
+`track` read and write answer from the files below. `Runtime` owns one backend, so
+the command surface is identical in both modes — see
+[crates/stonyperms-pumpkin/src/runtime.rs](crates/stonyperms-pumpkin/src/runtime.rs).
 
-The planned layout is the canonical atomic JSON used by Gate and the Java bridge:
+Records written in standalone mode are permanent. A temporary write (`addtemp`,
+`settemp`, or a duration on a metadata or affix verb) is refused with an explicit
+message instead of being stored as permanent; metadata priority is refused for the
+same reason. StonyPermsWeb sessions need a Gate instance, so `/spb editor`,
+`/spb tree`, and `/spb applyedits` answer `Unsupported` here.
+
+The layout is the canonical atomic JSON used by Gate and the Java bridge:
 
 ```text
 data/
@@ -87,28 +94,50 @@ data/
   users/<uuid>.json
 ```
 
-SQLite, MariaDB/MySQL, and PostgreSQL are planned after that; this release
-rejects any `storage_type` other than `json`.
+`storage_type` other than `json` is rejected in both modes: a `wasm32-wasip3`
+component has no sockets and cannot link a C SQLite.
 
 ## Commands
 
-Bridge mode registers `/spb` and `/stonyperms`; it never claims `/sp`. This
-release exposes `status`, `refresh [player]`, and `check <player> <permission>`,
-gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node (operators at permission level 3 or 4
-pass as a break-glass fallback when `apply_to_ops = true`). The remaining
-Paper/Fabric administration subcommands, including the whole write tier, are not
-implemented yet — see [docs/parity.md](docs/parity.md).
+Both modes register `/spb` and `/stonyperms`; neither claims `/sp`. The tree is
+gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also
+honoured) node, with operators at permission level 3 or 4 passing as a break-glass
+fallback when `apply_to_ops = true`:
+
+```text
+/spb status | info | health | help                 connection, revision, policy
+/spb refresh [player]                              re-fetch evaluated snapshots
+/spb check <player|uuid> <permission>              authoritative single check
+/spb reload [remote] | sync | networksync          cache or Gate reload
+/spb search <query> [page]                         matching nodes and parents
+/spb log [limit] [targetType=|target=|actor=]      audit trail
+/spb editor | tree [root] | applyedits <code>      StonyPermsWeb sessions (bridge only)
+/spb user <target> ...                             info|groups|parents|perms|permission|
+                                                   parent|meta|prefix|suffix|add|remove|
+                                                   setprimary|promote|demote|clear
+/spb group <list|name> ...                         info|members|create|delete|setweight|
+                                                   displayname|permission|parent|meta|
+                                                   prefix|suffix
+/spb track <list|name> ...                         info|create|delete|set
+```
+
+Writes need `api.write_enabled` plus a write token distinct from the read token.
+Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`) are
+accepted wherever the Paper/Fabric bridge accepts them; standalone mode refuses
+the temporary forms, as described above.
 
 ## Parity summary
 
 | Area | Pumpkin | Paper / Fabric bridge |
 | :--- | :--- | :--- |
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
-| `/spb` diagnostics (`status`, `refresh`, `check`) | Yes | Yes |
-| Live SSE updates (`/v1/events`) | No — 30s polling | Yes |
-| Write tier (`/spb` mutations, `stonyperms.bridge.write`) | No | Yes |
-| Standalone JSON / SQL storage | No | Yes (JSON, SQLite, MariaDB/MySQL, PostgreSQL) |
-| Editor / tree sessions, audit log, chat and placeholder output | No | Yes |
+| `fail_closed` / stale-grace policy | Yes | Yes |
+| `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
+| Write tier | Yes, gated on `api.write_enabled` | Yes, plus a `stonyperms.bridge.write` node |
+| Standalone JSON storage | Yes, permanent records only | Yes, with expiry |
+| Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
+| Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
+| Standalone SQL, `bulkupdate`, export/import, placeholders | No | Yes (SQL, bulk ops, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |
 
 The full matrix, per-item reasoning, and the ordered gap list live in

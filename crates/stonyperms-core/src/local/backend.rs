@@ -48,8 +48,8 @@ use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
 use crate::local::storage::{DEFAULT_GROUP, JsonStorage};
 use crate::model::{
-    CheckResponse, GroupRecordResponse, Health, MutationResponse, Revision, TrackRecordResponse,
-    UserRecordResponse, UserSummary, UsersPage,
+    CheckResponse, GroupRecordResponse, GroupRef, Health, MutationResponse, Revision, SearchHit,
+    SearchResponse, Snapshot, TrackRecordResponse, UserRecordResponse, UserSummary, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -2149,4 +2149,102 @@ fn invalid_track() -> Error {
 /// Returns Gate's `409 track_conflict` API error for a progression failure.
 fn track_conflict(message: &str) -> Error {
     Error::api(409, "track_conflict", message)
+}
+
+// -----------------------------------------------------------------------------
+// Bridge-parity adapters
+//
+// These cover the routes whose HTTP shape the command surface reads directly:
+// a whole evaluated snapshot, and the paged search every adapter exposes.
+// -----------------------------------------------------------------------------
+
+impl LocalBackend {
+    /// Mirrors `GET /v1/players/{uuid}` by evaluating the stored records.
+    ///
+    /// `contexts` select the entries and metadata that apply, exactly as the API does.
+    #[must_use]
+    pub fn snapshot(&self, uuid: Uuid, contexts: &BTreeMap<String, String>) -> Snapshot {
+        let mut snapshot = self.engine().snapshot(uuid, contexts);
+        snapshot.revision = self.current_revision();
+        snapshot
+    }
+
+    /// Mirrors `GET /v1/search` by scanning groups and users.
+    ///
+    /// `query` matches a node key case-insensitively by exact key or by substring, and the
+    /// `group.<name>` / `parent:<name>` forms select every record that belongs to a group.
+    /// Results keep the API's ordering: groups before users, sorted by target then key.
+    #[must_use]
+    pub fn search(&self, query: &str) -> SearchResponse {
+        let clean = query.trim().to_ascii_lowercase();
+        let mut response = SearchResponse {
+            revision: self.current_revision(),
+            query: clean.clone(),
+            ..SearchResponse::default()
+        };
+        if clean.is_empty() {
+            return response;
+        }
+        let engine = self.engine();
+        let data = engine.data();
+        let now = now_unix();
+        let group_query = clean
+            .strip_prefix("group.")
+            .or_else(|| clean.strip_prefix("parent:"))
+            .map(str::to_owned);
+
+        for (name, group) in &data.groups {
+            let target = GroupRef {
+                name: name.clone(),
+                display_name: group.display_name().to_owned(),
+                weight: group.weight,
+            };
+            for node in &group.nodes {
+                if !node.active(now, &BTreeMap::new()) {
+                    continue;
+                }
+                if matches_search(&clean, &group_query, &target.name, &node.key) {
+                    response
+                        .group_hits
+                        .push(search_hit("group", name, None, node));
+                }
+            }
+        }
+        for (uuid, user) in &data.users {
+            for node in &user.nodes {
+                if !node.active(now, &BTreeMap::new()) {
+                    continue;
+                }
+                if matches_search(&clean, &group_query, &user.primary_group, &node.key) {
+                    response
+                        .user_hits
+                        .push(search_hit("user", &user.username, Some(*uuid), node));
+                }
+            }
+        }
+        response
+    }
+}
+
+/// True when `key` answers `query`, either by the `group.<name>` form or by key match.
+fn matches_search(query: &str, group_query: &Option<String>, group: &str, key: &str) -> bool {
+    match group_query {
+        Some(wanted) => group.eq_ignore_ascii_case(wanted),
+        None => {
+            let key = key.to_ascii_lowercase();
+            key == query || key.contains(query)
+        }
+    }
+}
+
+fn search_hit(target_type: &str, target: &str, uuid: Option<Uuid>, node: &Node) -> SearchHit {
+    SearchHit {
+        target_type: target_type.to_owned(),
+        target: target.to_owned(),
+        uuid: uuid.map(|uuid| uuid.to_string()).unwrap_or_default(),
+        node_key: node.key.clone(),
+        value: node.value,
+        expiry: node.expiry,
+        contexts: node.contexts.clone(),
+    }
 }

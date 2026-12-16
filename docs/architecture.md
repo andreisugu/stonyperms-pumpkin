@@ -17,7 +17,7 @@ questions from snapshots that Gate has already evaluated.
 +--------------v---------------v---------------v-----------------+
 |  stonyperms-pumpkin  (cdylib, this crate)                       |
 |    lib.rs       plugin entry, metadata, handler registration     |
-|    runtime.rs   shared state: config + client + cache + status   |
+|    runtime.rs   one backend (bridge | standalone) + dispatch      |
 |    events.rs    permission answers, join warm-up                 |
 |    commands.rs  /spb tree                                        |
 |    wasi_http.rs wstd HTTP transport                              |
@@ -32,7 +32,9 @@ questions from snapshots that Gate has already evaluated.
 |    config.rs    TOML, validation, credential resolution          |
 |    context.rs   normalisation, bounds, cache keys                |
 |    error.rs     error taxonomy                                   |
-|    sse.rs, command_args.rs, duration.rs, local/  (in progress)   |
+|    local/        canonical JSON storage + Gate evaluation engine  |
+|    sse.rs        /v1/events parser and reconnect policy           |
+|    command_args.rs, duration.rs                                   |
 +--------------+--------------------------------------------------+
                |  wasi:http/outgoing-handler
 +--------------v--------------------------------------------------+
@@ -42,7 +44,7 @@ questions from snapshots that Gate has already evaluated.
 |    POST /v1/check                (authoritative, uncached)       |
 |    GET  /v1/health, GET /v1/revision                             |
 |    write tier: /v1/users, /v1/groups, /v1/tracks, ...            |
-|    SSE: GET /v1/events           (not subscribed yet)            |
+|    SSE: GET /v1/events           (parser ready, not scheduled)   |
 +-----------------------------------------------------------------+
 ```
 
@@ -55,8 +57,9 @@ runs on the host with an in-memory transport.
 2. The data folder is `<pumpkin>/plugins/data/stonyperms-pumpkin/`.
 3. `Config::ensure_file` writes defaults when `config.toml` is missing, then loads,
    resolves credentials, and validates.
-4. `Runtime::new` builds the WASI transport and the API client. `mode = "standalone"`
-   is rejected here with `Unsupported`.
+4. `Runtime::new` builds exactly one backend: the WASI transport and API client in
+   bridge mode, or `local::JsonStorage` plus `LocalEngine` under
+   `[standalone] storage_dir` in standalone mode.
 5. The `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node is registered (default: operator level 3).
 6. The `/spb` + `/stonyperms` command tree is registered against that node.
 7. Two event handlers are registered: `PlayerPermissionCheckEvent` (priority

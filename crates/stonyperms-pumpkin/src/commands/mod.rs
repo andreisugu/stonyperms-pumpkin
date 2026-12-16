@@ -72,7 +72,7 @@ impl Ctx<'_> {
     /// Every mutating route funnels through this, so a server with `write_enabled = false`, or a
     /// write token below the API minimum, can never reach the API with an unchecked write.
     pub(crate) fn allow_write(&self) -> bool {
-        if self.runtime.client().write_enabled() {
+        if self.runtime.write_enabled() {
             return true;
         }
         self.send(format_args!(

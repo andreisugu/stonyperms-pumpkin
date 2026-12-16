@@ -156,9 +156,9 @@ impl Plugin for StonyPermsPlugin {
         let config = runtime.config();
         info!(
             server = %config.server_name,
-            mode = ?config.mode,
+            mode = runtime.mode_name(),
             refresh_seconds = config.bridge.refresh_seconds,
-            write_enabled = config.api.write_enabled,
+            write_enabled = runtime.write_enabled(),
             apply_to_ops = config.bridge.apply_to_ops,
             chat = config.chat.enabled,
             display = config.chat.display,

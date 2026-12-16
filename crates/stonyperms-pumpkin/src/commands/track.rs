@@ -1,6 +1,7 @@
 //! `/spb track ...` routing.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use stonyperms_core::model::MutationResponse;
 
 use super::args;
 use super::entities;
@@ -52,7 +53,7 @@ fn split_groups(groups: &str) -> Vec<String> {
 }
 
 async fn list(context: &Ctx<'_>) {
-    match context.runtime.client().tracks().await {
+    match context.runtime.tracks().await {
         Ok(response) => {
             context.send_record(&records::track_list_lines(records::array(
                 &response, "tracks",
@@ -66,7 +67,7 @@ async fn list(context: &Ctx<'_>) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
-    match context.runtime.client().track(name).await {
+    match context.runtime.track(name).await {
         Ok(response) => {
             let groups = records::track_groups(&response.track);
             let chain = if groups.is_empty() {
@@ -101,7 +102,6 @@ async fn create(context: &Ctx<'_>, name: &str, groups: &[String]) {
     let actor = context.actor();
     let result = context
         .runtime
-        .client()
         .create_track(name, groups, Some(&actor))
         .await;
     let summary = format!("Created track '{name}'");
@@ -115,11 +115,7 @@ async fn delete(context: &Ctx<'_>, name: &str) {
         return;
     }
     let actor = context.actor();
-    let result = context
-        .runtime
-        .client()
-        .delete_track(name, Some(&actor))
-        .await;
+    let result = context.runtime.delete_track(name, Some(&actor)).await;
     let summary = format!("Deleted track '{name}'");
     if report(context, &summary, result) {
         entities::after_global_write(context).await;
@@ -138,11 +134,7 @@ async fn set(context: &Ctx<'_>, name: &str, groups: &[String]) {
         return;
     }
     let actor = context.actor();
-    let result = context
-        .runtime
-        .client()
-        .put_track(name, groups, Some(&actor))
-        .await;
+    let result = context.runtime.put_track(name, groups, Some(&actor)).await;
     let summary = format!("Updated track '{name}'");
     if report(context, &summary, result) {
         entities::after_global_write(context).await;
@@ -152,7 +144,7 @@ async fn set(context: &Ctx<'_>, name: &str, groups: &[String]) {
 fn report(
     context: &Ctx<'_>,
     summary: &str,
-    result: stonyperms_core::Result<stonyperms_core::api::WriteResponse>,
+    result: stonyperms_core::Result<MutationResponse>,
 ) -> bool {
     match result {
         Ok(response) => {

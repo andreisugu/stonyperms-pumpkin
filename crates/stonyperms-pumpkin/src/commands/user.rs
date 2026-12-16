@@ -63,7 +63,7 @@ fn is_shared(verb: &str) -> bool {
 }
 
 async fn info(context: &Ctx<'_>, target: &str) {
-    match context.runtime.client().user(target).await {
+    match context.runtime.user(target).await {
         Ok(response) => context.send_record(&records::user_lines(&response.user)),
         Err(error) => context.send(format_args!("{}User lookup failed: {error}", format::ERROR)),
     }
@@ -76,11 +76,11 @@ async fn track_move(context: &Ctx<'_>, target: &str, direction: &str, args: &Con
     let track = args::word(args, "track");
     let actor = context.actor();
     let id = entities::resolve_user_id(context, target).await;
-    let client = context.runtime.client();
+    let runtime = context.runtime;
     let result = if direction == "promote" {
-        client.promote(&id, &track, Some(&actor)).await
+        runtime.promote(&id, &track, Some(&actor)).await
     } else {
-        client.demote(&id, &track, Some(&actor)).await
+        runtime.demote(&id, &track, Some(&actor)).await
     };
     match result {
         Ok(response) => {
@@ -114,12 +114,7 @@ async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
     };
     let actor = context.actor();
     let id = entities::resolve_user_id(context, target).await;
-    match context
-        .runtime
-        .client()
-        .clear_user(&id, scope, Some(&actor))
-        .await
-    {
+    match context.runtime.clear_user(&id, scope, Some(&actor)).await {
         Ok(response) => {
             context.send(format_args!(
                 "{}Cleared user ({scope}) for {target} (rev {})",
