@@ -848,7 +848,7 @@ impl Runtime {
                 .set_permission(id, key, value, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.set_permission(id, key, value, contexts, actor),
+            Backend::Standalone(local) => local.set_permission(id, key, value, 0, contexts, actor),
         }
     }
 
@@ -897,12 +897,15 @@ impl Runtime {
                 )
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => {
-                if duration_seconds > 0 {
-                    return Err(Error::Unsupported(temporary_write_message()));
-                }
-                local.add_parent(id, group, set_primary, contexts, actor)
-            }
+            Backend::Standalone(local) => local.add_parent(
+                id,
+                group,
+                mode,
+                duration_seconds,
+                contexts,
+                set_primary,
+                actor,
+            ),
         }
     }
 
@@ -955,10 +958,7 @@ impl Runtime {
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                if priority.is_some_and(|priority| priority != 0) {
-                    return Err(Error::Unsupported(priority_message()));
-                }
-                local.set_meta(id, key, value, contexts, actor)
+                local.set_meta(id, key, value, priority, 0, contexts, actor)
             }
         }
     }
@@ -994,7 +994,7 @@ impl Runtime {
                 .add_prefix(id, value, priority, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.add_prefix(id, value, priority, contexts, actor),
+            Backend::Standalone(local) => local.add_prefix(id, value, priority, 0, contexts, actor),
         }
     }
 
@@ -1028,7 +1028,7 @@ impl Runtime {
                 .add_suffix(id, value, priority, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.add_suffix(id, value, priority, contexts, actor),
+            Backend::Standalone(local) => local.add_suffix(id, value, priority, 0, contexts, actor),
         }
     }
 
@@ -1151,7 +1151,7 @@ impl Runtime {
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_set_permission(name, key, value, contexts, actor)
+                local.group_set_permission(name, key, value, 0, contexts, actor)
             }
         }
     }
@@ -1223,10 +1223,7 @@ impl Runtime {
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                if priority.is_some_and(|priority| priority != 0) {
-                    return Err(Error::Unsupported(priority_message()));
-                }
-                local.group_set_meta(name, key, value, contexts, actor)
+                local.group_set_meta(name, key, value, priority, 0, contexts, actor)
             }
         }
     }
@@ -1263,7 +1260,7 @@ impl Runtime {
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_add_prefix(name, value, priority, contexts, actor)
+                local.group_add_prefix(name, value, priority, 0, contexts, actor)
             }
         }
     }
@@ -1299,7 +1296,7 @@ impl Runtime {
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_add_suffix(name, value, priority, contexts, actor)
+                local.group_add_suffix(name, value, priority, 0, contexts, actor)
             }
         }
     }
@@ -1365,16 +1362,6 @@ fn mutation(response: WriteResponse) -> MutationResponse {
         revision: response.revision,
         replayed: response.replayed,
     }
-}
-
-/// Message used when a temporary write reaches a backend that cannot store expiry.
-fn temporary_write_message() -> String {
-    "standalone mode stores permanent records only; temporary writes need bridge mode".to_owned()
-}
-
-/// Message used when a metadata priority reaches a backend that cannot store one.
-fn priority_message() -> String {
-    "standalone mode does not model meta priority; queue the write through Gate instead".to_owned()
 }
 
 /// Message used by the track-assignment routes, which a local backend cannot serve yet.
@@ -1463,6 +1450,7 @@ fn decision_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
     use stonyperms_core::model::{Node, Snapshot, UserInfo};
 
     const NODE: &str = "test.allow";
@@ -1579,5 +1567,105 @@ mod tests {
         let decision = runtime.check_cached(uuid, NODE, &contexts);
         assert_eq!(decision.value, Tri::False);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    /// Polls a future to completion. The standalone dispatch never awaits anything, so the
+    /// first poll is always ready.
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => unreachable!("the local backend never pends"),
+        }
+    }
+
+    /// Reads the stored user record, failing the test instead of unwrapping the result.
+    fn stored_user(runtime: &Runtime, id: &str) -> serde_json::Value {
+        let found = block_on(runtime.user(id));
+        assert!(
+            found.is_ok(),
+            "user record failed: {:?}",
+            found.as_ref().err()
+        );
+        match found {
+            Ok(response) => response.user,
+            Err(_) => unreachable!("the record was just asserted to resolve"),
+        }
+    }
+
+    #[test]
+    fn standalone_accepts_temporary_parents_and_meta_priority() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let mut config = config(false, true);
+        config.mode = Mode::Standalone;
+        let standalone = Runtime::standalone(config, directory.clone());
+        assert!(
+            standalone.is_ok(),
+            "standalone runtime failed: {:?}",
+            standalone.as_ref().err()
+        );
+        let Ok(runtime) = standalone else {
+            return;
+        };
+        assert!(runtime.is_standalone());
+
+        let uuid = Uuid::from_u64_pair(11, 12);
+        let id = uuid.to_string();
+        let contexts = BTreeMap::new();
+        assert!(block_on(runtime.create_group("vip", 50, "", Some("tester"))).is_ok());
+
+        // A temporary parent used to be refused with `Unsupported` in standalone mode.
+        let parent = block_on(runtime.add_parent(
+            &id,
+            "vip",
+            ParentMode::Accumulate,
+            3_600,
+            &contexts,
+            false,
+            Some("tester"),
+        ));
+        assert!(
+            parent.is_ok(),
+            "a temporary parent must be storable: {:?}",
+            parent.as_ref().err()
+        );
+        let record = stored_user(&runtime, &id);
+        assert_eq!(record["parents"][0]["group"], "vip");
+        assert!(
+            record["parents"][0]["expiry"].as_i64().unwrap_or(0) > 0,
+            "the parent link must carry an expiry: {record}"
+        );
+
+        // A non-zero metadata priority used to be refused as well.
+        let meta =
+            block_on(runtime.set_meta(&id, "rank", "gold", Some(9), &contexts, Some("tester")));
+        assert!(
+            meta.is_ok(),
+            "a metadata priority must be storable: {:?}",
+            meta.as_ref().err()
+        );
+        let record = stored_user(&runtime, &id);
+        assert_eq!(
+            record["metaEntries"][0]["priority"].as_i64().unwrap_or(0),
+            9
+        );
+
+        let group_meta = block_on(runtime.group_set_meta(
+            "vip",
+            "tier",
+            "gold",
+            Some(4),
+            &contexts,
+            Some("tester"),
+        ));
+        assert!(
+            group_meta.is_ok(),
+            "a group metadata priority must be storable: {:?}",
+            group_meta.as_ref().err()
+        );
+
+        std::fs::remove_dir_all(&directory).ok();
     }
 }

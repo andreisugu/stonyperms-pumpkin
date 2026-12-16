@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use stonyperms_core::Error;
+use stonyperms_core::api::ParentMode;
 use stonyperms_core::local::backend::{ClearScope, LocalBackend, LogFilters};
-use stonyperms_core::local::engine::{EngineConfig, LocalEngine};
+use stonyperms_core::local::engine::{EngineConfig, LocalEngine, now_unix};
 use stonyperms_core::local::model::{Group, Track, User};
 use stonyperms_core::local::storage::JsonStorage;
 use uuid::Uuid;
@@ -144,7 +145,7 @@ fn set_and_unset_permission_round_trip() {
         .unwrap();
 
     let set = backend
-        .set_permission(USER, "Kit.VIP", true, &contexts(&[]), None)
+        .set_permission(USER, "Kit.VIP", true, 0, &contexts(&[]), None)
         .unwrap();
     assert_eq!(set.revision, 3);
 
@@ -174,10 +175,10 @@ fn set_and_unset_permission_round_trip() {
 
     // Replacing an existing node keeps one entry per key and context set.
     backend
-        .set_permission(USER, "kit.vip", true, &contexts(&[]), None)
+        .set_permission(USER, "kit.vip", true, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .set_permission(USER, "kit.vip", false, &contexts(&[]), None)
+        .set_permission(USER, "kit.vip", false, 0, &contexts(&[]), None)
         .unwrap();
     assert_eq!(user(&backend, USER).nodes.len(), 1);
     assert_eq!(
@@ -191,6 +192,7 @@ fn set_and_unset_permission_round_trip() {
             USER,
             "kit.vip",
             true,
+            0,
             &contexts(&[("server", "lobby")]),
             None,
         )
@@ -210,7 +212,7 @@ fn set_and_unset_permission_round_trip() {
     assert_eq!(
         api_status(
             &backend
-                .set_permission(USER, "bad key", true, &contexts(&[]), None)
+                .set_permission(USER, "bad key", true, 0, &contexts(&[]), None)
                 .unwrap_err()
         ),
         Some(400)
@@ -226,11 +228,11 @@ fn parent_links_are_visible_through_check() {
         .unwrap();
     backend.create_group("vip", 50, "&aVIP", None).unwrap();
     backend
-        .group_set_permission("vip", "kit.vip", true, &contexts(&[]), None)
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
         .unwrap();
 
     backend
-        .add_parent(USER, "VIP", false, &contexts(&[]), None)
+        .add_parent(USER, "VIP", ParentMode::Add, 0, &contexts(&[]), false, None)
         .unwrap();
     assert_eq!(user(&backend, USER).parents[0].group, "vip");
 
@@ -263,12 +265,28 @@ fn parent_links_are_visible_through_check() {
     assert_eq!(api_status(&missing), Some(404));
 
     let unknown_group = backend
-        .add_parent(USER, "ghost", false, &contexts(&[]), None)
+        .add_parent(
+            USER,
+            "ghost",
+            ParentMode::Add,
+            0,
+            &contexts(&[]),
+            false,
+            None,
+        )
         .unwrap_err();
     assert_eq!(api_status(&unknown_group), Some(404));
 
     let bad_contexts = backend
-        .add_parent(USER, "vip", false, &contexts(&[("bad key", "x")]), None)
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Add,
+            0,
+            &contexts(&[("bad key", "x")]),
+            false,
+            None,
+        )
         .unwrap_err();
     assert_eq!(api_status(&bad_contexts), Some(400));
 }
@@ -282,7 +300,7 @@ fn primary_group_is_stored_and_inherited() {
         .unwrap();
     backend.create_group("vip", 50, "&aVIP", None).unwrap();
     backend
-        .group_set_permission("vip", "vip.fly", true, &contexts(&[]), None)
+        .group_set_permission("vip", "vip.fly", true, 0, &contexts(&[]), None)
         .unwrap();
 
     backend.set_primary_group(USER, "vip", None).unwrap();
@@ -303,7 +321,15 @@ fn primary_group_is_stored_and_inherited() {
     // add_parent with setPrimary moves the primary group too.
     backend.create_group("builder", 20, "", None).unwrap();
     backend
-        .add_parent(USER, "builder", true, &contexts(&[]), None)
+        .add_parent(
+            USER,
+            "builder",
+            ParentMode::Add,
+            0,
+            &contexts(&[]),
+            true,
+            None,
+        )
         .unwrap();
     assert_eq!(user(&backend, USER).primary_group, "builder");
 }
@@ -322,7 +348,7 @@ fn meta_and_affixes_round_trip() {
         .unwrap();
 
     backend
-        .set_meta(USER, "rank", "gold", &contexts(&[]), None)
+        .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
         .unwrap();
     let record = user(&backend, USER);
     assert_eq!(record.meta.get("rank").map(String::as_str), Some("gold"));
@@ -334,6 +360,8 @@ fn meta_and_affixes_round_trip() {
             USER,
             "rank",
             "diamond",
+            None,
+            0,
             &contexts(&[("server", "lobby")]),
             None,
         )
@@ -358,10 +386,10 @@ fn meta_and_affixes_round_trip() {
     );
 
     backend
-        .add_prefix(USER, "&a[VIP] ", 10, &contexts(&[]), None)
+        .add_prefix(USER, "&a[VIP] ", 10, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .add_suffix(USER, " &7*", 5, &contexts(&[]), None)
+        .add_suffix(USER, " &7*", 5, 0, &contexts(&[]), None)
         .unwrap();
     let record = user(&backend, USER);
     assert_eq!(record.prefixes[0].value, "&a[VIP] ");
@@ -370,7 +398,7 @@ fn meta_and_affixes_round_trip() {
 
     // Same priority and contexts replaces instead of duplicating.
     backend
-        .add_prefix(USER, "&a[VIP+] ", 10, &contexts(&[]), None)
+        .add_prefix(USER, "&a[VIP+] ", 10, 0, &contexts(&[]), None)
         .unwrap();
     let record = user(&backend, USER);
     assert_eq!(record.prefixes.len(), 1);
@@ -391,11 +419,11 @@ fn meta_and_affixes_round_trip() {
     );
 
     let bad_affix = backend
-        .add_prefix(USER, "bad\nvalue", 1, &contexts(&[]), None)
+        .add_prefix(USER, "bad\nvalue", 1, 0, &contexts(&[]), None)
         .unwrap_err();
     assert_eq!(api_status(&bad_affix), Some(400));
     let bad_meta = backend
-        .set_meta(USER, "bad key", "value", &contexts(&[]), None)
+        .set_meta(USER, "bad key", "value", None, 0, &contexts(&[]), None)
         .unwrap_err();
     assert_eq!(api_status(&bad_meta), Some(400));
 }
@@ -422,7 +450,7 @@ fn promotes_and_demotes_across_a_track() {
         )
         .unwrap();
     backend
-        .group_set_permission("mod", "staff.ban", true, &contexts(&[]), None)
+        .group_set_permission("mod", "staff.ban", true, 0, &contexts(&[]), None)
         .unwrap();
 
     backend.promote(USER, "staff", None).unwrap();
@@ -535,19 +563,19 @@ fn group_verbs_edit_the_stored_record() {
     backend.create_group("vip", 50, "&aVIP", None).unwrap();
 
     backend
-        .group_set_permission("vip", "kit.vip", true, &contexts(&[]), None)
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
         .unwrap();
     backend
         .group_add_parent("vip", "default", &contexts(&[]), None)
         .unwrap();
     backend
-        .group_set_meta("vip", "rank", "gold", &contexts(&[]), None)
+        .group_set_meta("vip", "rank", "gold", None, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .group_add_prefix("vip", "&a[VIP] ", 50, &contexts(&[]), None)
+        .group_add_prefix("vip", "&a[VIP] ", 50, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .group_add_suffix("vip", " &7*", 50, &contexts(&[]), None)
+        .group_add_suffix("vip", " &7*", 50, 0, &contexts(&[]), None)
         .unwrap();
 
     let record = group(&backend, "vip");
@@ -594,7 +622,7 @@ fn group_verbs_edit_the_stored_record() {
     assert_eq!(
         api_status(
             &backend
-                .group_set_permission("ghost", "a", true, &contexts(&[]), None)
+                .group_set_permission("ghost", "a", true, 0, &contexts(&[]), None)
                 .unwrap_err()
         ),
         Some(404)
@@ -687,15 +715,15 @@ fn revision_is_monotonic_and_idle_writes_do_not_bump() {
     let seen = vec![
         backend.revision().revision,
         backend
-            .set_meta(USER, "rank", "gold", &contexts(&[]), None)
+            .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
             .unwrap()
             .revision,
         backend
-            .set_meta(USER, "rank", "gold", &contexts(&[]), None)
+            .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
             .unwrap()
             .revision,
         backend
-            .add_prefix(USER, "&a[VIP] ", 10, &contexts(&[]), None)
+            .add_prefix(USER, "&a[VIP] ", 10, 0, &contexts(&[]), None)
             .unwrap()
             .revision,
         backend
@@ -703,7 +731,15 @@ fn revision_is_monotonic_and_idle_writes_do_not_bump() {
             .unwrap()
             .revision,
         backend
-            .add_parent(USER, "builder", false, &contexts(&[]), None)
+            .add_parent(
+                USER,
+                "builder",
+                ParentMode::Add,
+                0,
+                &contexts(&[]),
+                false,
+                None,
+            )
             .unwrap()
             .revision,
     ];
@@ -726,7 +762,7 @@ fn revision_is_monotonic_and_idle_writes_do_not_bump() {
     assert!(backend.delete_track("ghost", None).is_err());
     assert!(
         backend
-            .set_permission(USER, "", true, &contexts(&[]), None)
+            .set_permission(USER, "", true, 0, &contexts(&[]), None)
             .is_err()
     );
     assert_eq!(backend.revision().revision, stable);
@@ -752,7 +788,7 @@ fn audit_log_grows_with_writes_and_filters() {
         .unwrap();
     backend.create_group("vip", 50, "", None).unwrap();
     backend
-        .add_parent(USER, "vip", false, &contexts(&[]), None)
+        .add_parent(USER, "vip", ParentMode::Add, 0, &contexts(&[]), false, None)
         .unwrap();
 
     let logs = backend.logs(&LogFilters::default());
@@ -809,16 +845,16 @@ fn check_agrees_with_an_engine_snapshot() {
         .unwrap();
     backend.create_group("vip", 50, "&aVIP", None).unwrap();
     backend
-        .group_set_permission("vip", "kit.vip", true, &contexts(&[]), None)
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .add_parent(USER, "vip", false, &contexts(&[]), None)
+        .add_parent(USER, "vip", ParentMode::Add, 0, &contexts(&[]), false, None)
         .unwrap();
     backend
-        .set_meta(USER, "rank", "gold", &contexts(&[]), None)
+        .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .add_prefix(USER, "&a[VIP] ", 100, &contexts(&[]), None)
+        .add_prefix(USER, "&a[VIP] ", 100, 0, &contexts(&[]), None)
         .unwrap();
 
     let engine = LocalEngine::from_storage(
@@ -868,16 +904,16 @@ fn clear_user_honours_each_scope() {
     backend.create_group("vip", 50, "", None).unwrap();
 
     backend
-        .set_permission(USER, "kit.vip", true, &contexts(&[]), None)
+        .set_permission(USER, "kit.vip", true, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .add_parent(USER, "vip", false, &contexts(&[]), None)
+        .add_parent(USER, "vip", ParentMode::Add, 0, &contexts(&[]), false, None)
         .unwrap();
     backend
-        .set_meta(USER, "rank", "gold", &contexts(&[]), None)
+        .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
         .unwrap();
     backend
-        .add_prefix(USER, "&a[VIP] ", 10, &contexts(&[]), None)
+        .add_prefix(USER, "&a[VIP] ", 10, 0, &contexts(&[]), None)
         .unwrap();
 
     backend
@@ -920,7 +956,7 @@ fn unknown_subjects_fail_closed() {
     assert_eq!(
         api_status(
             &backend
-                .set_permission("ghost", "kit.vip", true, &contexts(&[]), None)
+                .set_permission("ghost", "kit.vip", true, 0, &contexts(&[]), None)
                 .unwrap_err()
         ),
         Some(404)
@@ -973,7 +1009,14 @@ fn unknown_subjects_fail_closed() {
     // Writes against an unknown UUID create the record, matching Gate.
     let created = Uuid::parse_str("f51d0bc4-8018-4c5c-8852-98aed2807587").unwrap();
     backend
-        .set_permission(&created.to_string(), "kit.vip", true, &contexts(&[]), None)
+        .set_permission(
+            &created.to_string(),
+            "kit.vip",
+            true,
+            0,
+            &contexts(&[]),
+            None,
+        )
         .unwrap();
     let record = user(&backend, &created.to_string());
     assert_eq!(record.uuid, created);
@@ -985,4 +1028,525 @@ fn unknown_subjects_fail_closed() {
         Some(created),
         "the synthetic record is listed like any other user"
     );
+}
+
+/// Asserts that `actual` falls inside the window a `duration_seconds` write may produce.
+///
+/// Timestamps are read from the wall clock, so an assertion pinning one exact second would
+/// flake across a second boundary; the window is `[low, high]` around the observed reads.
+fn assert_expiry(actual: i64, low: i64, high: i64) {
+    assert!(
+        (low..=high).contains(&actual),
+        "expiry {actual} is outside {low}..={high}"
+    );
+}
+
+#[test]
+fn temporary_writes_store_an_expiry_and_apply_immediately() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+    backend
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
+        .unwrap();
+
+    let before = now_unix();
+    backend
+        .set_permission(USER, "temp.node", true, 3_600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Add,
+            7_200,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    backend
+        .set_meta(USER, "tag", "guest", Some(5), 1_800, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_prefix(USER, "&7[G] ", 10, 900, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_suffix(USER, " &7*", 10, 900, &contexts(&[]), None)
+        .unwrap();
+    let after = now_unix();
+
+    let record = user(&backend, USER);
+    assert_expiry(record.nodes[0].expiry, before + 3_600, after + 3_600);
+    assert_expiry(record.parents[0].expiry, before + 7_200, after + 7_200);
+    assert_expiry(record.meta_entries[0].expiry, before + 1_800, after + 1_800);
+    assert_expiry(record.prefixes[0].expiry, before + 900, after + 900);
+    assert_expiry(record.suffixes[0].expiry, before + 900, after + 900);
+    assert_eq!(record.meta_entries[0].priority, 5);
+
+    // Every temporary record already drives evaluation: the direct node, the inheritable
+    // group node, the metadata entry, and the prefix.
+    assert_eq!(
+        backend.check(uuid, "temp.node", &contexts(&[])).value,
+        "true"
+    );
+    assert_eq!(
+        backend.check(uuid, "kit.vip", &contexts(&[])).source,
+        "group:vip"
+    );
+    let snapshot = backend.snapshot(uuid, &contexts(&[]));
+    assert_eq!(
+        snapshot.user.meta.get("tag").map(String::as_str),
+        Some("guest")
+    );
+    assert_eq!(snapshot.user.prefix, "&7[G] ");
+    assert_eq!(snapshot.user.suffix, " &7*");
+
+    // Group records take durations too.
+    let before = now_unix();
+    backend
+        .group_set_permission("vip", "kit.temp", true, 600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_set_meta("vip", "tier", "gold", Some(3), 600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_add_prefix("vip", "&a[VIP] ", 50, 600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_add_suffix("vip", " &7[VIP]", 50, 600, &contexts(&[]), None)
+        .unwrap();
+    let after = now_unix();
+
+    let record = group(&backend, "vip");
+    let temporary = record
+        .nodes
+        .iter()
+        .find(|node| node.key == "kit.temp")
+        .unwrap();
+    assert_expiry(temporary.expiry, before + 600, after + 600);
+    assert_expiry(record.meta_entries[0].expiry, before + 600, after + 600);
+    assert_eq!(record.meta_entries[0].priority, 3);
+    assert_expiry(record.prefixes[0].expiry, before + 600, after + 600);
+    assert_expiry(record.suffixes[0].expiry, before + 600, after + 600);
+    assert_eq!(
+        backend.check(uuid, "kit.temp", &contexts(&[])).value,
+        "true"
+    );
+}
+
+#[test]
+fn a_zero_or_negative_duration_stays_permanent() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+
+    backend
+        .set_permission(USER, "perm.node", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_permission(USER, "perm.negative", true, -5, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_parent(USER, "vip", ParentMode::Add, 0, &contexts(&[]), false, None)
+        .unwrap();
+    backend
+        .set_meta(USER, "rank", "gold", None, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_prefix(USER, "&a[VIP] ", 10, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_suffix(USER, " &7*", 10, -1, &contexts(&[]), None)
+        .unwrap();
+
+    let record = user(&backend, USER);
+    assert_eq!(record.nodes.len(), 2);
+    assert!(record.nodes.iter().all(|node| node.expiry == 0));
+    assert_eq!(record.parents[0].expiry, 0);
+    assert_eq!(record.meta_entries[0].expiry, 0);
+    assert_eq!(record.meta.get("rank").map(String::as_str), Some("gold"));
+    assert_eq!(record.prefixes[0].expiry, 0);
+    assert_eq!(record.suffixes[0].expiry, 0);
+
+    // A permanent link is reported as permanent by the members route.
+    let members = backend.group_members("vip").unwrap();
+    assert_eq!(members["members"][0]["permanent"], true);
+
+    // Group records default to permanent when no duration is supplied.
+    backend
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_set_meta("vip", "tier", "gold", None, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_add_prefix("vip", "&a[VIP] ", 50, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_add_suffix("vip", " &7*", 50, 0, &contexts(&[]), None)
+        .unwrap();
+
+    let record = group(&backend, "vip");
+    assert!(record.nodes.iter().all(|node| node.expiry == 0));
+    assert_eq!(record.meta_entries[0].expiry, 0);
+    assert_eq!(record.prefixes[0].expiry, 0);
+    assert_eq!(record.suffixes[0].expiry, 0);
+    assert_eq!(backend.check(uuid, "kit.vip", &contexts(&[])).value, "true");
+}
+
+#[test]
+fn parent_modes_replace_or_accumulate_the_expiry() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    for name in ["vip", "builder"] {
+        backend.create_group(name, 50, "", None).unwrap();
+    }
+
+    // Accumulate with no existing link behaves like Add.
+    let before = now_unix();
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Accumulate,
+            600,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    let after = now_unix();
+    let record = user(&backend, USER);
+    assert_eq!(record.parents.len(), 1);
+    let added = record.parents[0].expiry;
+    assert_expiry(added, before + 600, after + 600);
+
+    // Add replaces the expiry instead of stacking it, keeping one link.
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Add,
+            3_600,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    let replaced = user(&backend, USER).parents[0].expiry;
+    assert!(replaced > added, "add must replace the timer: {replaced}");
+    assert_expiry(replaced, now_unix() + 3_540, now_unix() + 3_600);
+
+    // Accumulate stacks the duration onto the running timer, exactly like Gate's modifier:
+    // the resolved expiry is `now + duration`, so the stored one grows by exactly `duration`.
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Accumulate,
+            600,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(user(&backend, USER).parents[0].expiry, replaced + 600);
+    assert_eq!(user(&backend, USER).parents.len(), 1);
+
+    // Set replaces the matching link as well.
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Set,
+            60,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    let replaced = user(&backend, USER).parents[0].expiry;
+    assert_expiry(replaced, now_unix() + 60, now_unix() + 60);
+    assert_eq!(user(&backend, USER).parents.len(), 1);
+
+    // A permanent link stays permanent under accumulate, matching `resolveExpiryWithModifier`.
+    backend
+        .add_parent(USER, "vip", ParentMode::Add, 0, &contexts(&[]), false, None)
+        .unwrap();
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Accumulate,
+            600,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(user(&backend, USER).parents[0].expiry, 0);
+
+    // A contextual link is a separate association, so the modes never touch it.
+    backend
+        .add_parent(
+            USER,
+            "builder",
+            ParentMode::Add,
+            1_200,
+            &contexts(&[("server", "lobby")]),
+            false,
+            None,
+        )
+        .unwrap();
+    let record = user(&backend, USER);
+    assert_eq!(record.parents.len(), 2);
+    assert_eq!(record.parents[0].expiry, 0);
+    assert!(record.parents[1].expiry > 0);
+}
+
+#[test]
+fn metadata_priority_round_trips_and_orders_evaluation() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+
+    backend
+        .set_meta(USER, "tag", "global", Some(5), 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_meta(
+            USER,
+            "tag",
+            "lobby",
+            Some(1),
+            0,
+            &contexts(&[("server", "lobby")]),
+            None,
+        )
+        .unwrap();
+    backend
+        .set_meta(
+            USER,
+            "tag",
+            "nether",
+            Some(9),
+            0,
+            &contexts(&[("world", "nether")]),
+            None,
+        )
+        .unwrap();
+
+    let record = user(&backend, USER);
+    let stored: Vec<(String, i32)> = record
+        .meta_entries
+        .iter()
+        .map(|entry| (entry.value.clone(), entry.priority))
+        .collect();
+    assert_eq!(
+        stored,
+        vec![
+            ("global".to_owned(), 5),
+            ("lobby".to_owned(), 1),
+            ("nether".to_owned(), 9),
+        ]
+    );
+
+    // Both contextual entries match the query equally well, so the higher priority wins.
+    let both = contexts(&[("server", "lobby"), ("world", "nether")]);
+    let snapshot = backend.snapshot(uuid, &both);
+    assert_eq!(
+        snapshot.user.meta.get("tag").map(String::as_str),
+        Some("nether")
+    );
+    let only_lobby = contexts(&[("server", "lobby")]);
+    let snapshot = backend.snapshot(uuid, &only_lobby);
+    assert_eq!(
+        snapshot.user.meta.get("tag").map(String::as_str),
+        Some("lobby")
+    );
+    let snapshot = backend.snapshot(uuid, &contexts(&[]));
+    assert_eq!(
+        snapshot.user.meta.get("tag").map(String::as_str),
+        Some("global")
+    );
+    assert_eq!(record.meta.get("tag").map(String::as_str), Some("global"));
+
+    // An omitted priority stores the same `0` Gate's route defaults to.
+    backend
+        .set_meta(
+            USER,
+            "tier",
+            "gold",
+            None,
+            0,
+            &contexts(&[("server", "lobby")]),
+            None,
+        )
+        .unwrap();
+    let record = user(&backend, USER);
+    let tier = record
+        .meta_entries
+        .iter()
+        .find(|entry| entry.key == "tier")
+        .unwrap();
+    assert_eq!(tier.priority, 0);
+
+    // Group records expose the priority through `group_record` as well.
+    backend
+        .group_set_meta("vip", "rank", "gold", Some(7), 0, &contexts(&[]), None)
+        .unwrap();
+    let record = group(&backend, "vip");
+    assert_eq!(record.meta.get("rank").map(String::as_str), Some("gold"));
+    assert_eq!(record.meta_entries[0].priority, 7);
+    let background = group(&backend, "default");
+    assert!(background.meta_entries.is_empty());
+}
+
+#[test]
+fn expired_records_are_ignored_by_check_after_a_reload() {
+    let (temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    for name in ["vip", "builder"] {
+        backend.create_group(name, 50, "", None).unwrap();
+    }
+    backend
+        .group_set_permission("vip", "kit.vip", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .group_set_permission("builder", "build.fly", true, 3_600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_parent(
+            USER,
+            "builder",
+            ParentMode::Add,
+            0,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Add,
+            3_600,
+            &contexts(&[]),
+            false,
+            None,
+        )
+        .unwrap();
+    backend
+        .set_permission(USER, "temp.node", true, 3_600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_meta(USER, "tag", "temp", Some(4), 3_600, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_prefix(USER, "&c[T] ", 10, 3_600, &contexts(&[]), None)
+        .unwrap();
+
+    // The temporary writes are live right now and their expiry survived the trip to disk.
+    assert_eq!(
+        backend.check(uuid, "temp.node", &contexts(&[])).value,
+        "true"
+    );
+    assert_eq!(
+        backend.check(uuid, "build.fly", &contexts(&[])).value,
+        "true"
+    );
+    let storage = backend.storage();
+    let now = now_unix();
+    let mut record = storage.load_user(uuid).unwrap().unwrap();
+    let vip = record
+        .parents
+        .iter()
+        .position(|parent| parent.group == "vip")
+        .unwrap();
+    let builder_link = record
+        .parents
+        .iter()
+        .position(|parent| parent.group == "builder")
+        .unwrap();
+    assert!(record.nodes[0].expiry > now);
+    assert!(record.parents[vip].expiry > now);
+    assert_eq!(
+        record.parents[builder_link].expiry, 0,
+        "the permanent link must stay permanent"
+    );
+    assert!(record.meta_entries[0].expiry > now);
+    assert!(record.prefixes[0].expiry > now);
+    let mut groups = storage.load_groups().unwrap();
+    let builder = groups.get_mut("builder").unwrap();
+    assert!(builder.nodes[0].expiry > now);
+
+    // Rewrite every expiry into the past through the storage layer, then reload from disk.
+    record.nodes[0].expiry = 1;
+    record.parents[vip].expiry = 1;
+    record.meta_entries[0].expiry = 1;
+    record.prefixes[0].expiry = 1;
+    storage.save_user(&record).unwrap();
+    builder.nodes[0].expiry = 1;
+    let builder = builder.clone();
+    storage.save_group(&builder).unwrap();
+
+    let reloaded = LocalBackend::new(
+        JsonStorage::open(temp.path()).unwrap(),
+        EngineConfig::default(),
+        "tester",
+    )
+    .unwrap();
+
+    assert_eq!(
+        reloaded.check(uuid, "temp.node", &contexts(&[])).value,
+        "undefined",
+        "an expired direct node must not grant"
+    );
+    assert_eq!(
+        reloaded.check(uuid, "kit.vip", &contexts(&[])).value,
+        "undefined",
+        "an expired parent link must not inherit"
+    );
+    assert_eq!(
+        reloaded.check(uuid, "build.fly", &contexts(&[])).value,
+        "undefined",
+        "an expired group node must not grant"
+    );
+    let snapshot = reloaded.snapshot(uuid, &contexts(&[]));
+    assert!(
+        !snapshot.user.meta.contains_key("tag"),
+        "an expired metadata entry must not apply"
+    );
+    // The expired user prefix loses to the seeded default group's permanent prefix.
+    let default_prefix = group(&reloaded, "default")
+        .prefixes
+        .into_iter()
+        .find(|affix| affix.expiry == 0)
+        .map(|affix| affix.value)
+        .unwrap_or_default();
+    assert_eq!(
+        snapshot.user.prefix, default_prefix,
+        "an expired prefix must not apply"
+    );
+    assert_ne!(snapshot.user.prefix, "&c[T] ");
+    assert_eq!(reloaded.users_page(10, 0, Some("vip")).total, 0);
+    let members = reloaded.group_members("vip").unwrap();
+    assert!(members["members"].as_array().unwrap().is_empty());
 }

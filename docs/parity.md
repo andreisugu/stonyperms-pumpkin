@@ -50,8 +50,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
-| Temporary records in standalone | Refused with an explicit message | Stored with expiry | **Gap** — the local store is permanent-only |
-| Meta priority in standalone | Refused with an explicit message | Stored | **Gap** |
+| Temporary records in standalone | Parent links stored with expiry; permission, metadata, and affix durations refused with an explicit message | Stored with expiry | **Partial** — the local store models expiry, the write client does not expose every duration |
+| Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
 | Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
 | Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
@@ -74,10 +74,12 @@ implemented here | **N/A** no equivalent on Pumpkin.
    task stops the host's tick loop: command dispatch dies while the stream is
    open. Propagation therefore stays at one polling cycle (`refresh_seconds`)
    until the host can await such a task cooperatively.
-2. **Standalone storage is permanent-only.** Parent links, permission nodes,
-   metadata, and affixes written through `/spb` in standalone mode have no expiry,
-   so a temporary write is refused rather than stored as permanent. Bridge mode is
-   unaffected. Metadata priority is refused for the same reason.
+2. **The write client cannot express every temporary form.** Standalone storage now
+   models expiry for permission nodes, parent links, metadata, and affixes, and honours
+   metadata priority, so `parent addtemp` and `parent accumulate` work in both modes.
+   `StonyPermsClient` still has no duration field on the permission, metadata, and affix
+   routes, so those verbs answer with an explicit refusal rather than dropping the
+   duration. Bridge mode is unaffected.
 3. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
    no sockets and cannot link a C SQLite, so `storage_type` other than `json` is
    rejected in both modes.

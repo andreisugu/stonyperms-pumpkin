@@ -23,11 +23,12 @@
 //! Validation, status codes, error codes, audit entry kinds and actions, weight ordering, and
 //! the `409 track_conflict` progression rules follow the Go manager in `gate-stonyperms`.
 //!
-//! One deliberate difference from Gate:
-//!
-//! - Mutations are permanent. `durationSeconds`, `expiry`, and the `accumulate` / `deny`
-//!   collision modifiers are not modelled, so every write helper stores an unexpiring entry.
-//!   Temporary records written by Gate are still read and evaluated normally.
+//! Write helpers take a duration, not an absolute expiry: `duration_seconds <= 0` stores a
+//! permanent record (`expiry = 0`), anything positive stores `now + duration_seconds`, the
+//! same resolution `resolveExpiry` performs for `durationSeconds`. Gate's explicit `expiry`
+//! body field and the `deny` collision modifier are not part of this surface, and
+//! [`ParentMode::Add`] / [`ParentMode::Set`] both replace the matching link instead of `Set`
+//! dropping every other parent, because the adapter only ever writes one link at a time.
 //!
 //! `createOffline` matches Gate byte for byte: the offline identifier is the RFC 4122 v3
 //! UUID over `OfflinePlayer:<lowercase name>` in the DNS namespace, the same value
@@ -45,6 +46,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::api::ParentMode;
 use crate::context::validate_contexts;
 use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
@@ -606,24 +608,28 @@ impl LocalBackend {
     /// Mirrors `POST /v1/users/{id}/permissions`.
     ///
     /// A matching key with equal contexts is replaced in place, otherwise the node is
-    /// appended. An unknown UUID creates the user record, like Gate's write path.
+    /// appended. `duration_seconds` above zero stores a temporary node that expires that
+    /// many seconds from now; `0` or a negative value stores a permanent one. An unknown
+    /// UUID creates the user record, like Gate's write path.
     pub fn set_permission(
         &self,
         id: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let key = permission_key(key)?;
+        let expiry = resolve_expiry(now_unix(), duration_seconds);
         self.mutate_user(id, actor, |user| {
             push_node(
                 &mut user.nodes,
                 Node {
                     key: key.clone(),
                     value,
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
             );
@@ -657,31 +663,45 @@ impl LocalBackend {
 
     /// Mirrors `POST /v1/users/{id}/parents`.
     ///
-    /// The parent group must exist and the link is stored permanently with `contexts`;
-    /// `set_primary` also points the primary group at it.
+    /// The parent group must exist and the link is stored with `contexts`. `mode` decides
+    /// what happens to an existing link with the same group and contexts: [`ParentMode::Add`]
+    /// and [`ParentMode::Set`] give it the requested expiry, while
+    /// [`ParentMode::Accumulate`] stacks `duration_seconds` onto it the way Gate's
+    /// `accumulate` modifier does. `set_primary` also points the primary group at the
+    /// parent.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_parent(
         &self,
         id: &str,
         group: &str,
-        set_primary: bool,
+        mode: ParentMode,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
+        set_primary: bool,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let group = self.require_group_exists(group)?;
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_user(id, actor, |user| {
             push_parent(
                 &mut user.parents,
                 Inheritance {
                     group: group.clone(),
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
+                mode,
+                now,
             );
             if set_primary {
                 user.primary_group = group.clone();
             }
-            Ok(Some(format!("Added parent group '{group}'")))
+            Ok(Some(match mode {
+                ParentMode::Accumulate => format!("Accumulated parent group '{group}'"),
+                ParentMode::Add | ParentMode::Set => format!("Added parent group '{group}'"),
+            }))
         })
     }
 
@@ -739,6 +759,8 @@ impl LocalBackend {
                         expiry: 0,
                         contexts: BTreeMap::new(),
                     },
+                    ParentMode::Add,
+                    now_unix(),
                 );
             }
             let unchanged = has_global_parent && user.primary_group.eq_ignore_ascii_case(&group);
@@ -752,13 +774,19 @@ impl LocalBackend {
 
     /// Mirrors `PUT /v1/users/{id}/meta/{key}`.
     ///
-    /// Metadata without contexts lands in the static map and is mirrored by a permanent
-    /// entry, matching the Go manager; contextual metadata is stored as an entry.
+    /// Metadata without contexts and without a duration lands in the static map and is
+    /// mirrored by a permanent entry, matching the Go manager; contextual or temporary
+    /// metadata is stored as an entry. `priority` breaks ties between entries that match
+    /// equally well and defaults to `0`, the value Gate's route uses when the field is
+    /// omitted.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_meta(
         &self,
         id: &str,
         key: &str,
         value: &str,
+        priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
@@ -771,14 +799,16 @@ impl LocalBackend {
             ));
         }
         validate_api_contexts(contexts)?;
+        let now = now_unix();
+        let entry = MetaEntry {
+            key: key.clone(),
+            value: value.to_owned(),
+            priority: priority.unwrap_or(0),
+            expiry: resolve_expiry(now, duration_seconds),
+            contexts: contexts.clone(),
+        };
         self.mutate_user(id, actor, |user| {
-            set_meta_entry(
-                &mut user.meta,
-                &mut user.meta_entries,
-                &key,
-                value,
-                contexts,
-            );
+            set_meta_entry(&mut user.meta, &mut user.meta_entries, &entry);
             Ok(Some(format!("Set meta '{key}'")))
         })
     }
@@ -807,15 +837,25 @@ impl LocalBackend {
     /// Mirrors `POST /v1/users/{id}/prefixes`.
     ///
     /// A matching priority with equal contexts is replaced, otherwise the affix is appended.
+    /// A positive `duration_seconds` stores an affix that expires that many seconds from now.
     pub fn add_prefix(
         &self,
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.add_affix(id, value, priority, contexts, actor, AffixKind::Prefix)
+        self.add_affix(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+        )
     }
 
     /// Mirrors `DELETE /v1/users/{id}/prefixes/{priority}`.
@@ -837,10 +877,19 @@ impl LocalBackend {
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.add_affix(id, value, priority, contexts, actor, AffixKind::Suffix)
+        self.add_affix(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+        )
     }
 
     /// Mirrors `DELETE /v1/users/{id}/suffixes/{priority}`.
@@ -1025,23 +1074,28 @@ impl LocalBackend {
     }
 
     /// Mirrors `POST /v1/groups/{name}/permissions`.
+    ///
+    /// `duration_seconds` above zero stores a temporary node, `0` or a negative value a
+    /// permanent one.
     pub fn group_set_permission(
         &self,
         name: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let key = permission_key(key)?;
+        let expiry = resolve_expiry(now_unix(), duration_seconds);
         self.mutate_group(name, actor, |group| {
             push_node(
                 &mut group.nodes,
                 Node {
                     key: key.clone(),
                     value,
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
             );
@@ -1101,6 +1155,8 @@ impl LocalBackend {
                     expiry: 0,
                     contexts: contexts.clone(),
                 },
+                ParentMode::Add,
+                now_unix(),
             );
             Ok(Some(format!("Added parent group '{parent}'")))
         })
@@ -1131,11 +1187,17 @@ impl LocalBackend {
     }
 
     /// Mirrors `PUT /v1/groups/{name}/meta/{key}`.
+    ///
+    /// `priority` defaults to `0`, the value Gate's route uses when the field is omitted,
+    /// and a positive `duration_seconds` stores an expiring entry.
+    #[allow(clippy::too_many_arguments)]
     pub fn group_set_meta(
         &self,
         name: &str,
         key: &str,
         value: &str,
+        priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
@@ -1148,14 +1210,16 @@ impl LocalBackend {
             ));
         }
         validate_api_contexts(contexts)?;
+        let now = now_unix();
+        let entry = MetaEntry {
+            key: key.clone(),
+            value: value.to_owned(),
+            priority: priority.unwrap_or(0),
+            expiry: resolve_expiry(now, duration_seconds),
+            contexts: contexts.clone(),
+        };
         self.mutate_group(name, actor, |group| {
-            set_meta_entry(
-                &mut group.meta,
-                &mut group.meta_entries,
-                &key,
-                value,
-                contexts,
-            );
+            set_meta_entry(&mut group.meta, &mut group.meta_entries, &entry);
             Ok(Some(format!("Set meta '{key}'")))
         })
     }
@@ -1186,10 +1250,19 @@ impl LocalBackend {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_add_affix(name, value, priority, contexts, actor, AffixKind::Prefix)
+        self.group_add_affix(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+        )
     }
 
     /// Mirrors `DELETE /v1/groups/{name}/prefixes/{priority}`.
@@ -1210,10 +1283,19 @@ impl LocalBackend {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_add_affix(name, value, priority, contexts, actor, AffixKind::Suffix)
+        self.group_add_affix(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+        )
     }
 
     /// Mirrors `DELETE /v1/groups/{name}/suffixes/{priority}`.
@@ -1469,6 +1551,8 @@ impl LocalBackend {
                 expiry: 0,
                 contexts: BTreeMap::new(),
             },
+            ParentMode::Add,
+            now_unix(),
         );
         user.primary_group = next.clone();
 
@@ -1482,23 +1566,26 @@ impl LocalBackend {
     }
 
     /// Adds a prefix or suffix to a user.
+    #[allow(clippy::too_many_arguments)]
     fn add_affix(
         &self,
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
     ) -> Result<MutationResponse> {
         validate_affix(value, contexts)?;
+        let expiry = resolve_expiry(now_unix(), duration_seconds);
         self.mutate_user(id, actor, |user| {
             push_affix(
                 user_affixes_mut(user, kind),
                 Affix {
                     priority,
                     value: value.to_owned(),
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
             );
@@ -1530,23 +1617,26 @@ impl LocalBackend {
     }
 
     /// Adds a prefix or suffix to a group.
+    #[allow(clippy::too_many_arguments)]
     fn group_add_affix(
         &self,
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
     ) -> Result<MutationResponse> {
         validate_affix(value, contexts)?;
+        let expiry = resolve_expiry(now_unix(), duration_seconds);
         self.mutate_group(name, actor, |group| {
             push_affix(
                 group_affixes_mut(group, kind),
                 Affix {
                     priority,
                     value: value.to_owned(),
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
             );
@@ -1845,6 +1935,18 @@ fn group_affixes_mut(group: &mut Group, kind: AffixKind) -> &mut Vec<Affix> {
     }
 }
 
+/// Resolves a write duration into an absolute Unix expiry, mirroring `resolveExpiry`.
+///
+/// A duration of `0` or less stores a permanent record (`0`), the same value Gate derives
+/// from `durationSeconds: 0`; anything positive expires `duration_seconds` after `now`.
+fn resolve_expiry(now: i64, duration_seconds: i64) -> i64 {
+    if duration_seconds <= 0 {
+        0
+    } else {
+        now.saturating_add(duration_seconds)
+    }
+}
+
 /// Serializes a record for a raw-record response.
 fn to_value<T: serde::Serialize>(value: &T, field: &str) -> Result<Value> {
     serde_json::to_value(value)
@@ -1958,15 +2060,44 @@ fn remove_node(nodes: &mut Vec<Node>, key: &str, contexts: &BTreeMap<String, Str
     }
 }
 
-/// Inserts a parent link, replacing a matching group and context set in place.
-fn push_parent(parents: &mut Vec<Inheritance>, parent: Inheritance) {
+/// Inserts a parent link, applying `mode` to a link with the same group and contexts.
+///
+/// [`ParentMode::Add`] and [`ParentMode::Set`] give the stored link the requested expiry,
+/// so a rewrite always wins. [`ParentMode::Accumulate`] mirrors Gate's `accumulate`
+/// modifier through [`accumulate_expiry`].
+fn push_parent(parents: &mut Vec<Inheritance>, parent: Inheritance, mode: ParentMode, now: i64) {
     let matching = parents.iter_mut().find(|existing| {
         existing.group == parent.group && same_contexts(&existing.contexts, &parent.contexts)
     });
     match matching {
-        Some(existing) => *existing = parent,
+        Some(existing) => {
+            existing.expiry = match mode {
+                ParentMode::Add | ParentMode::Set => parent.expiry,
+                ParentMode::Accumulate => accumulate_expiry(existing.expiry, parent.expiry, now),
+            };
+            existing.contexts = parent.contexts;
+        }
         None => parents.push(parent),
     }
+}
+
+/// Stacks `requested` onto `existing`, matching `resolveExpiryWithModifier`.
+///
+/// A permanent link stays permanent, an expired one restarts at `requested`, a permanent
+/// rewrite leaves a running timer alone, and otherwise the requested duration is added to
+/// the stored expiry. `requested` is the already resolved expiry, so a permanent write
+/// arrives here as `0`.
+fn accumulate_expiry(existing: i64, requested: i64, now: i64) -> i64 {
+    if existing <= 0 {
+        return 0;
+    }
+    if existing <= now {
+        return requested;
+    }
+    if requested <= now {
+        return existing;
+    }
+    existing.saturating_add(requested - now)
 }
 
 /// Removes the parent link with `group` and `contexts`, reporting whether one was removed.
@@ -2005,50 +2136,37 @@ fn remove_affix(affixes: &mut Vec<Affix>, priority: i32) -> bool {
     affixes.len() != before
 }
 
-/// Sets a metadata value and keeps the entry list aligned like the Go manager does.
+/// Sets a metadata entry and keeps the static map aligned like the Go manager does.
+///
+/// A permanent, non-contextual entry lands in `meta` and replaces the aligned global entry;
+/// a contextual or temporary one is stored as an entry only, so its contexts, priority, and
+/// expiry survive the round trip.
 fn set_meta_entry(
     meta: &mut BTreeMap<String, String>,
     entries: &mut Vec<MetaEntry>,
-    key: &str,
-    value: &str,
-    contexts: &BTreeMap<String, String>,
+    entry: &MetaEntry,
 ) {
-    if contexts.is_empty() {
-        meta.insert(key.to_owned(), value.to_owned());
-        let global = entries.iter_mut().find(|entry| {
-            entry.key.eq_ignore_ascii_case(key) && entry.contexts.is_empty() && entry.expiry <= 0
+    if entry.expiry <= 0 && entry.contexts.is_empty() {
+        meta.insert(entry.key.clone(), entry.value.clone());
+        let global = entries.iter_mut().find(|existing| {
+            existing.key.eq_ignore_ascii_case(&entry.key)
+                && existing.contexts.is_empty()
+                && existing.expiry <= 0
         });
         match global {
-            Some(entry) => {
-                entry.key = key.to_owned();
-                entry.value = value.to_owned();
-                entry.priority = 0;
-                entry.expiry = 0;
-            }
-            None => entries.push(MetaEntry {
-                key: key.to_owned(),
-                value: value.to_owned(),
-                priority: 0,
-                expiry: 0,
-                contexts: BTreeMap::new(),
-            }),
+            Some(existing) => *existing = entry.clone(),
+            None => entries.push(entry.clone()),
         }
         return;
     }
 
-    let entry = MetaEntry {
-        key: key.to_owned(),
-        value: value.to_owned(),
-        priority: 0,
-        expiry: 0,
-        contexts: contexts.clone(),
-    };
     let matching = entries.iter_mut().find(|existing| {
-        existing.key.eq_ignore_ascii_case(key) && same_contexts(&existing.contexts, contexts)
+        existing.key.eq_ignore_ascii_case(&entry.key)
+            && same_contexts(&existing.contexts, &entry.contexts)
     });
     match matching {
-        Some(existing) => *existing = entry,
-        None => entries.push(entry),
+        Some(existing) => *existing = entry.clone(),
+        None => entries.push(entry.clone()),
     }
 }
 

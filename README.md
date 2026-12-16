@@ -84,11 +84,13 @@ online). Offline pre-creation is available through `POST /v1/users` with
 `createOffline`; the local store reproduces Gate's identifier for it (UUID v3 over
 `OfflinePlayer:<name>` in the DNS namespace) but the console surface does not expose it.
 
-Records written in standalone mode are permanent. A temporary write (`addtemp`,
-`settemp`, or a duration on a metadata or affix verb) is refused with an explicit
-message instead of being stored as permanent; metadata priority is refused for the
-same reason. StonyPermsWeb sessions need a Gate instance, so `/spb editor`,
-`/spb tree`, and `/spb applyedits` answer `Unsupported` here.
+Records written in standalone mode carry expiry: parent links store the duration the
+command passes, metadata priority is stored and used for tie-breaking, and a record
+whose expiry has passed is ignored by evaluation. The typed write client still cannot
+express a duration for the permission, metadata, or affix routes, so `settemp` and the
+temporary metadata and affix verbs are refused with an explicit message instead of
+being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
+`/spb editor`, `/spb tree`, and `/spb applyedits` answer `Unsupported` here.
 
 The layout is the canonical atomic JSON used by Gate and the Java bridge:
 
@@ -130,8 +132,9 @@ fallback when `apply_to_ops = true`:
 
 Writes need `api.write_enabled` plus a write token distinct from the read token.
 Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`) are
-accepted wherever the Paper/Fabric bridge accepts them; standalone mode refuses
-the temporary forms, as described above.
+accepted wherever the Paper/Fabric bridge accepts them. Parent links store expiry in
+both modes; the temporary permission, metadata, and affix verbs are still refused
+because the typed write client cannot express their duration, as described above.
 
 ## Parity summary
 
@@ -141,7 +144,7 @@ the temporary forms, as described above.
 | `fail_closed` / stale-grace policy | Yes | Yes |
 | `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
 | Write tier | Yes, gated on `api.write_enabled` | Yes, plus a `stonyperms.bridge.write` node |
-| Standalone JSON storage | Yes, permanent records only | Yes, with expiry |
+| Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
 | Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone SQL, `bulkupdate`, export/import, placeholders | No | Yes (SQL, bulk ops, PAPI) |

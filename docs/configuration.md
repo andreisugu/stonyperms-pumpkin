@@ -62,9 +62,12 @@ Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus
 Consumed only when `mode = "standalone"`. `storage_type` is validated in **both**
 modes, so a leftover value from a bridge config still fails fast.
 
-Standalone records are permanent: a temporary write (parent/permission `addtemp`,
-`settemp`, or a duration on a metadata or affix verb) and a metadata priority are
-refused with an explicit message rather than stored without the modifier.
+Standalone records carry expiry: a parent link written with a duration (`parent addtemp`,
+`accumulate`) and a metadata priority are stored exactly as given, and a record whose
+expiry has passed is ignored by evaluation. The typed write client still cannot express
+a duration for the permission, metadata, or affix routes, so `permission settemp` and the
+temporary metadata and affix verbs are refused with an explicit message in both modes
+instead of silently dropping the duration.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
