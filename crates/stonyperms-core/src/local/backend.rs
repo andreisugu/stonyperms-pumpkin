@@ -705,6 +705,186 @@ impl LocalBackend {
         })
     }
 
+    /// Mirrors `POST /v1/users/{id}/tracks/{track}`.
+    ///
+    /// Every parent link that belongs to the track and carries the same contexts is replaced by
+    /// one link to `group`, and the primary group follows when it was the default or another
+    /// member of the track — the same rules as `SetUserTrackGroup` in the Go manager.
+    pub fn set_track(
+        &self,
+        id: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let actor = self.resolve_actor(actor);
+        let track_name = entity_name(track).ok_or_else(invalid_track)?;
+        let subject = self.write_subject(id)?;
+        let Some(track) = self.track_by_name(&track_name) else {
+            return Err(track_not_found());
+        };
+        let members = track_group_set(&track);
+        let target = entity_name(group).ok_or_else(invalid_group)?;
+        if !members.contains(&target) {
+            return Err(Error::api(
+                400,
+                "invalid_request",
+                format!("group '{target}' is not part of track '{}'", track.name),
+            ));
+        }
+        let _gate = self.write_gate();
+        let target = self.require_group_exists(&target)?;
+        let default_group = self.default_group();
+        let Some(mut user) = self.user_by_uuid(subject) else {
+            return Err(user_not_found());
+        };
+        user.parents.retain(|parent| {
+            !(members.contains(&parent.group.to_ascii_lowercase())
+                && same_contexts(&parent.contexts, contexts))
+        });
+        push_parent(
+            &mut user.parents,
+            Inheritance {
+                group: target.clone(),
+                expiry: 0,
+                contexts: contexts.clone(),
+            },
+            ParentMode::Add,
+            now_unix(),
+        );
+        if contexts.is_empty() {
+            let primary = user.primary_group.to_ascii_lowercase();
+            if primary.is_empty()
+                || primary == "default"
+                || primary == default_group.to_ascii_lowercase()
+                || members.contains(&primary)
+            {
+                user.primary_group = target.clone();
+            }
+        }
+        self.finish_user(
+            user,
+            &actor,
+            Some(format!("Set track '{}' group to '{target}'", track.name)),
+        )
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/tracks/{track}`.
+    pub fn clear_track(
+        &self,
+        id: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let actor = self.resolve_actor(actor);
+        let track_name = entity_name(track).ok_or_else(invalid_track)?;
+        let subject = self.write_subject(id)?;
+        let Some(track) = self.track_by_name(&track_name) else {
+            return Err(track_not_found());
+        };
+        let members = track_group_set(&track);
+        let _gate = self.write_gate();
+        let Some(mut user) = self.user_by_uuid(subject) else {
+            return Err(user_not_found());
+        };
+        let before = user.parents.len();
+        user.parents.retain(|parent| {
+            !(members.contains(&parent.group.to_ascii_lowercase())
+                && same_contexts(&parent.contexts, contexts))
+        });
+        let mut removed = user.parents.len() != before;
+        if contexts.is_empty() && members.contains(&user.primary_group.to_ascii_lowercase()) {
+            user.primary_group = self.default_group();
+            removed = true;
+        }
+        if !removed {
+            return Ok(self.idle_response());
+        }
+        self.finish_user(
+            user,
+            &actor,
+            Some(format!("Cleared track '{}'", track.name)),
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/tracks/{track}`.
+    pub fn set_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let track_name = entity_name(track).ok_or_else(invalid_track)?;
+        let Some(track) = self.track_by_name(&track_name) else {
+            return Err(track_not_found());
+        };
+        let members = track_group_set(&track);
+        let target = entity_name(group).ok_or_else(invalid_group)?;
+        if !members.contains(&target) {
+            return Err(Error::api(
+                400,
+                "invalid_request",
+                format!("group '{target}' is not part of track '{}'", track.name),
+            ));
+        }
+        let target = self.require_group_exists(&target)?;
+        let audit = format!("Set track '{}' parent to '{target}'", track.name);
+        let contexts = contexts.clone();
+        self.mutate_group(name, actor, move |record| {
+            record.parents.retain(|parent| {
+                !(members.contains(&parent.group.to_ascii_lowercase())
+                    && same_contexts(&parent.contexts, &contexts))
+            });
+            push_parent(
+                &mut record.parents,
+                Inheritance {
+                    group: target.clone(),
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+                ParentMode::Add,
+                now_unix(),
+            );
+            Ok(Some(audit.clone()))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/tracks/{track}`.
+    pub fn clear_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let track_name = entity_name(track).ok_or_else(invalid_track)?;
+        let Some(track) = self.track_by_name(&track_name) else {
+            return Err(track_not_found());
+        };
+        let members = track_group_set(&track);
+        let audit = format!("Cleared track '{}'", track.name);
+        let contexts = contexts.clone();
+        self.mutate_group(name, actor, move |record| {
+            let before = record.parents.len();
+            record.parents.retain(|parent| {
+                !(members.contains(&parent.group.to_ascii_lowercase())
+                    && same_contexts(&parent.contexts, &contexts))
+            });
+            if record.parents.len() == before {
+                return Ok(None);
+            }
+            Ok(Some(audit.clone()))
+        })
+    }
+
     /// Mirrors `DELETE /v1/users/{id}/parents/{group}`.
     ///
     /// Removing the current primary group resets it to the configured default. Returns a
@@ -2146,6 +2326,15 @@ fn push_node(nodes: &mut Vec<Node>, node: Node) {
 }
 
 /// Removes the node with `key` and `contexts`, reporting whether one was removed.
+/// Groups belonging to `track`, lowercased for membership tests.
+fn track_group_set(track: &Track) -> std::collections::BTreeSet<String> {
+    track
+        .groups
+        .iter()
+        .map(|group| group.to_ascii_lowercase())
+        .collect()
+}
+
 /// Removes the matching node, honouring `tempOnly` by requiring a stored expiry.
 fn remove_node_if(
     nodes: &mut Vec<Node>,

@@ -72,14 +72,34 @@ impl Ctx<'_> {
     /// Every mutating route funnels through this, so a server with `write_enabled = false`, or a
     /// write token below the API minimum, can never reach the API with an unchecked write.
     pub(crate) fn allow_write(&self) -> bool {
-        if self.runtime.write_enabled() {
-            return true;
+        if !self.runtime.write_enabled() {
+            self.send(format_args!(
+                "{}StonyPerms writes are disabled on this server (write.enabled=false).",
+                format::ERROR
+            ));
+            return false;
         }
-        self.send(format_args!(
-            "{}StonyPerms writes are disabled on this server (write.enabled=false).",
-            format::ERROR
-        ));
-        false
+        // An explicit denial of the write node vetoes this sender; an undefined node leaves the
+        // server-wide gate in charge, because a console sender has no player to evaluate and an
+        // install that never set the node must keep working.
+        let name = self.sender.get_name();
+        if let Some(player) = self.online_player(&name) {
+            let contexts = self.runtime.contexts_for(&player);
+            let decision = self.runtime.check_cached(
+                crate::runtime::uuid_of(&player),
+                crate::WRITE_PERMISSION,
+                &contexts,
+            );
+            if decision.value == stonyperms_core::Tri::False {
+                self.send(format_args!(
+                    "{}You do not have permission (requires {}).",
+                    format::ERROR,
+                    crate::WRITE_PERMISSION
+                ));
+                return false;
+            }
+        }
+        true
     }
 
     /// Looks up an online player by name.

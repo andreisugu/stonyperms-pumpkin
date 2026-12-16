@@ -725,7 +725,7 @@ impl Runtime {
                 .set_user_track(id, track, group, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+            Backend::Standalone(local) => local.set_track(id, track, group, contexts, actor),
         }
     }
 
@@ -741,7 +741,7 @@ impl Runtime {
                 .clear_user_track(id, track, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+            Backend::Standalone(local) => local.clear_track(id, track, &BTreeMap::new(), actor),
         }
     }
 
@@ -759,7 +759,9 @@ impl Runtime {
                 .set_group_track(name, track, group, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+            Backend::Standalone(local) => {
+                local.set_group_track(name, track, group, contexts, actor)
+            }
         }
     }
 
@@ -775,7 +777,9 @@ impl Runtime {
                 .clear_group_track(name, track, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+            Backend::Standalone(local) => {
+                local.clear_group_track(name, track, &BTreeMap::new(), actor)
+            }
         }
     }
 
@@ -1421,11 +1425,6 @@ fn mutation(response: WriteResponse) -> MutationResponse {
 /// Message used by the bulk routes, which a local backend cannot serve yet.
 fn bulk_message() -> String {
     "bulk updates need bridge mode; the local store has no equivalent of bulkupdate".to_owned()
-}
-
-/// Message used by the track-assignment routes, which a local backend cannot serve yet.
-fn track_message() -> String {
-    "track assignment needs bridge mode; use promote, demote, or a parent write instead".to_owned()
 }
 
 /// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.

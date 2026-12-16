@@ -35,6 +35,8 @@ use crate::runtime::Runtime;
 /// Node that gates the whole command tree.
 const ADMIN_PERMISSION: &str = "stonyperms-pumpkin:admin";
 const LEGACY_ADMIN_PERMISSION: &str = "stonyperms.bridge.admin";
+/// Node that can veto one sender's writes while the write tier stays on.
+pub(crate) const WRITE_PERMISSION: &str = "stonyperms-pumpkin:write";
 /// Names the command tree answers to.
 const COMMAND_NAMES: [&str; 2] = ["spb", "stonyperms"];
 /// Server ticks per second, used to convert the configured interval.
@@ -97,16 +99,21 @@ impl Plugin for StonyPermsPlugin {
             return Err("stonyperms-pumpkin is already loaded".to_owned());
         }
 
-        context
-            .register_permission(&Permission {
-                node: ADMIN_PERMISSION.to_owned(),
-                description: "Administrative access to /spb".to_owned(),
-                default: PermissionDefault::Op(
-                    pumpkin_plugin_api::permission::PermissionLevel::Three,
-                ),
-                children: Vec::new(),
-            })
-            .map_err(|error| error.to_string())?;
+        for (node, description) in [
+            (ADMIN_PERMISSION, "Administrative access to /spb"),
+            (WRITE_PERMISSION, "StonyPerms writes issued from /spb"),
+        ] {
+            context
+                .register_permission(&Permission {
+                    node: node.to_owned(),
+                    description: description.to_owned(),
+                    default: PermissionDefault::Op(
+                        pumpkin_plugin_api::permission::PermissionLevel::Three,
+                    ),
+                    children: Vec::new(),
+                })
+                .map_err(|error| error.to_string())?;
+        }
 
         let command = commands::build(runtime.clone());
         context

@@ -46,7 +46,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
 | Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
-| Write tier | Full; gated on `api.write_enabled` plus a distinct write token | `stonyperms.bridge.write` node plus `write.enabled` | **Partial** — config gate only, no per-sender node |
+| Write tier | Full; gated on `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` can veto one sender | `stonyperms.bridge.write` node plus `write.enabled` | **Partial** — the node vetoes, it does not have to be granted |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
@@ -55,7 +55,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
 | Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
-| Track assignment (`settrack`, `cleartrack`) | Bridge mode; a local backend answers `Unsupported` | Yes | **Partial** |
+| Track assignment (`settrack`, `cleartrack`) | Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does | Yes | **Yes** |
 | Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
 | Mass update / delete (`/spb bulkupdate`) | Bridge mode: preview by default, `--confirm` to apply; standalone answers `Unsupported` | `bulkupdate` with a confirmation code | **Partial** — same safety shape, a flag instead of a code |
 | Export / import | None | file-based export and import | **Gap** |
@@ -81,19 +81,18 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-4. **The write gate is a config flag.** `api.write_enabled` plus a distinct write
-   token guard mutations. The bridge also checks a `stonyperms.bridge.write` node
-   per sender; a Pumpkin console may have no player behind it, so the adapter
-   keeps the config-level gate and documents it.
-5. **Track assignment needs Gate.** `parent settrack` and `parent cleartrack` call
-   the `/v1/{users,groups}/{id}/tracks/{track}` routes; the local backend has no
-   track-assignment model, so standalone answers `Unsupported` and points at
-   `promote`, `demote`, and a plain parent write instead.
-6. **`bulkupdate` needs Gate.** The console command previews and applies through
+4. **The write node only vetoes.** `stonyperms-pumpkin:write` denies a sender whose
+   snapshot says `false`, but an undefined node leaves the server-wide gate in
+   charge, because a console sender has no player to evaluate. The bridge requires
+   the node outright.
+5. **`bulkupdate` needs Gate.** The console command previews and applies through
    `POST /v1/bulkupdate`; a local store has no equivalent sweep, so standalone
    answers `Unsupported` and points at StonyPermsWeb.
-7. **No `export` or `import`.** Gate's export and import are file-based and there
-   is no command path to them yet.
+6. **`export` and `import` have no API.** Gate exposes them as file operations
+   behind its own console commands, so an adapter has nothing to call.
+7. **`verbose` recording cannot be started remotely.** `StartVerboseRecording` is
+   only reachable from Gate's console command, so a backend can publish a session
+   but never make one record anything.
 8. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.
 

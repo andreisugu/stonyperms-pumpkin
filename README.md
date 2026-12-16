@@ -146,11 +146,11 @@ because the typed write client cannot express their duration, as described above
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |
 | `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
-| Write tier | Yes, gated on `api.write_enabled` | Yes, plus a `stonyperms.bridge.write` node |
+| Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.bridge.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
 | Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
-| Standalone SQL, export/import, placeholders | No | Yes (SQL, PAPI) |
+| Standalone SQL, export/import, verbose, placeholders | No | Yes (SQL, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |
 
 The full matrix, per-item reasoning, and the ordered gap list live in
