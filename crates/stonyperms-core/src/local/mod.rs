@@ -8,10 +8,12 @@
 //! - [`engine`] evaluates contexts, inheritance, affixes, and metadata exactly as
 //!   `spec/SPEC.md` sections 3-7 require.
 
+pub mod backend;
 pub mod engine;
 pub mod model;
 pub mod storage;
 
+pub use backend::{ClearScope, LocalBackend, LogFilters};
 pub use engine::{
     CheckResult, EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig, evaluate_node_match,
     now_unix, select_best_node,

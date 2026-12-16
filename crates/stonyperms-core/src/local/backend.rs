@@ -1,0 +1,2152 @@
+//! In-process stand-in for the Gate HTTP API, so the adapter can run without Gate.
+//!
+//! Standalone mode owns its JSON storage directly, but the adapter's command surface is
+//! written against [`StonyPermsClient`](crate::api::StonyPermsClient) and decodes the wire
+//! models in [`crate::model`]. [`LocalBackend`] answers the same questions and performs the
+//! same mutations against [`JsonStorage`], returning the identical typed responses, so
+//! callers cannot tell bridge mode from standalone mode apart.
+//!
+//! | HTTP route | Method |
+//! | :--- | :--- |
+//! | `GET /v1/health` | [`LocalBackend::health`] |
+//! | `GET /v1/revision` | [`LocalBackend::revision`] |
+//! | `POST /v1/check` | [`LocalBackend::check`] |
+//! | `GET /v1/users` | [`LocalBackend::users_page`] |
+//! | `GET /v1/users/{id}` | [`LocalBackend::user_record`] |
+//! | `GET /v1/groups` | [`LocalBackend::groups`] |
+//! | `GET /v1/groups/{name}` | [`LocalBackend::group_record`] |
+//! | `GET /v1/groups/{name}/members` | [`LocalBackend::group_members`] |
+//! | `GET /v1/tracks` | [`LocalBackend::tracks`] |
+//! | `GET /v1/tracks/{name}` | [`LocalBackend::track_record`] |
+//! | `GET /v1/logs` | [`LocalBackend::logs`] |
+//!
+//! Validation, status codes, error codes, audit entry kinds and actions, weight ordering, and
+//! the `409 track_conflict` progression rules follow the Go manager in `gate-stonyperms`.
+//!
+//! Two deliberate differences from Gate:
+//!
+//! - Mutations are permanent. `durationSeconds`, `expiry`, and the `accumulate` / `deny`
+//!   collision modifiers are not modelled, so every write helper stores an unexpiring entry.
+//!   Temporary records written by Gate are still read and evaluated normally.
+//! - `createOffline` cannot synthesize a deterministic offline UUID because this crate does
+//!   not depend on an MD5 implementation; [`Error::Unsupported`] is returned instead.
+//!
+//! Concurrency: reads share the engine behind an [`RwLock`] and never block each other.
+//! Writes serialise on a dedicated gate, then persist, append the audit entry, reload the
+//! engine from storage, and swap it in, holding the engine lock only to clone the record
+//! being mutated and to install the reloaded engine.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::context::validate_contexts;
+use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
+use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
+use crate::local::storage::{DEFAULT_GROUP, JsonStorage};
+use crate::model::{
+    CheckResponse, GroupRecordResponse, Health, MutationResponse, Revision, TrackRecordResponse,
+    UserRecordResponse, UserSummary, UsersPage,
+};
+use crate::{Error, Result};
+
+/// Actor recorded for writes that do not name one.
+pub const DEFAULT_ACTOR: &str = "standalone";
+
+/// Page size used by [`LocalBackend::users_page`] when the caller passes `0`.
+pub const DEFAULT_USERS_PAGE_LIMIT: usize = 50;
+
+/// Largest page size honoured by [`LocalBackend::users_page`].
+pub const MAX_USERS_PAGE_LIMIT: usize = 200;
+
+/// Number of audit entries returned by [`LocalBackend::logs`] when the filter asks for `0`.
+pub const DEFAULT_LOG_LIMIT: usize = 50;
+
+/// Largest number of audit entries returned by [`LocalBackend::logs`].
+pub const MAX_LOG_LIMIT: usize = 1000;
+
+/// Revision reported by a freshly opened backend, matching `manager.New`.
+const INITIAL_REVISION: u64 = 1;
+
+/// Longest accepted group, track, or parent name, matching Gate's `^[a-z0-9_+-]{1,64}$`.
+const MAX_ENTITY_NAME_LEN: usize = 64;
+
+/// Longest accepted permission key in bytes.
+const MAX_PERMISSION_KEY_LEN: usize = 256;
+
+/// Longest accepted metadata key in bytes.
+const MAX_META_KEY_LEN: usize = 64;
+
+/// Longest accepted metadata value in bytes.
+const MAX_META_VALUE_LEN: usize = 1024;
+
+/// Longest accepted prefix, suffix, or display name in bytes.
+const MAX_AFFIX_VALUE_LEN: usize = 256;
+
+/// Longest accepted username in bytes.
+const MAX_USERNAME_LEN: usize = 64;
+
+/// Filters accepted by [`LocalBackend::logs`], mirroring `GET /v1/logs` query parameters.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LogFilters {
+    /// Maximum entries to return; `0` uses [`DEFAULT_LOG_LIMIT`] and values above
+    /// [`MAX_LOG_LIMIT`] are capped.
+    pub limit: usize,
+    /// Keep entries whose target type matches case-insensitively (`user`, `group`, `track`,
+    /// `general`).
+    pub target_type: Option<String>,
+    /// Keep entries whose target matches case-insensitively.
+    pub target: Option<String>,
+    /// Keep entries recorded for this actor, matched case-insensitively.
+    pub actor: Option<String>,
+}
+
+impl LogFilters {
+    /// Returns true when `entry` satisfies every configured filter.
+    fn matches(&self, entry: &LogEntry) -> bool {
+        matches_filter(self.target_type.as_deref(), &entry.target_type)
+            && matches_filter(self.target.as_deref(), &entry.target)
+            && matches_filter(self.actor.as_deref(), &entry.actor)
+    }
+
+    /// Returns the effective page size.
+    fn limit(&self) -> usize {
+        match self.limit {
+            0 => DEFAULT_LOG_LIMIT,
+            limit => limit.min(MAX_LOG_LIMIT),
+        }
+    }
+}
+
+/// Scope accepted by [`LocalBackend::clear_user`], mirroring `POST /v1/users/{id}/clear`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClearScope {
+    /// Drop every direct node, parent, metadata entry, and affix, then reset the primary
+    /// group to the configured default.
+    #[default]
+    All,
+    /// Drop direct permission nodes only.
+    Permissions,
+    /// Drop direct parent groups only, then reset the primary group to the configured
+    /// default.
+    Parents,
+    /// Drop static metadata, metadata entries, prefixes, and suffixes.
+    Meta,
+}
+
+impl ClearScope {
+    /// Parses a `scope` value, returning a `400 invalid_scope` error for unknown input.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "all" => Ok(Self::All),
+            "permissions" => Ok(Self::Permissions),
+            "parents" => Ok(Self::Parents),
+            "meta" => Ok(Self::Meta),
+            _ => Err(Error::api(
+                400,
+                "invalid_scope",
+                "scope must be all, permissions, parents, or meta",
+            )),
+        }
+    }
+
+    /// Returns the wire spelling of this scope.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Permissions => "permissions",
+            Self::Parents => "parents",
+            Self::Meta => "meta",
+        }
+    }
+
+    /// Returns the audit action recorded for this scope.
+    const fn audit_action(self) -> &'static str {
+        match self {
+            Self::All => "Cleared all user data",
+            Self::Permissions => "Cleared user permissions",
+            Self::Parents => "Cleared user parents",
+            Self::Meta => "Cleared user metadata",
+        }
+    }
+}
+
+/// Gate's API surface backed by a local JSON storage directory.
+///
+/// Construct with [`LocalBackend::new`] (or [`LocalBackend::with_defaults`]) and reuse the
+/// single instance: it owns the revision counter and the engine snapshot every read uses.
+#[derive(Debug)]
+pub struct LocalBackend {
+    storage: JsonStorage,
+    engine: RwLock<LocalEngine>,
+    revision: AtomicU64,
+    actor: String,
+    write_gate: Mutex<()>,
+}
+
+impl LocalBackend {
+    /// Seeds storage defaults, then loads the engine that serves every read.
+    ///
+    /// `actor` labels audit entries for writes that do not name an actor of their own.
+    pub fn new(
+        storage: JsonStorage,
+        config: EngineConfig,
+        actor: impl Into<String>,
+    ) -> Result<Self> {
+        storage.ensure_defaults()?;
+        let engine = LocalEngine::from_storage(&storage, config.clone())?;
+        let actor = actor.into();
+        Ok(Self {
+            storage,
+            engine: RwLock::new(engine),
+            revision: AtomicU64::new(INITIAL_REVISION),
+            actor: if actor.trim().is_empty() {
+                DEFAULT_ACTOR.to_owned()
+            } else {
+                actor
+            },
+            write_gate: Mutex::new(()),
+        })
+    }
+
+    /// Opens a backend with default engine settings and the [`DEFAULT_ACTOR`] label.
+    pub fn with_defaults(storage: JsonStorage) -> Result<Self> {
+        Self::new(storage, EngineConfig::default(), DEFAULT_ACTOR)
+    }
+
+    /// Returns the storage this backend reads and writes.
+    #[must_use]
+    pub const fn storage(&self) -> &JsonStorage {
+        &self.storage
+    }
+
+    /// Returns the engine settings used for evaluation and for every reload.
+    #[must_use]
+    pub fn config(&self) -> EngineConfig {
+        self.engine().config().clone()
+    }
+
+    /// Returns the actor label used when a write does not name one.
+    #[must_use]
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+
+    // -------------------------------------------------------------------------
+    // Reads
+    // -------------------------------------------------------------------------
+
+    /// Mirrors `GET /v1/health`.
+    #[must_use]
+    pub fn health(&self) -> Health {
+        Health {
+            status: "ok".to_owned(),
+            schema_version: 1,
+            revision: self.current_revision(),
+            write_enabled: true,
+            sse_enabled: false,
+        }
+    }
+
+    /// Mirrors `GET /v1/revision`.
+    #[must_use]
+    pub fn revision(&self) -> Revision {
+        Revision {
+            revision: self.current_revision(),
+        }
+    }
+
+    /// Mirrors `POST /v1/check` by evaluating through the local engine.
+    ///
+    /// The returned `source` label is byte-identical to Gate's, for example `user:direct`,
+    /// `group:vip`, or `group:vip:wildcard (kit.*)`.
+    #[must_use]
+    pub fn check(
+        &self,
+        uuid: Uuid,
+        permission: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> CheckResponse {
+        let result = self.engine().check(uuid, permission, contexts);
+        CheckResponse {
+            value: result.value.wire().to_owned(),
+            source: result.source,
+            revision: self.current_revision(),
+        }
+    }
+
+    /// Mirrors `GET /v1/users/{id}` for a UUID or a stored username.
+    ///
+    /// Returns a `404 user_not_found` API error when the identifier matches nothing.
+    pub fn user_record(&self, id: &str) -> Result<UserRecordResponse> {
+        let user = self.find_user(id)?;
+        Ok(UserRecordResponse {
+            revision: self.current_revision(),
+            user: to_value(&user, "user")?,
+        })
+    }
+
+    /// Mirrors `GET /v1/users?group=&limit=&offset=`.
+    ///
+    /// `limit` is clamped to `1..=200` with `0` meaning [`DEFAULT_USERS_PAGE_LIMIT`], and
+    /// `group` filters on the primary group or an unexpired direct parent. Users are ordered
+    /// by lowercase username, then UUID, exactly like `Manager.ListUsers`.
+    #[must_use]
+    pub fn users_page(&self, limit: usize, offset: usize, group: Option<&str>) -> UsersPage {
+        let revision = self.current_revision();
+        let limit = match limit {
+            0 => DEFAULT_USERS_PAGE_LIMIT,
+            limit => limit.clamp(1, MAX_USERS_PAGE_LIMIT),
+        };
+        let filter = group
+            .map(|group| group.trim().to_ascii_lowercase())
+            .filter(|group| !group.is_empty());
+        let now = now_unix();
+
+        let engine = self.engine();
+        let mut matched: Vec<&User> = engine
+            .data()
+            .users
+            .values()
+            .filter(|user| match filter.as_deref() {
+                Some(group) => user_in_group(user, group, now),
+                None => true,
+            })
+            .collect();
+        matched.sort_by(|left, right| {
+            left.username
+                .to_lowercase()
+                .cmp(&right.username.to_lowercase())
+                .then_with(|| left.uuid.to_string().cmp(&right.uuid.to_string()))
+        });
+
+        let total = matched.len();
+        let users = matched
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|user| UserSummary {
+                uuid: Some(user.uuid),
+                username: user.username.clone(),
+                primary_group: user.primary_group.clone(),
+                parents: to_value(&user.parents, "parents")
+                    .unwrap_or_else(|_| Value::Array(Vec::new())),
+                node_count: user.nodes.len(),
+            })
+            .collect();
+
+        UsersPage {
+            revision,
+            total,
+            limit,
+            offset,
+            users,
+        }
+    }
+
+    /// Mirrors `GET /v1/groups`.
+    ///
+    /// Groups are ordered by descending weight, then ascending name.
+    #[must_use]
+    pub fn groups(&self) -> Value {
+        let revision = self.current_revision();
+        let engine = self.engine();
+        let mut groups: Vec<&Group> = engine.data().groups.values().collect();
+        groups.sort_by(|left, right| {
+            right
+                .weight
+                .cmp(&left.weight)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        json!({ "revision": revision, "groups": groups })
+    }
+
+    /// Mirrors `GET /v1/groups/{name}`.
+    ///
+    /// Returns a `404 group_not_found` API error for unknown groups.
+    pub fn group_record(&self, name: &str) -> Result<GroupRecordResponse> {
+        let group = self.find_group(name)?;
+        Ok(GroupRecordResponse {
+            revision: self.current_revision(),
+            group: to_value(&group, "group")?,
+        })
+    }
+
+    /// Mirrors `GET /v1/groups/{name}/members`.
+    ///
+    /// Each member reports `permanent`, plus `expiry` and `contexts` when the parent link
+    /// carries them. Returns a `404 group_not_found` API error for unknown groups.
+    pub fn group_members(&self, name: &str) -> Result<Value> {
+        let name = self.normalize_group_name(name)?;
+        let revision = self.current_revision();
+        let engine = self.engine();
+        if !engine.data().groups.contains_key(&name) {
+            return Err(group_not_found());
+        }
+        let now = now_unix();
+
+        let mut members: Vec<(&User, Option<&Inheritance>)> = Vec::new();
+        for user in engine.data().users.values() {
+            if user.primary_group.eq_ignore_ascii_case(&name) {
+                members.push((user, None));
+                continue;
+            }
+            let best = user
+                .parents
+                .iter()
+                .filter(|parent| {
+                    parent.group.eq_ignore_ascii_case(&name) && !parent.is_expired(now)
+                })
+                .max_by_key(|parent| match parent.expiry {
+                    0 => i64::MAX,
+                    expiry => expiry,
+                });
+            if let Some(parent) = best {
+                members.push((user, Some(parent)));
+            }
+        }
+        members.sort_by(|left, right| {
+            left.0
+                .username
+                .to_lowercase()
+                .cmp(&right.0.username.to_lowercase())
+                .then_with(|| left.0.uuid.to_string().cmp(&right.0.uuid.to_string()))
+        });
+
+        let entries: Vec<Value> = members
+            .into_iter()
+            .map(|(user, parent)| {
+                let mut object = Map::new();
+                object.insert("uuid".to_owned(), json!(user.uuid));
+                object.insert("username".to_owned(), json!(user.username));
+                object.insert("primaryGroup".to_owned(), json!(user.primary_group));
+                match parent {
+                    Some(parent) => {
+                        object.insert("permanent".to_owned(), json!(parent.expiry <= 0));
+                        if parent.expiry > 0 {
+                            object.insert("expiry".to_owned(), json!(parent.expiry));
+                        }
+                        if !parent.contexts.is_empty() {
+                            object.insert("contexts".to_owned(), json!(parent.contexts));
+                        }
+                    }
+                    None => {
+                        object.insert("permanent".to_owned(), json!(true));
+                    }
+                }
+                Value::Object(object)
+            })
+            .collect();
+
+        Ok(json!({ "revision": revision, "group": name, "members": entries }))
+    }
+
+    /// Mirrors `GET /v1/tracks`, ordered by ascending track name.
+    #[must_use]
+    pub fn tracks(&self) -> Value {
+        let revision = self.current_revision();
+        let engine = self.engine();
+        let mut tracks: Vec<&Track> = engine.data().tracks.values().collect();
+        tracks.sort_by(|left, right| left.name.cmp(&right.name));
+        json!({ "revision": revision, "tracks": tracks })
+    }
+
+    /// Mirrors `GET /v1/tracks/{name}`.
+    ///
+    /// Returns a `404 track_not_found` API error for unknown tracks.
+    pub fn track_record(&self, name: &str) -> Result<TrackRecordResponse> {
+        let track = self.find_track(name)?;
+        Ok(TrackRecordResponse {
+            revision: self.current_revision(),
+            track: to_value(&track, "track")?,
+        })
+    }
+
+    /// Mirrors `GET /v1/logs`, newest entry first.
+    #[must_use]
+    pub fn logs(&self, filters: &LogFilters) -> Value {
+        let revision = self.current_revision();
+        let limit = filters.limit();
+        let engine = self.engine();
+        let entries: Vec<&LogEntry> = engine
+            .data()
+            .logs
+            .iter()
+            .rev()
+            .filter(|entry| filters.matches(entry))
+            .take(limit)
+            .collect();
+        json!({ "revision": revision, "logs": entries })
+    }
+    // -------------------------------------------------------------------------
+    // User writes
+    // -------------------------------------------------------------------------
+
+    /// Mirrors `POST /v1/users`.
+    ///
+    /// A supplied UUID creates or updates that record; otherwise `username` is resolved to a
+    /// stored user, and an unknown name requires `create_offline`, which standalone mode
+    /// cannot synthesize and reports as [`Error::Unsupported`]. An explicit `primary_group`
+    /// must already exist.
+    pub fn ensure_user(
+        &self,
+        uuid: Option<Uuid>,
+        username: &str,
+        primary_group: Option<&str>,
+        create_offline: bool,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let username = username.trim().to_owned();
+        if username.len() > MAX_USERNAME_LEN || !safe_text(&username) {
+            return Err(Error::api(
+                400,
+                "invalid_username",
+                "username must be 1-64 printable characters",
+            ));
+        }
+
+        let explicit_primary = match primary_group
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+        {
+            Some(group) => Some(self.require_group_exists(group)?),
+            None => None,
+        };
+
+        let subject = match uuid {
+            Some(uuid) => {
+                if uuid.is_nil() {
+                    return Err(Error::api(400, "invalid_uuid", "uuid cannot be nil"));
+                }
+                uuid
+            }
+            None => {
+                if username.is_empty() {
+                    return Err(Error::api(
+                        400,
+                        "invalid_body",
+                        "either uuid or username is required",
+                    ));
+                }
+                match self.find_user(&username) {
+                    Ok(user) => user.uuid,
+                    Err(_) if create_offline => {
+                        return Err(Error::Unsupported(
+                            "createOffline needs an MD5 offline UUID, which standalone mode cannot synthesize"
+                                .to_owned(),
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+
+        let _gate = self.write_gate();
+        let existing = self.user_by_uuid(subject);
+        let created = existing.is_none();
+        let mut user = existing.unwrap_or_else(|| {
+            let mut user = User::new(subject, String::new());
+            user.primary_group = self.default_group();
+            user
+        });
+
+        let audit = if created {
+            user.username = username;
+            if let Some(group) = &explicit_primary {
+                user.primary_group = group.clone();
+            }
+            Some(format!(
+                "Created user (primaryGroup: {})",
+                user.primary_group
+            ))
+        } else {
+            let mut renamed = false;
+            if !username.is_empty() && user.username != username {
+                user.username = username;
+                renamed = true;
+            }
+            let mut primary_changed = false;
+            if let Some(group) = &explicit_primary
+                && !user.primary_group.eq_ignore_ascii_case(group)
+            {
+                user.primary_group = group.clone();
+                primary_changed = true;
+            }
+            if renamed {
+                Some(format!("Updated username to {}", user.username))
+            } else if primary_changed {
+                Some(format!("Set primary group to '{}'", user.primary_group))
+            } else {
+                None
+            }
+        };
+
+        self.finish_user(user, &actor, audit)
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}`.
+    ///
+    /// Returns a `404 user_not_found` API error when the record is absent.
+    pub fn delete_user(&self, id: &str, actor: Option<&str>) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let subject = self.write_subject(id)?;
+        let _gate = self.write_gate();
+        let Some(user) = self.user_by_uuid(subject) else {
+            return Err(user_not_found());
+        };
+        let target = user_target(&user);
+        self.storage.delete_user(subject)?;
+        self.append_entry(&actor, "user", &target, "Deleted user")?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Mirrors `POST /v1/users/{id}/permissions`.
+    ///
+    /// A matching key with equal contexts is replaced in place, otherwise the node is
+    /// appended. An unknown UUID creates the user record, like Gate's write path.
+    pub fn set_permission(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_user(id, actor, |user| {
+            push_node(
+                &mut user.nodes,
+                Node {
+                    key: key.clone(),
+                    value,
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            Ok(Some(format!("Set permission '{key}' to {value}")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/permissions`.
+    ///
+    /// Returns a `404 node_not_found` API error when no node matches the key and contexts.
+    pub fn unset_permission(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_user(id, actor, |user| {
+            if !remove_node(&mut user.nodes, &key, contexts) {
+                return Err(Error::api(
+                    404,
+                    "node_not_found",
+                    "permission node does not exist",
+                ));
+            }
+            Ok(Some(format!("Unset permission '{key}'")))
+        })
+    }
+
+    /// Mirrors `POST /v1/users/{id}/parents`.
+    ///
+    /// The parent group must exist and the link is stored permanently with `contexts`;
+    /// `set_primary` also points the primary group at it.
+    pub fn add_parent(
+        &self,
+        id: &str,
+        group: &str,
+        set_primary: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let group = self.require_group_exists(group)?;
+        self.mutate_user(id, actor, |user| {
+            push_parent(
+                &mut user.parents,
+                Inheritance {
+                    group: group.clone(),
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            if set_primary {
+                user.primary_group = group.clone();
+            }
+            Ok(Some(format!("Added parent group '{group}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/parents/{group}`.
+    ///
+    /// Removing the current primary group resets it to the configured default. Returns a
+    /// `404 parent_not_found` API error when no link matches, and `404 user_not_found` when
+    /// the UUID has no stored record.
+    pub fn remove_parent(
+        &self,
+        id: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let group = entity_name(group).ok_or_else(invalid_group)?;
+        let default_group = self.default_group();
+        self.mutate_user(id, actor, move |user| {
+            if !remove_parent(&mut user.parents, &group, contexts) {
+                return Err(Error::api(
+                    404,
+                    "parent_not_found",
+                    "parent group link does not exist",
+                ));
+            }
+            if user.primary_group.eq_ignore_ascii_case(&group) {
+                user.primary_group = default_group;
+            }
+            Ok(Some(format!("Removed parent group '{group}'")))
+        })
+    }
+
+    /// Mirrors `PUT /v1/users/{id}/primary-group`.
+    ///
+    /// Adds a permanent global parent link when the user does not already inherit the group
+    /// that way, then stores it as the primary group. An unchanged assignment is a no-op and
+    /// does not bump the revision.
+    pub fn set_primary_group(
+        &self,
+        id: &str,
+        group: &str,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let group = self.require_group_exists(group)?;
+        self.mutate_user(id, actor, |user| {
+            let has_global_parent = user.parents.iter().any(|parent| {
+                parent.group.eq_ignore_ascii_case(&group) && parent.contexts.is_empty()
+            });
+            if !has_global_parent {
+                push_parent(
+                    &mut user.parents,
+                    Inheritance {
+                        group: group.clone(),
+                        expiry: 0,
+                        contexts: BTreeMap::new(),
+                    },
+                );
+            }
+            let unchanged = has_global_parent && user.primary_group.eq_ignore_ascii_case(&group);
+            user.primary_group = group.clone();
+            if unchanged {
+                return Ok(None);
+            }
+            Ok(Some(format!("Set primary group to '{group}'")))
+        })
+    }
+
+    /// Mirrors `PUT /v1/users/{id}/meta/{key}`.
+    ///
+    /// Metadata without contexts lands in the static map and is mirrored by a permanent
+    /// entry, matching the Go manager; contextual metadata is stored as an entry.
+    pub fn set_meta(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        if value.len() > MAX_META_VALUE_LEN || !safe_text(value) {
+            return Err(Error::api(
+                400,
+                "invalid_meta_value",
+                "meta value must be at most 1024 bytes without control characters",
+            ));
+        }
+        validate_api_contexts(contexts)?;
+        self.mutate_user(id, actor, |user| {
+            set_meta_entry(
+                &mut user.meta,
+                &mut user.meta_entries,
+                &key,
+                value,
+                contexts,
+            );
+            Ok(Some(format!("Set meta '{key}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/meta/{key}`.
+    ///
+    /// Without contexts every entry for the key is dropped; with contexts only matching
+    /// entries are. Returns a `404 meta_not_found` API error when nothing matched.
+    pub fn unset_meta(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        validate_api_contexts(contexts)?;
+        self.mutate_user(id, actor, |user| {
+            if !unset_meta_entry(&mut user.meta, &mut user.meta_entries, &key, contexts) {
+                return Err(Error::api(404, "meta_not_found", "meta key does not exist"));
+            }
+            Ok(Some(format!("Unset meta '{key}'")))
+        })
+    }
+
+    /// Mirrors `POST /v1/users/{id}/prefixes`.
+    ///
+    /// A matching priority with equal contexts is replaced, otherwise the affix is appended.
+    pub fn add_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_affix(id, value, priority, contexts, actor, AffixKind::Prefix)
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/prefixes/{priority}`.
+    ///
+    /// Removes every prefix with that priority. Returns a `404 prefix_not_found` API error
+    /// when none matched.
+    pub fn remove_prefix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.remove_affix(id, priority, actor, AffixKind::Prefix)
+    }
+
+    /// Mirrors `POST /v1/users/{id}/suffixes`.
+    pub fn add_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_affix(id, value, priority, contexts, actor, AffixKind::Suffix)
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/suffixes/{priority}`.
+    ///
+    /// Returns a `404 suffix_not_found` API error when no suffix had that priority.
+    pub fn remove_suffix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.remove_affix(id, priority, actor, AffixKind::Suffix)
+    }
+
+    /// Mirrors `POST /v1/users/{id}/promote`.
+    ///
+    /// Returns `409 track_conflict` at the top of the track, and `404 track_not_found` for an
+    /// unknown track. A UUID without a stored record is created first, like Gate.
+    pub fn promote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<MutationResponse> {
+        self.step_track(id, track, true, actor)
+    }
+
+    /// Mirrors `POST /v1/users/{id}/demote`.
+    ///
+    /// Returns `409 track_conflict` when the user is at the bottom of the track or is not on
+    /// it at all, and `404 user_not_found` when the UUID has no stored record.
+    pub fn demote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<MutationResponse> {
+        self.step_track(id, track, false, actor)
+    }
+
+    /// Mirrors `POST /v1/users/{id}/clear`.
+    ///
+    /// See [`ClearScope`] for what each scope drops.
+    pub fn clear_user(
+        &self,
+        id: &str,
+        scope: ClearScope,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let default_group = self.default_group();
+        self.mutate_user(id, actor, move |user| {
+            match scope {
+                ClearScope::All => {
+                    user.nodes.clear();
+                    user.parents.clear();
+                    user.meta.clear();
+                    user.meta_entries.clear();
+                    user.prefixes.clear();
+                    user.suffixes.clear();
+                    user.primary_group = default_group;
+                }
+                ClearScope::Permissions => user.nodes.clear(),
+                ClearScope::Parents => {
+                    user.parents.clear();
+                    user.primary_group = default_group;
+                }
+                ClearScope::Meta => {
+                    user.meta.clear();
+                    user.meta_entries.clear();
+                    user.prefixes.clear();
+                    user.suffixes.clear();
+                }
+            }
+            Ok(Some(scope.audit_action().to_owned()))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Group writes
+    // -------------------------------------------------------------------------
+
+    /// Mirrors `POST /v1/groups`.
+    ///
+    /// Returns `409 group_exists` when the name is taken.
+    pub fn create_group(
+        &self,
+        name: &str,
+        weight: i32,
+        display_name: &str,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let name = entity_name(name).ok_or_else(invalid_group)?;
+        if display_name.len() > MAX_AFFIX_VALUE_LEN || !safe_text(display_name) {
+            return Err(Error::api(
+                400,
+                "invalid_body",
+                "displayName must be at most 256 bytes without control characters",
+            ));
+        }
+        let _gate = self.write_gate();
+        if self.group_by_name(&name).is_some() {
+            return Err(Error::api(409, "group_exists", "group already exists"));
+        }
+        let mut group = Group::new(&name, weight);
+        group.display_name = display_name.to_owned();
+        self.storage.save_group(&group)?;
+        self.append_entry(
+            &actor,
+            "group",
+            &name,
+            &format!("Created group {name} (weight: {weight})"),
+        )?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Mirrors `PATCH /v1/groups/{name}`.
+    ///
+    /// At least one field is required; fields that already match are ignored, and an entirely
+    /// unchanged patch is a no-op that leaves the revision alone.
+    pub fn patch_group(
+        &self,
+        name: &str,
+        weight: Option<i32>,
+        display_name: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        if weight.is_none() && display_name.is_none() {
+            return Err(Error::api(
+                400,
+                "invalid_body",
+                "at least one of weight or displayName must be provided",
+            ));
+        }
+        if let Some(display_name) = display_name
+            && (display_name.len() > MAX_AFFIX_VALUE_LEN || !safe_text(display_name))
+        {
+            return Err(Error::api(
+                400,
+                "invalid_body",
+                "displayName must be at most 256 bytes without control characters",
+            ));
+        }
+        self.mutate_group(name, actor, move |group| {
+            let mut changed = false;
+            if let Some(weight) = weight
+                && group.weight != weight
+            {
+                group.weight = weight;
+                changed = true;
+            }
+            if let Some(display_name) = display_name
+                && group.display_name != display_name
+            {
+                group.display_name = display_name.to_owned();
+                changed = true;
+            }
+            if !changed {
+                return Ok(None);
+            }
+            Ok(Some(format!(
+                "Updated group settings (weight: {})",
+                group.weight
+            )))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}`.
+    ///
+    /// Returns `400 cannot_delete_default` for the default group and `404 group_not_found`
+    /// for unknown names.
+    pub fn delete_group(&self, name: &str, actor: Option<&str>) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let name = self.normalize_group_name(name)?;
+        let default_group = self.default_group();
+        if name == DEFAULT_GROUP || name == default_group {
+            return Err(Error::api(
+                400,
+                "cannot_delete_default",
+                "cannot delete the default group",
+            ));
+        }
+        let _gate = self.write_gate();
+        if self.group_by_name(&name).is_none() {
+            return Err(group_not_found());
+        }
+        self.storage.delete_group(&name)?;
+        self.append_entry(&actor, "group", &name, &format!("Deleted group {name}"))?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/permissions`.
+    pub fn group_set_permission(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_group(name, actor, |group| {
+            push_node(
+                &mut group.nodes,
+                Node {
+                    key: key.clone(),
+                    value,
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            Ok(Some(format!("Set permission '{key}' to {value}")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/permissions`.
+    ///
+    /// Returns a `404 node_not_found` API error when no node matches.
+    pub fn group_unset_permission(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_group(name, actor, |group| {
+            if !remove_node(&mut group.nodes, &key, contexts) {
+                return Err(Error::api(
+                    404,
+                    "node_not_found",
+                    "permission node does not exist",
+                ));
+            }
+            Ok(Some(format!("Unset permission '{key}'")))
+        })
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/parents`.
+    ///
+    /// The parent must exist and a group cannot inherit from itself.
+    pub fn group_add_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let name = self.normalize_group_name(name)?;
+        let parent = self.require_group_exists(parent)?;
+        if parent == name {
+            return Err(Error::api(
+                400,
+                "invalid_parent",
+                "a group cannot inherit from itself",
+            ));
+        }
+        self.mutate_group(&name, actor, |group| {
+            push_parent(
+                &mut group.parents,
+                Inheritance {
+                    group: parent.clone(),
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            Ok(Some(format!("Added parent group '{parent}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/parents/{parent}`.
+    ///
+    /// Returns a `404 parent_not_found` API error when no link matches.
+    pub fn group_remove_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let parent = entity_name(parent).ok_or_else(invalid_group)?;
+        self.mutate_group(name, actor, |group| {
+            if !remove_parent(&mut group.parents, &parent, contexts) {
+                return Err(Error::api(
+                    404,
+                    "parent_not_found",
+                    "parent group link does not exist",
+                ));
+            }
+            Ok(Some(format!("Removed parent group '{parent}'")))
+        })
+    }
+
+    /// Mirrors `PUT /v1/groups/{name}/meta/{key}`.
+    pub fn group_set_meta(
+        &self,
+        name: &str,
+        key: &str,
+        value: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        if value.len() > MAX_META_VALUE_LEN || !safe_text(value) {
+            return Err(Error::api(
+                400,
+                "invalid_meta_value",
+                "meta value must be at most 1024 bytes without control characters",
+            ));
+        }
+        validate_api_contexts(contexts)?;
+        self.mutate_group(name, actor, |group| {
+            set_meta_entry(
+                &mut group.meta,
+                &mut group.meta_entries,
+                &key,
+                value,
+                contexts,
+            );
+            Ok(Some(format!("Set meta '{key}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/meta/{key}`.
+    ///
+    /// Returns a `404 meta_not_found` API error when nothing matched.
+    pub fn group_unset_meta(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        validate_api_contexts(contexts)?;
+        self.mutate_group(name, actor, |group| {
+            if !unset_meta_entry(&mut group.meta, &mut group.meta_entries, &key, contexts) {
+                return Err(Error::api(404, "meta_not_found", "meta key does not exist"));
+            }
+            Ok(Some(format!("Unset meta '{key}'")))
+        })
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/prefixes`.
+    pub fn group_add_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_affix(name, value, priority, contexts, actor, AffixKind::Prefix)
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/prefixes/{priority}`.
+    ///
+    /// Returns a `404 prefix_not_found` API error when no prefix had that priority.
+    pub fn group_remove_prefix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_remove_affix(name, priority, actor, AffixKind::Prefix)
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/suffixes`.
+    pub fn group_add_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_affix(name, value, priority, contexts, actor, AffixKind::Suffix)
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/suffixes/{priority}`.
+    ///
+    /// Returns a `404 suffix_not_found` API error when no suffix had that priority.
+    pub fn group_remove_suffix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_remove_affix(name, priority, actor, AffixKind::Suffix)
+    }
+
+    // -------------------------------------------------------------------------
+    // Track writes
+    // -------------------------------------------------------------------------
+
+    /// Mirrors `POST /v1/tracks`.
+    ///
+    /// Every progression group must exist, must be unique, and must match Gate's name
+    /// pattern. Returns `409 track_exists` when the track name is taken.
+    pub fn create_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let name = entity_name(name).ok_or_else(invalid_track)?;
+        let normalized = self.validate_track_groups(groups)?;
+        let _gate = self.write_gate();
+        if self.track_by_name(&name).is_some() {
+            return Err(Error::api(409, "track_exists", "track already exists"));
+        }
+        let mut track = Track::new(&name);
+        track.groups = normalized;
+        self.storage.save_track(&track)?;
+        self.append_entry(&actor, "track", &name, &format!("Created track {name}"))?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Mirrors `PUT /v1/tracks/{name}`.
+    ///
+    /// Replaces the progression after validating every group. Returns `404 track_not_found`
+    /// for unknown tracks.
+    pub fn put_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.mutate_track(name, actor, |track| {
+            track.groups = self.validate_track_groups(groups)?;
+            Ok(Some(format!(
+                "Updated track groups ({})",
+                track.groups.len()
+            )))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/tracks/{name}`.
+    ///
+    /// Returns `404 track_not_found` for unknown tracks.
+    pub fn delete_track(&self, name: &str, actor: Option<&str>) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let name = self.normalize_track_name(name)?;
+        let _gate = self.write_gate();
+        if self.track_by_name(&name).is_none() {
+            return Err(track_not_found());
+        }
+        self.storage.delete_track(&name)?;
+        self.append_entry(&actor, "track", &name, &format!("Deleted track {name}"))?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared write path
+    // -------------------------------------------------------------------------
+
+    /// Applies `action` to a stored user, then persists, audits, reloads, and bumps.
+    ///
+    /// `Ok(None)` from `action` means nothing changed: no write, audit entry, or revision
+    /// bump happens. A UUID without a record is created first, matching Gate's write path;
+    /// usernames must already resolve.
+    fn mutate_user<F>(&self, id: &str, actor: Option<&str>, action: F) -> Result<MutationResponse>
+    where
+        F: FnOnce(&mut User) -> Result<Option<String>>,
+    {
+        let actor = self.resolve_actor(actor);
+        let subject = self.write_subject(id)?;
+        let _gate = self.write_gate();
+        let mut user = match self.user_by_uuid(subject) {
+            Some(user) => user,
+            None => {
+                let mut user = User::new(subject, String::new());
+                user.primary_group = self.default_group();
+                user
+            }
+        };
+        let audit = action(&mut user)?;
+        self.finish_user(user, &actor, audit)
+    }
+
+    /// Persists `user` and its audit entry when `audit` reports a change, then reloads.
+    fn finish_user(
+        &self,
+        user: User,
+        actor: &str,
+        audit: Option<String>,
+    ) -> Result<MutationResponse> {
+        let Some(audit) = audit else {
+            return Ok(self.idle_response());
+        };
+        let target = user_target(&user);
+        self.storage.save_user(&user)?;
+        self.append_entry(actor, "user", &target, &audit)?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Applies `action` to a stored group, then persists, audits, reloads, and bumps.
+    fn mutate_group<F>(
+        &self,
+        name: &str,
+        actor: Option<&str>,
+        action: F,
+    ) -> Result<MutationResponse>
+    where
+        F: FnOnce(&mut Group) -> Result<Option<String>>,
+    {
+        let actor = self.resolve_actor(actor);
+        let name = self.normalize_group_name(name)?;
+        let _gate = self.write_gate();
+        let Some(mut group) = self.group_by_name(&name) else {
+            return Err(group_not_found());
+        };
+        let Some(audit) = action(&mut group)? else {
+            return Ok(self.idle_response());
+        };
+        self.storage.save_group(&group)?;
+        self.append_entry(&actor, "group", &name, &audit)?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Applies `action` to a stored track, then persists, audits, reloads, and bumps.
+    fn mutate_track<F>(
+        &self,
+        name: &str,
+        actor: Option<&str>,
+        action: F,
+    ) -> Result<MutationResponse>
+    where
+        F: FnOnce(&mut Track) -> Result<Option<String>>,
+    {
+        let actor = self.resolve_actor(actor);
+        let name = self.normalize_track_name(name)?;
+        let _gate = self.write_gate();
+        let Some(mut track) = self.track_by_name(&name) else {
+            return Err(track_not_found());
+        };
+        let Some(audit) = action(&mut track)? else {
+            return Ok(self.idle_response());
+        };
+        self.storage.save_track(&track)?;
+        self.append_entry(&actor, "track", &name, &audit)?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Moves a user one step along `track`, mirroring `Manager.stepUserOnTrack`.
+    fn step_track(
+        &self,
+        id: &str,
+        track: &str,
+        promote: bool,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let track_name = entity_name(track).ok_or_else(invalid_track)?;
+        let subject = self.write_subject(id)?;
+        let _gate = self.write_gate();
+
+        let Some(track) = self.track_by_name(&track_name) else {
+            return Err(track_not_found());
+        };
+        if track.groups.is_empty() {
+            return Err(track_conflict("track contains no groups"));
+        }
+
+        let mut user = match self.user_by_uuid(subject) {
+            Some(user) => user,
+            None if promote => {
+                let mut user = User::new(subject, String::new());
+                user.primary_group = self.default_group();
+                user
+            }
+            None => return Err(user_not_found()),
+        };
+
+        let mut current = String::new();
+        for group in &track.groups {
+            let on_group = user.primary_group.eq_ignore_ascii_case(group)
+                || user
+                    .parents
+                    .iter()
+                    .any(|parent| parent.group.eq_ignore_ascii_case(group));
+            if on_group {
+                current = group.clone();
+            }
+        }
+
+        let position = track
+            .groups
+            .iter()
+            .position(|group| group.eq_ignore_ascii_case(&current));
+        let next = if promote {
+            match position {
+                Some(index) => match track.groups.get(index + 1) {
+                    Some(next) => next.clone(),
+                    None => {
+                        return Err(track_conflict(
+                            "user is already at the highest group on track",
+                        ));
+                    }
+                },
+                None => track.groups[0].clone(),
+            }
+        } else {
+            let Some(index) = position else {
+                return Err(track_conflict("user is not on track"));
+            };
+            match index.checked_sub(1) {
+                Some(index) => track.groups[index].clone(),
+                None => {
+                    return Err(track_conflict(
+                        "user is already at the lowest group on track",
+                    ));
+                }
+            }
+        };
+
+        if !current.is_empty() {
+            remove_parent(&mut user.parents, &current, &BTreeMap::new());
+        }
+        push_parent(
+            &mut user.parents,
+            Inheritance {
+                group: next.clone(),
+                expiry: 0,
+                contexts: BTreeMap::new(),
+            },
+        );
+        user.primary_group = next.clone();
+
+        let verb = if promote { "Promoted" } else { "Demoted" };
+        let target = user_target(&user);
+        let audit = format!("{verb} along track '{track_name}' ({current} -> {next})");
+        self.storage.save_user(&user)?;
+        self.append_entry(&actor, "user", &target, &audit)?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Adds a prefix or suffix to a user.
+    fn add_affix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+        kind: AffixKind,
+    ) -> Result<MutationResponse> {
+        validate_affix(value, contexts)?;
+        self.mutate_user(id, actor, |user| {
+            push_affix(
+                user_affixes_mut(user, kind),
+                Affix {
+                    priority,
+                    value: value.to_owned(),
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            Ok(Some(format!("Set {} (priority {priority})", kind.noun())))
+        })
+    }
+
+    /// Removes every prefix or suffix with `priority` from a user.
+    fn remove_affix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+        kind: AffixKind,
+    ) -> Result<MutationResponse> {
+        self.mutate_user(id, actor, |user| {
+            if !remove_affix(user_affixes_mut(user, kind), priority) {
+                return Err(Error::api(
+                    404,
+                    kind.not_found_code(),
+                    kind.not_found_message(),
+                ));
+            }
+            Ok(Some(format!(
+                "Removed {} (priority {priority})",
+                kind.noun()
+            )))
+        })
+    }
+
+    /// Adds a prefix or suffix to a group.
+    fn group_add_affix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+        kind: AffixKind,
+    ) -> Result<MutationResponse> {
+        validate_affix(value, contexts)?;
+        self.mutate_group(name, actor, |group| {
+            push_affix(
+                group_affixes_mut(group, kind),
+                Affix {
+                    priority,
+                    value: value.to_owned(),
+                    expiry: 0,
+                    contexts: contexts.clone(),
+                },
+            );
+            Ok(Some(format!("Set {} (priority {priority})", kind.noun())))
+        })
+    }
+
+    /// Removes every prefix or suffix with `priority` from a group.
+    fn group_remove_affix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+        kind: AffixKind,
+    ) -> Result<MutationResponse> {
+        self.mutate_group(name, actor, |group| {
+            if !remove_affix(group_affixes_mut(group, kind), priority) {
+                return Err(Error::api(
+                    404,
+                    kind.not_found_code(),
+                    kind.not_found_message(),
+                ));
+            }
+            Ok(Some(format!(
+                "Removed {} (priority {priority})",
+                kind.noun()
+            )))
+        })
+    }
+
+    /// Validates a track progression and returns it lowercased.
+    fn validate_track_groups(&self, groups: &[String]) -> Result<Vec<String>> {
+        let mut normalized = Vec::with_capacity(groups.len());
+        for raw in groups {
+            let name = entity_name(raw).ok_or_else(invalid_group)?;
+            if normalized.contains(&name) {
+                return Err(Error::api(
+                    400,
+                    "invalid_track",
+                    format!("duplicate group '{name}' in track"),
+                ));
+            }
+            if self.group_by_name(&name).is_none() {
+                return Err(group_not_found());
+            }
+            normalized.push(name);
+        }
+        Ok(normalized)
+    }
+
+    // -------------------------------------------------------------------------
+    // Lookups and small helpers
+    // -------------------------------------------------------------------------
+
+    /// Takes the shared engine guard, recovering from a poisoned writer.
+    fn engine(&self) -> RwLockReadGuard<'_, LocalEngine> {
+        self.engine.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Serialises writers; readers are unaffected while a write is in flight.
+    fn write_gate(&self) -> MutexGuard<'_, ()> {
+        self.write_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns the current revision.
+    fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Advances the revision and returns the new value.
+    fn bump_revision(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Returns the response for a completed mutation.
+    fn mutation_response(&self) -> MutationResponse {
+        MutationResponse {
+            revision: self.bump_revision(),
+            replayed: false,
+        }
+    }
+
+    /// Returns the response for a request that changed nothing.
+    fn idle_response(&self) -> MutationResponse {
+        MutationResponse {
+            revision: self.current_revision(),
+            replayed: false,
+        }
+    }
+
+    /// Resolves the actor label for one write.
+    fn resolve_actor(&self, actor: Option<&str>) -> String {
+        actor
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .map_or_else(|| self.actor.clone(), str::to_owned)
+    }
+
+    /// Returns the configured default group.
+    fn default_group(&self) -> String {
+        self.engine().default_group().to_owned()
+    }
+
+    /// Appends one audit entry to `logs.json`.
+    fn append_entry(
+        &self,
+        actor: &str,
+        target_type: &str,
+        target: &str,
+        action: &str,
+    ) -> Result<()> {
+        self.storage.append_log(&LogEntry::new(
+            now_unix(),
+            actor,
+            target_type,
+            target,
+            action,
+        ))
+    }
+
+    /// Rebuilds the engine from storage and swaps it in.
+    fn reload_engine(&self) -> Result<()> {
+        let reloaded = LocalEngine::from_storage(&self.storage, self.config())?;
+        *self.engine.write().unwrap_or_else(PoisonError::into_inner) = reloaded;
+        Ok(())
+    }
+
+    /// Clones the stored user with `uuid`, if any.
+    fn user_by_uuid(&self, uuid: Uuid) -> Option<User> {
+        self.engine().data().users.get(&uuid).cloned()
+    }
+
+    /// Resolves a UUID string or username to one user record.
+    fn find_user(&self, id: &str) -> Result<User> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(Error::api(
+                400,
+                "invalid_user",
+                "user identifier cannot be empty",
+            ));
+        }
+        let engine = self.engine();
+        if let Ok(uuid) = Uuid::parse_str(trimmed) {
+            return engine
+                .data()
+                .users
+                .get(&uuid)
+                .cloned()
+                .ok_or_else(user_not_found);
+        }
+        engine
+            .data()
+            .users
+            .values()
+            .find(|user| user.username.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .ok_or_else(user_not_found)
+    }
+
+    /// Resolves a write subject to a UUID, failing closed for unknown usernames.
+    fn write_subject(&self, id: &str) -> Result<Uuid> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(Error::api(
+                400,
+                "invalid_user",
+                "user identifier cannot be empty",
+            ));
+        }
+        if let Ok(uuid) = Uuid::parse_str(trimmed) {
+            if uuid.is_nil() {
+                return Err(Error::api(400, "invalid_uuid", "uuid cannot be nil"));
+            }
+            return Ok(uuid);
+        }
+        self.find_user(trimmed).map(|user| user.uuid)
+    }
+
+    /// Clones the stored group with a normalized name, if any.
+    fn group_by_name(&self, name: &str) -> Option<Group> {
+        self.engine()
+            .data()
+            .groups
+            .get(&name.trim().to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Clones the stored track with a normalized name, if any.
+    fn track_by_name(&self, name: &str) -> Option<Track> {
+        self.engine()
+            .data()
+            .tracks
+            .get(&name.trim().to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Returns a stored group, or the `404 group_not_found` API error.
+    fn find_group(&self, name: &str) -> Result<Group> {
+        let name = self.normalize_group_name(name)?;
+        self.group_by_name(&name).ok_or_else(group_not_found)
+    }
+
+    /// Returns a stored track, or the `404 track_not_found` API error.
+    fn find_track(&self, name: &str) -> Result<Track> {
+        let name = self.normalize_track_name(name)?;
+        self.track_by_name(&name).ok_or_else(track_not_found)
+    }
+
+    /// Validates a group name referenced by a write and requires the group to exist.
+    fn require_group_exists(&self, raw: &str) -> Result<String> {
+        let name = entity_name(raw).ok_or_else(invalid_group)?;
+        if self.group_by_name(&name).is_none() {
+            return Err(group_not_found());
+        }
+        Ok(name)
+    }
+
+    /// Trims and lowercases a group name, rejecting the empty case like the API does.
+    fn normalize_group_name(&self, raw: &str) -> Result<String> {
+        let name = raw.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(Error::api(
+                400,
+                "invalid_group",
+                "group name cannot be empty",
+            ));
+        }
+        Ok(name)
+    }
+
+    /// Trims and lowercases a track name, rejecting the empty case like the API does.
+    fn normalize_track_name(&self, raw: &str) -> Result<String> {
+        let name = raw.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(Error::api(
+                400,
+                "invalid_track",
+                "track name cannot be empty",
+            ));
+        }
+        Ok(name)
+    }
+}
+
+/// Which affix list a helper touches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AffixKind {
+    /// Prefix list.
+    Prefix,
+    /// Suffix list.
+    Suffix,
+}
+
+impl AffixKind {
+    /// Returns the audit noun for this kind.
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix",
+            Self::Suffix => "suffix",
+        }
+    }
+
+    /// Returns the `404` code Gate uses when no affix matches.
+    const fn not_found_code(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix_not_found",
+            Self::Suffix => "suffix_not_found",
+        }
+    }
+
+    /// Returns the `404` message Gate uses when no affix matches.
+    const fn not_found_message(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix priority does not exist",
+            Self::Suffix => "suffix priority does not exist",
+        }
+    }
+}
+
+/// Returns the mutable prefix or suffix list of a user.
+fn user_affixes_mut(user: &mut User, kind: AffixKind) -> &mut Vec<Affix> {
+    match kind {
+        AffixKind::Prefix => &mut user.prefixes,
+        AffixKind::Suffix => &mut user.suffixes,
+    }
+}
+
+/// Returns the mutable prefix or suffix list of a group.
+fn group_affixes_mut(group: &mut Group, kind: AffixKind) -> &mut Vec<Affix> {
+    match kind {
+        AffixKind::Prefix => &mut group.prefixes,
+        AffixKind::Suffix => &mut group.suffixes,
+    }
+}
+
+/// Serializes a record for a raw-record response.
+fn to_value<T: serde::Serialize>(value: &T, field: &str) -> Result<Value> {
+    serde_json::to_value(value)
+        .map_err(|error| Error::Storage(format!("failed to encode {field}: {error}")))
+}
+
+/// Trims and lowercases an entity name, rejecting names outside `^[a-z0-9_+-]{1,64}$`.
+fn entity_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.is_empty() || name.len() > MAX_ENTITY_NAME_LEN {
+        return None;
+    }
+    let valid = name.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'+' | b'-')
+    });
+    valid.then_some(name)
+}
+
+/// Validates and lowercases a permission key: 1-256 non-whitespace printable ASCII bytes.
+fn permission_key(raw: &str) -> Result<String> {
+    if raw.is_empty() || raw.len() > MAX_PERMISSION_KEY_LEN || !printable_ascii(raw) {
+        return Err(Error::api(
+            400,
+            "invalid_permission",
+            "permission key must be 1-256 non-whitespace printable ASCII characters",
+        ));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+/// Validates a metadata key against `^[a-zA-Z0-9._:-]{1,64}$`.
+fn meta_key(raw: &str) -> Result<String> {
+    let valid = !raw.is_empty()
+        && raw.len() <= MAX_META_KEY_LEN
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'));
+    if !valid {
+        return Err(Error::api(
+            400,
+            "invalid_meta_key",
+            "meta key must match ^[a-zA-Z0-9._:-]{1,64}$",
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
+/// Validates an affix value and its contexts.
+fn validate_affix(value: &str, contexts: &BTreeMap<String, String>) -> Result<()> {
+    if value.len() > MAX_AFFIX_VALUE_LEN || !safe_text(value) {
+        return Err(Error::api(
+            400,
+            "invalid_affix",
+            "prefix/suffix must be at most 256 bytes without control characters",
+        ));
+    }
+    validate_api_contexts(contexts)
+}
+
+/// Maps a context validation failure to Gate's `400 invalid_context` API error.
+fn validate_api_contexts(contexts: &BTreeMap<String, String>) -> Result<()> {
+    match validate_contexts(contexts) {
+        Ok(()) => Ok(()),
+        Err(Error::Config(message)) => Err(Error::api(400, "invalid_context", message)),
+        Err(error) => Err(Error::api(400, "invalid_context", error.to_string())),
+    }
+}
+
+/// Returns true when `value` holds no control characters.
+fn safe_text(value: &str) -> bool {
+    value.bytes().all(|byte| byte >= 0x20 && byte != 0x7f)
+}
+
+/// Returns true when every byte is printable, non-whitespace ASCII.
+fn printable_ascii(value: &str) -> bool {
+    value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+/// Compares two context maps the way the Go manager's `SameContexts` does.
+fn same_contexts(left: &BTreeMap<String, String>, right: &BTreeMap<String, String>) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(key, value)| {
+            right
+                .get(key)
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(value))
+        })
+}
+
+/// Inserts a node, replacing a matching key and context set in place.
+fn push_node(nodes: &mut Vec<Node>, node: Node) {
+    let matching = nodes.iter_mut().find(|existing| {
+        existing.key == node.key && same_contexts(&existing.contexts, &node.contexts)
+    });
+    match matching {
+        Some(existing) => *existing = node,
+        None => nodes.push(node),
+    }
+}
+
+/// Removes the node with `key` and `contexts`, reporting whether one was removed.
+fn remove_node(nodes: &mut Vec<Node>, key: &str, contexts: &BTreeMap<String, String>) -> bool {
+    match nodes
+        .iter()
+        .position(|node| node.key == key && same_contexts(&node.contexts, contexts))
+    {
+        Some(index) => {
+            nodes.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Inserts a parent link, replacing a matching group and context set in place.
+fn push_parent(parents: &mut Vec<Inheritance>, parent: Inheritance) {
+    let matching = parents.iter_mut().find(|existing| {
+        existing.group == parent.group && same_contexts(&existing.contexts, &parent.contexts)
+    });
+    match matching {
+        Some(existing) => *existing = parent,
+        None => parents.push(parent),
+    }
+}
+
+/// Removes the parent link with `group` and `contexts`, reporting whether one was removed.
+fn remove_parent(
+    parents: &mut Vec<Inheritance>,
+    group: &str,
+    contexts: &BTreeMap<String, String>,
+) -> bool {
+    match parents
+        .iter()
+        .position(|parent| parent.group == group && same_contexts(&parent.contexts, contexts))
+    {
+        Some(index) => {
+            parents.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Inserts an affix, replacing a matching priority and context set in place.
+fn push_affix(affixes: &mut Vec<Affix>, affix: Affix) {
+    let matching = affixes.iter_mut().find(|existing| {
+        existing.priority == affix.priority && same_contexts(&existing.contexts, &affix.contexts)
+    });
+    match matching {
+        Some(existing) => *existing = affix,
+        None => affixes.push(affix),
+    }
+}
+
+/// Removes every affix with `priority`, reporting whether any matched.
+fn remove_affix(affixes: &mut Vec<Affix>, priority: i32) -> bool {
+    let before = affixes.len();
+    affixes.retain(|affix| affix.priority != priority);
+    affixes.len() != before
+}
+
+/// Sets a metadata value and keeps the entry list aligned like the Go manager does.
+fn set_meta_entry(
+    meta: &mut BTreeMap<String, String>,
+    entries: &mut Vec<MetaEntry>,
+    key: &str,
+    value: &str,
+    contexts: &BTreeMap<String, String>,
+) {
+    if contexts.is_empty() {
+        meta.insert(key.to_owned(), value.to_owned());
+        let global = entries.iter_mut().find(|entry| {
+            entry.key.eq_ignore_ascii_case(key) && entry.contexts.is_empty() && entry.expiry <= 0
+        });
+        match global {
+            Some(entry) => {
+                entry.key = key.to_owned();
+                entry.value = value.to_owned();
+                entry.priority = 0;
+                entry.expiry = 0;
+            }
+            None => entries.push(MetaEntry {
+                key: key.to_owned(),
+                value: value.to_owned(),
+                priority: 0,
+                expiry: 0,
+                contexts: BTreeMap::new(),
+            }),
+        }
+        return;
+    }
+
+    let entry = MetaEntry {
+        key: key.to_owned(),
+        value: value.to_owned(),
+        priority: 0,
+        expiry: 0,
+        contexts: contexts.clone(),
+    };
+    let matching = entries.iter_mut().find(|existing| {
+        existing.key.eq_ignore_ascii_case(key) && same_contexts(&existing.contexts, contexts)
+    });
+    match matching {
+        Some(existing) => *existing = entry,
+        None => entries.push(entry),
+    }
+}
+
+/// Removes metadata matching `key` and `contexts`, reporting whether anything matched.
+fn unset_meta_entry(
+    meta: &mut BTreeMap<String, String>,
+    entries: &mut Vec<MetaEntry>,
+    key: &str,
+    contexts: &BTreeMap<String, String>,
+) -> bool {
+    let mut removed = false;
+    if contexts.is_empty() {
+        if meta.remove(key).is_some() {
+            removed = true;
+        } else if let Some(found) = meta
+            .keys()
+            .find(|candidate| candidate.eq_ignore_ascii_case(key))
+            .cloned()
+        {
+            meta.remove(&found);
+            removed = true;
+        }
+    }
+
+    entries.retain(|entry| {
+        let matching = entry.key.eq_ignore_ascii_case(key)
+            && (contexts.is_empty() || same_contexts(&entry.contexts, contexts));
+        if matching {
+            removed = true;
+        }
+        !matching
+    });
+    removed
+}
+
+/// Returns true when the user lists `group` as primary or as an unexpired parent.
+fn user_in_group(user: &User, group: &str, now: i64) -> bool {
+    user.primary_group.eq_ignore_ascii_case(group)
+        || user
+            .parents
+            .iter()
+            .any(|parent| parent.group.eq_ignore_ascii_case(group) && !parent.is_expired(now))
+}
+
+/// Returns the audit target used for a user, matching `userLogTarget`.
+fn user_target(user: &User) -> String {
+    if user.username.is_empty() {
+        user.uuid.to_string()
+    } else {
+        user.username.clone()
+    }
+}
+
+/// Matches one optional filter against a log field, case-insensitively.
+fn matches_filter(filter: Option<&str>, value: &str) -> bool {
+    match filter.map(str::trim).filter(|filter| !filter.is_empty()) {
+        Some(filter) => filter.eq_ignore_ascii_case(value),
+        None => true,
+    }
+}
+
+/// Returns Gate's `404 user_not_found` API error.
+fn user_not_found() -> Error {
+    Error::api(404, "user_not_found", "user does not exist")
+}
+
+/// Returns Gate's `404 group_not_found` API error.
+fn group_not_found() -> Error {
+    Error::api(404, "group_not_found", "group does not exist")
+}
+
+/// Returns Gate's `404 track_not_found` API error.
+fn track_not_found() -> Error {
+    Error::api(404, "track_not_found", "track does not exist")
+}
+
+/// Returns Gate's `400 invalid_group` API error for a malformed name.
+fn invalid_group() -> Error {
+    Error::api(
+        400,
+        "invalid_group",
+        "group name must match ^[a-z0-9_+-]{1,64}$",
+    )
+}
+
+/// Returns Gate's `400 invalid_track` API error for a malformed name.
+fn invalid_track() -> Error {
+    Error::api(
+        400,
+        "invalid_track",
+        "track name must match ^[a-z0-9_+-]{1,64}$",
+    )
+}
+
+/// Returns Gate's `409 track_conflict` API error for a progression failure.
+fn track_conflict(message: &str) -> Error {
+    Error::api(409, "track_conflict", message)
+}
