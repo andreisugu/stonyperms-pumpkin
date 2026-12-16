@@ -1,9 +1,10 @@
 //! In-process stand-in for the Gate HTTP API, so the adapter can run without Gate.
 //!
-//! Standalone mode owns its JSON storage directly, but the adapter's command surface is
+//! Standalone mode owns its storage directly, but the adapter's command surface is
 //! written against [`StonyPermsClient`](crate::api::StonyPermsClient) and decodes the wire
 //! models in [`crate::model`]. [`LocalBackend`] answers the same questions and performs the
-//! same mutations against [`JsonStorage`], returning the identical typed responses, so
+//! same mutations against any [`LocalStorage`] — the canonical JSON directory, or Gate's
+//! SQLite schema behind the `sqlite` feature — returning the identical typed responses, so
 //! callers cannot tell bridge mode from standalone mode apart.
 //!
 //! | HTTP route | Method |
@@ -52,7 +53,7 @@ use crate::api::ParentMode;
 use crate::context::validate_contexts;
 use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
-use crate::local::storage::{DEFAULT_GROUP, JsonStorage};
+use crate::local::storage::{DEFAULT_GROUP, JsonStorage, LocalStorage};
 use crate::model::{
     BulkConstraint, BulkUpdateRequest, BulkUpdateSummary, CheckResponse, GroupRecordResponse,
     GroupRef, Health, MutationResponse, Revision, SearchHit, SearchResponse, Snapshot,
@@ -182,28 +183,27 @@ impl ClearScope {
     }
 }
 
-/// Gate's API surface backed by a local JSON storage directory.
+/// Gate's API surface backed by a local store.
 ///
-/// Construct with [`LocalBackend::new`] (or [`LocalBackend::with_defaults`]) and reuse the
-/// single instance: it owns the revision counter and the engine snapshot every read uses.
+/// The store is a type parameter so one implementation serves both the canonical JSON
+/// directory and, behind the `sqlite` feature, Gate's relational schema: see
+/// [`StandaloneStore`](crate::local::storage::StandaloneStore). Construct with
+/// [`LocalBackend::new`] (or [`LocalBackend::with_defaults`]) and reuse the single instance:
+/// it owns the revision counter and the engine snapshot every read uses.
 #[derive(Debug)]
-pub struct LocalBackend {
-    storage: JsonStorage,
+pub struct LocalBackend<S = JsonStorage> {
+    storage: S,
     engine: RwLock<LocalEngine>,
     revision: AtomicU64,
     actor: String,
     write_gate: Mutex<()>,
 }
 
-impl LocalBackend {
+impl<S: LocalStorage> LocalBackend<S> {
     /// Seeds storage defaults, then loads the engine that serves every read.
     ///
     /// `actor` labels audit entries for writes that do not name an actor of their own.
-    pub fn new(
-        storage: JsonStorage,
-        config: EngineConfig,
-        actor: impl Into<String>,
-    ) -> Result<Self> {
+    pub fn new(storage: S, config: EngineConfig, actor: impl Into<String>) -> Result<Self> {
         storage.ensure_defaults()?;
         let engine = LocalEngine::from_storage(&storage, config.clone())?;
         let actor = actor.into();
@@ -221,13 +221,13 @@ impl LocalBackend {
     }
 
     /// Opens a backend with default engine settings and the [`DEFAULT_ACTOR`] label.
-    pub fn with_defaults(storage: JsonStorage) -> Result<Self> {
+    pub fn with_defaults(storage: S) -> Result<Self> {
         Self::new(storage, EngineConfig::default(), DEFAULT_ACTOR)
     }
 
     /// Returns the storage this backend reads and writes.
     #[must_use]
-    pub const fn storage(&self) -> &JsonStorage {
+    pub const fn storage(&self) -> &S {
         &self.storage
     }
 
@@ -3251,7 +3251,7 @@ fn track_conflict(message: &str) -> Error {
 // a whole evaluated snapshot, and the paged search every adapter exposes.
 // -----------------------------------------------------------------------------
 
-impl LocalBackend {
+impl<S: LocalStorage> LocalBackend<S> {
     /// Mirrors `GET /v1/players/{uuid}` by evaluating the stored records.
     ///
     /// `contexts` select the entries and metadata that apply, exactly as the API does.

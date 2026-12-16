@@ -10,6 +10,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "sqlite")]
+use crate::local::sqlite::SqliteStorage;
+use crate::local::storage::{
+    DEFAULT_DATABASE_FILE, DEFAULT_TABLE_PREFIX, JsonStorage, StandaloneStore,
+};
 use crate::{Error, Result};
 
 /// Operating mode for the adapter.
@@ -140,14 +145,73 @@ impl Default for StackConfig {
     }
 }
 
+/// Storage backend selected by `standalone.storage_type`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StorageType {
+    /// The canonical JSON directory, written by this project.
+    #[default]
+    Json,
+    /// A SQLite database file on Gate's relational schema.
+    Sqlite,
+}
+
+impl StorageType {
+    /// Parses a `storage_type` value.
+    ///
+    /// `json` (or empty) and `sqlite`/`sqlite3` are accepted. `mysql`, `mariadb`, `postgres`
+    /// and `postgresql` are rejected with the reason rather than a generic failure: a
+    /// `wasm32-wasip3` component imports no `wasi:sockets` interface, so it cannot open a TCP
+    /// connection on any host, and no code change here could make those backends work.
+    pub fn parse(raw: &str) -> Result<Self> {
+        let clean = raw.trim().to_ascii_lowercase();
+        match clean.as_str() {
+            "" | "json" => Ok(Self::Json),
+            "sqlite" | "sqlite3" => Ok(Self::Sqlite),
+            "mysql" | "mariadb" | "postgres" | "postgresql" => Err(Error::Unsupported(format!(
+                "standalone storage_type '{clean}' needs a TCP connection and this component \
+                 imports no wasi:sockets interface, so it cannot be implemented here; run Gate \
+                 with that backend and use mode = \"bridge\""
+            ))),
+            other => Err(Error::Unsupported(format!(
+                "unsupported standalone storage_type '{other}' (expected json or sqlite)"
+            ))),
+        }
+    }
+
+    /// Returns the canonical spelling of this backend.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Sqlite => "sqlite",
+        }
+    }
+
+    /// True when this build can serve the backend.
+    ///
+    /// The SQLite backend compiles SQLite's C sources, so it lives behind the optional
+    /// `sqlite` cargo feature and is reported as unavailable when the feature is off.
+    #[must_use]
+    pub const fn is_available(self) -> bool {
+        match self {
+            Self::Json => true,
+            Self::Sqlite => cfg!(feature = "sqlite"),
+        }
+    }
+}
+
 /// Standalone storage settings.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct StandaloneConfig {
-    /// Storage backend. `json` is the only backend in this release.
+    /// Storage backend: `json` (default) or `sqlite`.
     pub storage_type: String,
     /// Storage directory, relative to the plugin data folder unless absolute.
     pub storage_dir: String,
+    /// Database file for `storage_type = "sqlite"`, relative to `storage_dir` unless absolute.
+    pub storage_file: String,
+    /// Table prefix for `storage_type = "sqlite"`, matching Gate's `table_prefix`.
+    pub table_prefix: String,
     /// Fallback group for synthetic users.
     pub default_group: String,
     /// `stored`, `parents-by-weight`, or `all-parents-by-weight`.
@@ -161,6 +225,8 @@ impl Default for StandaloneConfig {
         Self {
             storage_type: "json".to_owned(),
             storage_dir: "data".to_owned(),
+            storage_file: DEFAULT_DATABASE_FILE.to_owned(),
+            table_prefix: DEFAULT_TABLE_PREFIX.to_owned(),
             default_group: "default".to_owned(),
             primary_group_calculation: "stored".to_owned(),
             stack: StackConfig::default(),
@@ -315,12 +381,21 @@ impl Config {
                 }
             }
         }
-        if self.standalone.storage_type != "json" {
+        let storage_type = StorageType::parse(&self.standalone.storage_type)?;
+        if !storage_type.is_available() {
             return Err(Error::Unsupported(format!(
-                "standalone storage_type '{}' is not supported in this release",
-                self.standalone.storage_type
+                "standalone storage_type '{}' is not available in this build: rebuild with the \
+                 `sqlite` cargo feature",
+                storage_type.as_str()
             )));
         }
+        if storage_type == StorageType::Sqlite {
+            // The prefix is validated here as well so a typo fails at load, not on the first
+            // write, and so two components cannot silently disagree about the schema name.
+            #[cfg(feature = "sqlite")]
+            crate::local::sqlite::validate_table_prefix(&self.standalone.table_prefix)?;
+        }
+        self.standalone.storage_type = storage_type.as_str().to_owned();
         Ok(())
     }
 
@@ -350,6 +425,68 @@ impl Config {
             path.to_path_buf()
         } else {
             data_folder.join(path)
+        }
+    }
+
+    /// Resolves the SQLite database file against the storage directory.
+    ///
+    /// An empty `standalone.storage_file` falls back to [`DEFAULT_DATABASE_FILE`], the name
+    /// Gate uses, so pointing both components at the same `storage_dir` opens the same file.
+    #[must_use]
+    pub fn storage_file(&self, data_folder: &Path) -> PathBuf {
+        let directory = self.storage_dir(data_folder);
+        let file = self.standalone.storage_file.trim();
+        if file.is_empty() {
+            return directory.join(DEFAULT_DATABASE_FILE);
+        }
+        let path = Path::new(file);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            directory.join(path)
+        }
+    }
+
+    /// Opens the standalone store `storage_type` selects.
+    ///
+    /// `json` opens (and creates) the storage directory; `sqlite` opens the database file,
+    /// applies Gate's schema, and records the schema version. Seeding the canonical defaults
+    /// stays with the backend, so opening a store never writes records by itself.
+    pub fn open_store(&self, data_folder: &Path) -> Result<StandaloneStore> {
+        match StorageType::parse(&self.standalone.storage_type)? {
+            StorageType::Json => Ok(StandaloneStore::Json(JsonStorage::open(
+                self.storage_dir(data_folder),
+            )?)),
+            StorageType::Sqlite => self.open_sqlite_store(data_folder),
+        }
+    }
+
+    /// Opens the SQLite database Gate and the Java bridge also read.
+    #[cfg(feature = "sqlite")]
+    fn open_sqlite_store(&self, data_folder: &Path) -> Result<StandaloneStore> {
+        Ok(StandaloneStore::Sqlite(SqliteStorage::with_prefix(
+            self.storage_file(data_folder),
+            &self.standalone.table_prefix,
+        )?))
+    }
+
+    /// Reports the missing feature instead of failing at a `cfg`-less call site.
+    #[cfg(not(feature = "sqlite"))]
+    fn open_sqlite_store(&self, _data_folder: &Path) -> Result<StandaloneStore> {
+        Err(Error::Unsupported(
+            "standalone storage_type 'sqlite' requires a build with the `sqlite` cargo feature"
+                .to_owned(),
+        ))
+    }
+
+    /// Returns the path a standalone store occupies, for `/spb status`.
+    ///
+    /// The database file for `storage_type = "sqlite"`, otherwise the JSON directory.
+    #[must_use]
+    pub fn storage_source(&self, data_folder: &Path) -> PathBuf {
+        match StorageType::parse(&self.standalone.storage_type) {
+            Ok(StorageType::Sqlite) => self.storage_file(data_folder),
+            _ => self.storage_dir(data_folder),
         }
     }
 }
@@ -405,5 +542,97 @@ mod tests {
         config.api.base_url = "http://127.0.0.1:8737/".to_owned();
         assert!(config.validate().is_ok());
         assert_eq!(config.api.base_url, "http://127.0.0.1:8737");
+    }
+
+    #[test]
+    fn json_and_sqlite_are_the_only_supported_storage_types() {
+        assert_eq!(StorageType::parse("").ok(), Some(StorageType::Json));
+        assert_eq!(StorageType::parse(" JSON ").ok(), Some(StorageType::Json));
+        assert_eq!(
+            StorageType::parse("sqlite3").ok(),
+            Some(StorageType::Sqlite)
+        );
+        assert_eq!(StorageType::Json.as_str(), "json");
+        assert_eq!(StorageType::Sqlite.as_str(), "sqlite");
+
+        for rejected in ["mysql", "mariadb", "postgres", "postgresql"] {
+            assert!(
+                StorageType::parse(rejected).is_err(),
+                "{rejected} must not parse"
+            );
+            let message = StorageType::parse(rejected)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(
+                message.contains("wasi:sockets"),
+                "{rejected} must name the missing primitive: {message}"
+            );
+        }
+        assert!(StorageType::parse("postgis").is_err());
+    }
+
+    #[test]
+    fn sqlite_is_only_accepted_by_a_build_that_has_it() {
+        let mut config = Config::with_defaults();
+        config.mode = Mode::Standalone;
+        config.standalone.storage_type = " SQLite ".to_owned();
+        match config.validate() {
+            Ok(()) => {
+                assert_eq!(
+                    config.standalone.storage_type, "sqlite",
+                    "validation must canonicalize the spelling"
+                );
+            }
+            Err(error) => {
+                assert!(
+                    error.to_string().contains("`sqlite` cargo feature"),
+                    "the rejection must name the feature: {error}"
+                );
+            }
+        }
+        assert_eq!(
+            StorageType::Sqlite.is_available(),
+            cfg!(feature = "sqlite"),
+            "availability must follow the feature"
+        );
+    }
+
+    #[test]
+    fn a_sqlite_file_resolves_against_the_storage_directory() {
+        let base = Path::new("/srv/pumpkin");
+        let mut config = Config::with_defaults();
+        assert_eq!(
+            config.storage_file(base),
+            PathBuf::from("/srv/pumpkin/data/stonyperms.db")
+        );
+        assert_eq!(
+            config.storage_source(base),
+            PathBuf::from("/srv/pumpkin/data")
+        );
+
+        config.standalone.storage_dir = "/var/lib/stonyperms".to_owned();
+        assert_eq!(
+            config.storage_file(base),
+            PathBuf::from("/var/lib/stonyperms/stonyperms.db")
+        );
+        config.standalone.storage_file = "guilds.db".to_owned();
+        assert_eq!(
+            config.storage_file(base),
+            PathBuf::from("/var/lib/stonyperms/guilds.db")
+        );
+        config.standalone.storage_file = "/srv/db/shared.db".to_owned();
+        assert_eq!(
+            config.storage_file(base),
+            PathBuf::from("/srv/db/shared.db")
+        );
+
+        config.standalone.storage_file = String::new();
+        config.standalone.storage_type = "sqlite".to_owned();
+        assert_eq!(
+            config.storage_source(base),
+            PathBuf::from("/var/lib/stonyperms/stonyperms.db"),
+            "the status source must point at the database file"
+        );
     }
 }

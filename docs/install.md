@@ -144,8 +144,8 @@ StonyPerms data.
 
 | Symptom | Cause / fix |
 | :--- | :--- |
-| Plugin fails to load with `standalone mode is not wired yet` | `mode = "standalone"` is not implemented in this release; use `bridge` |
-| `standalone storage_type '...' is not supported` | Only `json` is accepted, and the key is validated in both modes |
+| `standalone storage_type '...' needs a TCP connection` | `mysql`, `mariadb`, and `postgres` cannot be reached from a WASI component; run Gate with that backend and use `mode = "bridge"` |
+| `standalone storage_type 'sqlite' is not available in this build` | The artifact was built without the `sqlite` cargo feature; rebuild with `--features sqlite` and wasi-sdk |
 | `bridge mode requires a read token of at least 16 characters` | Token missing, too short, or the token file is unreadable |
 | `read and write tokens must be distinct` | `write_enabled = true` with a copy of the read token |
 | `api.base_url must start with http:// or https://` | Fix the URL; a trailing `/` is stripped automatically |

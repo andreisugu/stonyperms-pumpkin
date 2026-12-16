@@ -23,3 +23,8 @@ time.workspace = true
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 wstd.workspace = true
+
+[features]
+# Exposes `standalone.storage_type = "sqlite"` in the plugin, and needs wasi-sdk to build
+# for wasm32-wasip3. Off by default so the shipped artifact stays pure Rust.
+sqlite = ["stonyperms-core/sqlite"]

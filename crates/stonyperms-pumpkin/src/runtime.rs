@@ -1,9 +1,9 @@
 //! Shared runtime state for the Pumpkin adapter.
 //!
-//! A runtime owns exactly one [`Backend`]: Gate over HTTP in bridge mode, or the canonical
-//! JSON storage evaluated in-process in standalone mode. The command surface never branches on
-//! the mode itself: it calls the dispatch methods in this module, which forward to whichever
-//! backend is active.
+//! A runtime owns exactly one [`Backend`]: Gate over HTTP in bridge mode, or the configured
+//! standalone store — the canonical JSON directory, or Gate's SQLite schema — evaluated
+//! in-process. The command surface never branches on the mode itself: it calls the dispatch
+//! methods in this module, which forward to whichever backend is active.
 //!
 //! Cache and status live behind `std::sync::Mutex`. Every method that awaits releases its lock
 //! first: the Wasm component may interleave callbacks, so holding a guard across an `.await`
@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
-use stonyperms_core::local::{ClearScope, EngineConfig, JsonStorage, LocalBackend, LogFilters};
+use stonyperms_core::local::{
+    ClearScope, EngineConfig, LocalBackend, LogFilters, StandaloneBackend,
+};
 use stonyperms_core::model::{
     BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
     MutationResponse, SearchResponse, TrackRecordResponse, UserRecordResponse,
@@ -36,11 +38,14 @@ use crate::wasi_http::WasiTransport;
 pub(crate) const UNAVAILABLE_SOURCE: &str = "bridge:unavailable";
 
 /// Where permission data comes from.
+///
+/// Both variants are boxed: a runtime owns exactly one backend for the plugin's lifetime, so
+/// the indirection costs one allocation per load and keeps `Runtime` itself small.
 enum Backend {
     /// Gate over the scoped HTTP API, with a snapshot cache.
-    Bridge(StonyPermsClient),
-    /// A local JSON storage directory, evaluated in-process.
-    Standalone(LocalBackend),
+    Bridge(Box<StonyPermsClient>),
+    /// A local store — the canonical JSON directory or a SQLite file — evaluated in-process.
+    Standalone(Box<StandaloneBackend>),
 }
 
 /// Connection and cache status shown by `/spb status`.
@@ -121,8 +126,8 @@ impl std::fmt::Debug for Runtime {
 impl Runtime {
     /// Creates the adapter runtime for the configured mode.
     ///
-    /// Bridge mode wires the WASI HTTP transport. Standalone mode opens the JSON storage under
-    /// `[standalone] storage_dir`, seeds the defaults, and evaluates it in-process.
+    /// Bridge mode wires the WASI HTTP transport. Standalone mode opens the store
+    /// `[standalone] storage_type` selects, seeds the defaults, and evaluates it in-process.
     pub fn new(
         _server: Server,
         config: Config,
@@ -145,7 +150,7 @@ impl Runtime {
         Self {
             config,
             data_folder,
-            backend: Backend::Bridge(client),
+            backend: Backend::Bridge(Box::new(client)),
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),
@@ -153,16 +158,18 @@ impl Runtime {
         }
     }
 
-    /// Opens local storage and builds the evaluating engine.
+    /// Opens the configured store and builds the evaluating engine.
+    ///
+    /// `standalone.storage_type` decides between the canonical JSON directory and, when the
+    /// `sqlite` feature is compiled in, Gate's relational schema on a database file.
     fn standalone(config: Config, data_folder: PathBuf) -> stonyperms_core::Result<Self> {
-        let directory = config.storage_dir(&data_folder);
-        let storage = JsonStorage::open(&directory)?;
+        let storage = config.open_store(&data_folder)?;
         let engine = EngineConfig::from(&config.standalone);
         let backend = LocalBackend::new(storage, engine, config.bridge.default_actor.clone())?;
         Ok(Self {
             config,
             data_folder,
-            backend: Backend::Standalone(backend),
+            backend: Backend::Standalone(Box::new(backend)),
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),

@@ -49,7 +49,7 @@ pub(crate) fn status(context: &Ctx<'_>) {
     context.send("&6StonyPerms status");
     let source = if context.runtime.is_standalone() {
         config
-            .storage_dir(context.runtime.data_folder())
+            .storage_source(context.runtime.data_folder())
             .display()
             .to_string()
     } else {

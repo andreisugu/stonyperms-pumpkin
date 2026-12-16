@@ -48,7 +48,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier | Full; `api.write_enabled` plus a distinct write token, `stonyperms-pumpkin:write` vetoes a sender, and `bridge.require_write_node` makes it a requirement | `stonyperms.bridge.write` node plus `write.enabled` | **Yes** — opt-in requirement, console exempt |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
-| Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap, narrowed** — SQLite is proven feasible (`rusqlite` bundled on wasip3, see `docs/research/standalone-sql.md`) but not implemented; the network databases stay impossible because the component imports no `wasi:sockets` |
+| Standalone SQL (SQLite) | `storage_type = "sqlite"` on Gate's exact 16-table schema, behind the optional `sqlite` feature | Via HikariCP | **Partial** — the database file is interchangeable with Gate's: same DDL, same columns, same context encoding, verified by reading a file written here through an independent connection. Needs wasi-sdk at build time |
+| Standalone SQL (MariaDB/MySQL, PostgreSQL) | Rejected with an explicit error | Both via HikariCP | **Gap, closed as impossible** — the component imports no `wasi:sockets` interface, so no TCP connection can exist on any host |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata | Stored with expiry | **Yes** |
 | Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
@@ -77,15 +78,23 @@ implemented here | **N/A** no equivalent on Pumpkin.
    open. Re-tested with a single connection held open and heartbeats arriving:
    still zero commands answered. Propagation stays at one polling cycle until a
    bounded read can be validated.
-2. **Standalone SQL is not implemented, but SQLite is no longer impossible.**
-   Earlier notes here said a WASI component "cannot link a C SQLite". That is
-   wrong and has been measured: `rusqlite` with the `bundled` feature compiles,
-   links and **runs** on `wasm32-wasip3` against wasi-sdk-35, creating real
-   SQLite files with `journal_mode=DELETE` and working `fcntl` locks under
-   `locking_mode=NORMAL` (see `docs/research/standalone-sql.md` §4a). So
-   `storage_type = "sqlite"` is reachable and would be file-compatible with Gate.
-   It is unimplemented, and it would make wasi-sdk a build prerequisite, which is
-   why it sits behind a feature rather than in the default build.
+2. **SQLite is implemented behind a feature; the network databases stay impossible.**
+   `storage_type = "sqlite"` writes Gate's relational schema — the same 16
+   prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`
+   encoding that `gate-stonyperms/storage/sql.go` and the Java `SqlLocalStorage`
+   emit — so Gate and `stonyperms-bridge` can open the file this plugin wrote.
+   The store is opened with `journal_mode=DELETE` and `locking_mode=NORMAL`
+   (never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not
+   have), which is the configuration measured in
+   `docs/research/standalone-sql.md` §4a.
+
+   Two limits are worth stating plainly. It lives behind the optional `sqlite`
+   cargo feature because `rusqlite` with `bundled` compiles SQLite's C sources,
+   which makes **wasi-sdk a build prerequisite** for that artifact; the default
+   build stays pure Rust and needs no C toolchain. And the file must be opened by
+   one process at a time: the `fcntl` locks `locking_mode=NORMAL` asks for are
+   no-ops that report success inside a WASI guest, which is safe only because the
+   plugin is a single instance in a single process.
 
    `mysql`, `mariadb` and `postgres` remain impossible by construction: a probe
    that calls `std::net::TcpStream::connect` compiles but the linked module

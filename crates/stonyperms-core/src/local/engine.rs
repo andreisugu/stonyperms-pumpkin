@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::local::model::{Affix, Group, MetaEntry, Node, User};
-use crate::local::storage::{DEFAULT_GROUP, DataBundle, JsonStorage};
+use crate::local::storage::{DEFAULT_GROUP, DataBundle, LocalStorage};
 use crate::model::{GroupRef, MatchResult, Snapshot, Tri, UserInfo};
 use crate::{Result, model};
 
@@ -212,8 +212,11 @@ impl LocalEngine {
         Self { data, config }
     }
 
-    /// Loads every record from storage and builds an engine.
-    pub fn from_storage(storage: &JsonStorage, config: EngineConfig) -> Result<Self> {
+    /// Loads every record from any store and builds an engine.
+    pub fn from_storage<S: LocalStorage + ?Sized>(
+        storage: &S,
+        config: EngineConfig,
+    ) -> Result<Self> {
         Ok(Self::new(storage.load_all()?, config))
     }
 

@@ -16,6 +16,14 @@ toml.workspace = true
 regex.workspace = true
 time.workspace = true
 http.workspace = true
+# `storage_type = "sqlite"`. The `bundled` feature compiles SQLite's own C sources, which
+# needs a C toolchain for the target (see README); keeping the dependency optional keeps the
+# default build pure Rust with no C compiler.
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+
+[features]
+# Gate's relational schema on a local SQLite file. Requires wasi-sdk for wasm32-wasip3.
+sqlite = ["dep:rusqlite"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -44,6 +44,47 @@ pub struct DataBundle {
     pub logs: Vec<LogEntry>,
 }
 
+/// File name Gate and the Java bridge use for `storage_type = "sqlite"`.
+pub const DEFAULT_DATABASE_FILE: &str = "stonyperms.db";
+
+/// Table prefix Gate applies to every table when the configuration names none.
+pub const DEFAULT_TABLE_PREFIX: &str = "stonyperms_";
+
+/// The record operations a standalone backend needs from a store.
+///
+/// [`JsonStorage`] implements the canonical flat-file layout, and `SqliteStorage` implements
+/// Gate's relational schema behind the `sqlite` feature. Both produce the same
+/// [`DataBundle`] and the same error codes, so
+/// [`LocalBackend`](crate::local::backend::LocalBackend) is written once against this trait.
+pub trait LocalStorage: std::fmt::Debug {
+    /// Seeds the canonical defaults when the store holds no groups yet.
+    fn ensure_defaults(&self) -> Result<()>;
+
+    /// Loads every record: users, groups, tracks, and the newest audit entries.
+    fn load_all(&self) -> Result<DataBundle>;
+
+    /// Writes one user record together with its parents, nodes, metadata, and affixes.
+    fn save_user(&self, user: &User) -> Result<()>;
+
+    /// Deletes one user record and every record that belongs to it.
+    fn delete_user(&self, uuid: Uuid) -> Result<()>;
+
+    /// Writes one group together with its parents, nodes, metadata, and affixes.
+    fn save_group(&self, group: &Group) -> Result<()>;
+
+    /// Deletes one group and every record that belongs to it.
+    fn delete_group(&self, name: &str) -> Result<()>;
+
+    /// Writes one track and its ordered groups.
+    fn save_track(&self, track: &Track) -> Result<()>;
+
+    /// Deletes one track and its ordered groups.
+    fn delete_track(&self, name: &str) -> Result<()>;
+
+    /// Appends one audit entry.
+    fn append_log(&self, entry: &LogEntry) -> Result<()>;
+}
+
 /// Atomic JSON storage rooted at a directory.
 #[derive(Clone, Debug)]
 pub struct JsonStorage {
@@ -310,6 +351,133 @@ impl JsonStorage {
             return Err(storage_error("rename atomic file", error));
         }
         Ok(())
+    }
+}
+
+impl LocalStorage for JsonStorage {
+    fn ensure_defaults(&self) -> Result<()> {
+        JsonStorage::ensure_defaults(self)
+    }
+
+    fn load_all(&self) -> Result<DataBundle> {
+        JsonStorage::load_all(self)
+    }
+
+    fn save_user(&self, user: &User) -> Result<()> {
+        JsonStorage::save_user(self, user)
+    }
+
+    fn delete_user(&self, uuid: Uuid) -> Result<()> {
+        JsonStorage::delete_user(self, uuid)
+    }
+
+    fn save_group(&self, group: &Group) -> Result<()> {
+        JsonStorage::save_group(self, group)
+    }
+
+    fn delete_group(&self, name: &str) -> Result<()> {
+        JsonStorage::delete_group(self, name)
+    }
+
+    fn save_track(&self, track: &Track) -> Result<()> {
+        JsonStorage::save_track(self, track)
+    }
+
+    fn delete_track(&self, name: &str) -> Result<()> {
+        JsonStorage::delete_track(self, name)
+    }
+
+    fn append_log(&self, entry: &LogEntry) -> Result<()> {
+        JsonStorage::append_log(self, entry)
+    }
+}
+
+/// The store a standalone backend reads and writes.
+///
+/// [`LocalBackend`](crate::local::backend::LocalBackend) is generic over its store, and
+/// `standalone.storage_type` chooses one of these variants at load time. The delegating
+/// [`LocalStorage`] implementation keeps the backend identical for both: same engine, same
+/// validation, same audit entries, same revision counter.
+#[derive(Debug)]
+pub enum StandaloneStore {
+    /// The canonical JSON directory, this project's own format.
+    Json(JsonStorage),
+    /// A SQLite database file using Gate's relational schema.
+    #[cfg(feature = "sqlite")]
+    Sqlite(crate::local::sqlite::SqliteStorage),
+}
+
+impl LocalStorage for StandaloneStore {
+    fn ensure_defaults(&self) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::ensure_defaults(store),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::ensure_defaults(store),
+        }
+    }
+
+    fn load_all(&self) -> Result<DataBundle> {
+        match self {
+            Self::Json(store) => LocalStorage::load_all(store),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::load_all(store),
+        }
+    }
+
+    fn save_user(&self, user: &User) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::save_user(store, user),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::save_user(store, user),
+        }
+    }
+
+    fn delete_user(&self, uuid: Uuid) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::delete_user(store, uuid),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::delete_user(store, uuid),
+        }
+    }
+
+    fn save_group(&self, group: &Group) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::save_group(store, group),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::save_group(store, group),
+        }
+    }
+
+    fn delete_group(&self, name: &str) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::delete_group(store, name),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::delete_group(store, name),
+        }
+    }
+
+    fn save_track(&self, track: &Track) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::save_track(store, track),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::save_track(store, track),
+        }
+    }
+
+    fn delete_track(&self, name: &str) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::delete_track(store, name),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::delete_track(store, name),
+        }
+    }
+
+    fn append_log(&self, entry: &LogEntry) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::append_log(store, entry),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::append_log(store, entry),
+        }
     }
 }
 

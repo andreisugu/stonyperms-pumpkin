@@ -2,7 +2,7 @@
 
 # 🎃 StonyPerms Pumpkin
 
-**StonyPerms adapter for [PumpkinMC](https://pumpkinmc.org) — answer Pumpkin permission checks from Gate over HTTP, with the canonical JSON backend planned for standalone use.**
+**StonyPerms adapter for [PumpkinMC](https://pumpkinmc.org) — answer Pumpkin permission checks from Gate over HTTP, or from the canonical JSON or SQLite backend in standalone mode.**
 
 <p>
   <a href="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml"><img src="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -94,7 +94,7 @@ expiring value and leaving a permanent one in place instead of
 being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
 `/spb editor`, `/spb tree`, and `/spb applyedits` answer `Unsupported` here.
 
-The layout is the canonical atomic JSON used by Gate and the Java bridge:
+The default layout is the canonical atomic JSON used by Gate and the Java bridge:
 
 ```text
 data/
@@ -104,8 +104,29 @@ data/
   users/<uuid>.json
 ```
 
-`storage_type` other than `json` is rejected in both modes: a `wasm32-wasip3`
-component has no sockets and cannot link a C SQLite.
+`standalone.storage_type` selects the store. `sqlite` writes Gate's relational schema —
+the same 16 prefixed tables, columns, ordering, and `contexts` encoding — so Gate and the
+Java bridge can open the file this plugin wrote:
+
+```toml
+mode = "standalone"
+
+[standalone]
+storage_type = "sqlite"          # requires a build with the `sqlite` cargo feature
+storage_dir = "data"             # holds stonyperms.db unless storage_file overrides
+storage_file = "stonyperms.db"   # Gate's default file name
+table_prefix = "stonyperms_"     # Gate's default table prefix
+```
+
+The SQLite backend sits behind the optional `sqlite` feature because it compiles SQLite's C
+sources: the default build stays pure Rust, needs no C toolchain, and keeps `cargo build`,
+`cargo test`, and `cargo clippy` C-free. Either way the database is opened with
+`journal_mode=DELETE` and `locking_mode=NORMAL` — never WAL, which would need `mmap` on a
+`-shm` file that a WASI guest does not have — so one process must own the file.
+
+`mysql`, `mariadb`, and `postgres`/`postgresql` are rejected with an explicit error: the
+component imports no `wasi:sockets` interface, so no TCP connection is expressible on any
+host. Run Gate with that backend and use `mode = "bridge"` instead.
 
 ## Commands
 
@@ -150,6 +171,7 @@ because the typed write client cannot express their duration, as described above
 | `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
 | Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.bridge.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
+| Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
 | Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone SQL, web viewer, placeholders | No | Yes (SQL, PAPI) |
@@ -166,7 +188,19 @@ cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3
 cp target/wasm32-wasip3/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
 ```
 
-Run host-side tests with `cargo test --workspace`. The conformance fixtures in
+The command above builds the pure-Rust default. To include `storage_type = "sqlite"`, add
+`--features sqlite` and point the `cc` crate at [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
+(35 or newer), because SQLite is compiled from C for the target:
+
+```bash
+export CC_wasm32_wasip3=$HOME/wasi-sdk-35/bin/clang
+export AR_wasm32_wasip3=$HOME/wasi-sdk-35/bin/llvm-ar
+export CFLAGS_wasm32_wasip3="--sysroot=$HOME/wasi-sdk-35/share/wasi-sysroot"
+cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3 --features sqlite
+```
+
+Run host-side tests with `cargo test --workspace`, and add `--features sqlite` to exercise
+the SQLite store against a real database file (bundled SQLite compiles for the host too). The conformance fixtures in
 `spec/` are shared with `gate-stonyperms` and `stonyperms-bridge`; keep
 `spec/SHA256SUMS` verified in CI.
 

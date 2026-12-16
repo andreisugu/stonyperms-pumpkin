@@ -71,8 +71,10 @@ instead of silently dropping the duration.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `storage_type` | string | `"json"` | Backend selector. Only `json` is accepted; `sqlite`, `mysql`, `mariadb`, and `postgresql` fail with `Unsupported`. |
+| `storage_type` | string | `"json"` | Backend selector. `json` or `sqlite`; `sqlite` needs a build with the `sqlite` cargo feature, and `mysql`, `mariadb`, `postgres`, and `postgresql` fail with `Unsupported` because the component has no sockets. Spellings are canonicalised on load. |
 | `storage_dir` | string | `"data"` | Storage directory. Relative paths resolve against the plugin data folder; absolute paths are used as-is. |
+| `storage_file` | string | `"stonyperms.db"` | SQLite database file. Relative paths resolve against `storage_dir`; an empty value uses Gate's default name. Unused when `storage_type = "json"`. |
+| `table_prefix` | string | `"stonyperms_"` | SQLite table prefix, matching Gate's `table_prefix` (`^[a-zA-Z0-9_]{0,32}$`). Unused when `storage_type = "json"`. |
 | `default_group` | string | `"default"` | Fallback group for users without a stored one. |
 | `primary_group_calculation` | string | `"stored"` | `stored`, `parents-by-weight`, or `all-parents-by-weight`, matching `spec/SPEC.md` section 6.3. |
 | `stack.prefix_enabled` | bool | `true` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
@@ -84,6 +86,52 @@ instead of silently dropping the duration.
 | `stack.suffix_mid_spacer` | string | `" "` | Text between suffixes. |
 | `stack.suffix_end_spacer` | string | `""` | Text after the last suffix. |
 | `stack.deduplicate` | bool | `true` | Drop identical affix values, keeping the first occurrence. |
+
+### `storage_type = "sqlite"`
+
+The SQLite backend is a drop-in alternative to the JSON directory, not a second
+permission system: the same engine, validation, audit entries, and revision counter
+run over both stores, and the only difference is where the records live. It writes
+Gate's relational schema — `schema_meta`, `groups`, `group_*`, `users`, `user_*`,
+`tracks`, `track_groups`, and `logs`, 16 tables behind `table_prefix` — with the same
+columns, the same `position` ordering for child records, and the same `contexts`
+encoding (`{}`, or a compact JSON object of trimmed, lowercased keys). A file written
+here is meant to be opened by `gate-stonyperms` and `stonyperms-bridge` as well, so an
+operator can stop Gate and let the plugin own the database, or the other way round.
+
+```toml
+mode = "standalone"
+
+[standalone]
+storage_type = "sqlite"
+storage_dir = "data"             # <plugin data>/data/stonyperms.db
+storage_file = "stonyperms.db"   # Gate's default name
+table_prefix = "stonyperms_"     # Gate's default prefix
+```
+
+Four things to know before choosing it:
+
+- **It needs the `sqlite` cargo feature.** The artifact is built with
+  `cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3 --features sqlite`,
+  and because `rusqlite` compiles SQLite's C sources with `bundled`, that build needs
+  [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 35 or newer and the
+  `CC_wasm32_wasip3` / `AR_wasm32_wasip3` / `CFLAGS_wasm32_wasip3` variables from the
+  README. The default build stays pure Rust and has no C toolchain requirement. A build
+  without the feature rejects `storage_type = "sqlite"` with an error that names the
+  feature.
+- **One process at a time.** The database is opened with `journal_mode=DELETE` and
+  `locking_mode=NORMAL`, never WAL: WAL keeps its index in a `-shm` file reached through
+  `mmap`, which a WASI guest does not provide. The `fcntl` locks `NORMAL` relies on are
+  no-ops that report success inside the component, which is safe only because the plugin
+  is one instance in one process. Do not point a running Gate and a running Pumpkin at
+  the same file.
+- **The audit log is unbounded on disk.** Like Gate's SQL backend, rows are never
+  deleted; only reads are capped, at the newest 1000 entries (`MAX_LOG_ENTRIES`), the
+  same bound the JSON store trims to.
+- **Schema version 1 must match.** `schema_meta` records Gate's `SchemaVersion`; a
+  database at another version is not migrated by this plugin.
+
+Tests for it run on the host: `cargo test --workspace --features sqlite`.
 
 ## `[chat]`
 
@@ -101,14 +149,14 @@ characters (`a-z`, `0-9`, `_`, `-`), and values of at most 128 bytes.
 
 ## Bridge vs standalone
 
-| Aspect | `bridge` (implemented) | `standalone` (not implemented) |
+| Aspect | `bridge` | `standalone` |
 | :--- | :--- | :--- |
-| Source of truth | Gate, over `GET /v1/players/{uuid}` and `POST /v1/players/batch` | Local JSON storage under `storage_dir` |
+| Source of truth | Gate, over `GET /v1/players/{uuid}` and `POST /v1/players/batch` | Local storage under `storage_dir`: canonical JSON, or Gate's SQLite schema |
 | Evaluation | Gate pre-evaluates; the adapter only resolves within the snapshot | Local engine mirroring `spec/SPEC.md` |
 | Network | Required; failures fall back to cache or Pumpkin defaults | None |
 | Read token | Required (16+ characters) | Unused |
 | Write token | Optional, `write_enabled` | Enabled by default in the Java bridge; not wired here |
-| Plugin load | Succeeds | Fails with `standalone mode is not wired yet` |
+| Plugin load | Succeeds | Succeeds |
 
 ## Credential resolution order
 
@@ -132,7 +180,10 @@ Validation after resolution:
 - `write_enabled = true` requires a write token of at least 16 characters;
 - the write token must differ from the read token;
 - `server_name` must not be empty;
-- `standalone.storage_type` must be `json`.
+- `standalone.storage_type` must be `json` or `sqlite`, and `sqlite` only on a build with
+  the `sqlite` feature; `mysql`, `mariadb`, `postgres`, and `postgresql` are refused with
+  the reason (no `wasi:sockets` in the component);
+- `standalone.table_prefix`, when `storage_type = "sqlite"`, must match `^[a-zA-Z0-9_]{0,32}$`.
 
 Numeric floors applied at runtime: `connect_timeout_ms >= 250`,
 `request_timeout_ms >= 250`, `refresh_seconds >= 5`, snapshot TTL `>= 5`.
