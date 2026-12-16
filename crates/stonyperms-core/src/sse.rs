@@ -4,11 +4,17 @@
 //! `id:`, and `retry:` fields terminated by a blank line, plus bare `:`
 //! comment lines used as keepalives. [`SseParser`] accepts arbitrary chunk
 //! boundaries, keeps at most one incomplete frame buffered, and never assumes
-//! that a network read ends on a line break.
+//! that a network read ends on a line break. [`SseSubscription`] drives that
+//! parser over a [`Transport`] and owns the reconnect policy.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::api::{StonyPermsClient, Transport, events_request};
+use crate::{Config, Error, Result};
 
 /// Event name Gate emits immediately after a subscriber connects.
 pub const CONNECTED_EVENT: &str = "connected";
@@ -242,6 +248,119 @@ impl SseParser {
             data,
             id: self.id.clone(),
         })
+    }
+}
+
+/// Delay before the first reconnect attempt.
+pub const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
+
+/// Longest delay between reconnect attempts.
+pub const RECONNECT_MAX: Duration = Duration::from_secs(30);
+
+/// Reconnecting subscription to Gate's `GET /v1/events` change stream.
+///
+/// The subscriber owns the reconnect policy: it opens the stream with the
+/// read-tier bearer token, resumes with `Last-Event-ID` after a dropped
+/// connection, and backs off from [`RECONNECT_INITIAL`] to [`RECONNECT_MAX`]
+/// between attempts. Chunks are parsed as they arrive, so an event is delivered
+/// when its terminating blank line lands instead of when the stream closes.
+pub struct SseSubscription {
+    transport: Arc<dyn Transport>,
+    config: Config,
+    last_error: Option<String>,
+}
+
+impl std::fmt::Debug for SseSubscription {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SseSubscription")
+            .field("base_url", &self.config.api.base_url)
+            .field("last_error", &self.last_error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SseSubscription {
+    /// Creates a subscriber for a transport and configuration.
+    #[must_use]
+    pub fn new(transport: Arc<dyn Transport>, config: Config) -> Self {
+        Self {
+            transport,
+            config,
+            last_error: None,
+        }
+    }
+
+    /// Creates a subscriber that reuses a client's transport and configuration.
+    #[must_use]
+    pub fn from_client(client: &StonyPermsClient) -> Self {
+        Self::new(client.shared_transport(), client.config().clone())
+    }
+
+    /// Returns the most recent stream error, cleared as soon as an event arrives.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Delivers frames to `on_frame` until it returns false, reconnecting between streams.
+    ///
+    /// `sleep` waits out a reconnect delay. It is injected so the adapter can
+    /// yield to its own executor instead of blocking it, and so tests can
+    /// observe the backoff schedule without real timers.
+    ///
+    /// A transport failure is recorded in [`Self::last_error`] and retried after
+    /// a backoff step, so the call returns only when the callback asks to stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when no read token is configured.
+    pub async fn run<F, S, W>(&mut self, mut on_frame: F, mut sleep: S) -> Result<()>
+    where
+        F: FnMut(SseFrame) -> bool + Send,
+        S: FnMut(Duration) -> W,
+        W: Future<Output = ()>,
+    {
+        let mut last_event_id: Option<String> = None;
+        let mut backoff = RECONNECT_INITIAL;
+        loop {
+            let request = events_request(&self.config, last_event_id.as_deref())?;
+            let transport = Arc::clone(&self.transport);
+            let mut saw_event = false;
+            let mut stopped = false;
+            let outcome = {
+                // A reconnect starts a new response body, so the parser starts
+                // empty: an unterminated frame from the dropped connection must
+                // not be glued onto the next stream.
+                let mut parser = SseParser::new();
+                let mut sink = |chunk: &[u8]| -> bool {
+                    for frame in parser.push(chunk) {
+                        saw_event = true;
+                        backoff = RECONNECT_INITIAL;
+                        if let Some(id) = &frame.id {
+                            last_event_id = Some(id.clone());
+                        }
+                        if !on_frame(frame) {
+                            stopped = true;
+                            return false;
+                        }
+                    }
+                    true
+                };
+                transport.stream(request, &mut sink).await
+            };
+            if saw_event {
+                self.last_error = None;
+            }
+            if stopped {
+                return Ok(());
+            }
+            if let Err(error) = outcome {
+                self.last_error = Some(error.to_string());
+            }
+            sleep(backoff).await;
+            backoff = (backoff * 2).min(RECONNECT_MAX);
+        }
     }
 }
 
