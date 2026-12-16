@@ -48,7 +48,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier | Full; `api.write_enabled` plus a distinct write token, `stonyperms-pumpkin:write` vetoes a sender, and `bridge.require_write_node` makes it a requirement | `stonyperms.bridge.write` node plus `write.enabled` | **Yes** — opt-in requirement, console exempt |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
-| Standalone SQL (SQLite) | `storage_type = "sqlite"` on Gate's exact 16-table schema, behind the optional `sqlite` feature | Via HikariCP | **Partial** — the database file is interchangeable with Gate's: same DDL, same columns, same context encoding, verified by reading a file written here through an independent connection. Needs wasi-sdk at build time |
+| Standalone SQL (SQLite) | `storage_type = "sqlite"` on Gate's exact 16-table schema, behind the optional `sqlite` feature | Via HikariCP | **Done** — the database file is interchangeable with Gate's: same DDL, same columns, same context encoding, verified both by reading a file written here through an independent connection and by running the plugin in the Pumpkin host, which created its database through the plugin's own data preopen. Needs wasi-sdk at build time |
 | Standalone SQL (MariaDB/MySQL, PostgreSQL) | Rejected with an explicit error | Both via HikariCP | **Gap, closed as impossible** — the component imports no `wasi:sockets` interface, so no TCP connection can exist on any host |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata | Stored with expiry | **Yes** |
@@ -87,6 +87,10 @@ implemented here | **N/A** no equivalent on Pumpkin.
    (never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not
    have), which is the configuration measured in
    `docs/research/standalone-sql.md` §4a.
+
+   It was also run in the real Pumpkin host: configured for `sqlite`, the plugin
+   created a 155,648-byte database through its data preopen with all 16 Gate
+   tables, `journal_mode=delete`, and `schema_meta` at version 1.
 
    Two limits are worth stating plainly. It lives behind the optional `sqlite`
    cargo feature because `rusqlite` with `bundled` compiles SQLite's C sources,
