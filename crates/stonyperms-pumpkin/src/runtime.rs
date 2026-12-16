@@ -792,7 +792,7 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.bulk_update(request, actor).await,
             Backend::Standalone(local) => {
-                let summary = local.bulk_update(request)?;
+                let summary = local.bulk_update(request, actor)?;
                 let body = serde_json::to_value(&summary).map_err(|error| {
                     Error::Storage(format!("failed to encode the bulk summary: {error}"))
                 })?;

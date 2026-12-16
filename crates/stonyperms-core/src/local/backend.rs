@@ -1667,9 +1667,13 @@ impl LocalBackend {
     /// removes it, and every `where` clause must hold. A dry run reports the same counts
     /// without writing, auditing, or bumping the revision, so its summary carries the current
     /// revision while an applied run carries the new one.
-    pub fn bulk_update(&self, request: &BulkUpdateRequest) -> Result<BulkUpdateSummary> {
+    pub fn bulk_update(
+        &self,
+        request: &BulkUpdateRequest,
+        actor: Option<&str>,
+    ) -> Result<BulkUpdateSummary> {
         let plan = BulkPlan::validate(request)?;
-        let actor = self.resolve_actor(None);
+        let actor = self.resolve_actor(actor);
         let _gate = self.write_gate();
         let mut summary = BulkUpdateSummary {
             dry_run: plan.dry_run,

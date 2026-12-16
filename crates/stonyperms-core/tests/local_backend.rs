@@ -80,7 +80,7 @@ fn clause(field: &str, operator: &str, pattern: &str) -> BulkConstraint {
 
 /// Runs a request expected to be rejected, returning its status, code, and message.
 fn bulk_error(backend: &LocalBackend, request: &BulkUpdateRequest) -> (u16, String, String) {
-    match backend.bulk_update(request).unwrap_err() {
+    match backend.bulk_update(request, None).unwrap_err() {
         Error::Api {
             status,
             code,
@@ -1618,7 +1618,7 @@ fn bulk_dry_run_reports_counts_without_mutating() {
     let mut request = bulk("users", "update", "permission", "kit.new");
     request.constraints = vec![clause("permission", "==", "kit.old")];
     request.dry_run = true;
-    let summary = backend.bulk_update(&request).unwrap();
+    let summary = backend.bulk_update(&request, None).unwrap();
 
     assert!(summary.dry_run);
     assert_eq!(summary.groups_changed, 0, "the users scope skips groups");
@@ -1639,7 +1639,7 @@ fn bulk_dry_run_reports_counts_without_mutating() {
 
     // The same request without the dry run writes, and reports the new revision.
     request.dry_run = false;
-    let applied = backend.bulk_update(&request).unwrap();
+    let applied = backend.bulk_update(&request, None).unwrap();
     assert!(!applied.dry_run);
     assert_eq!(applied.users_changed, 1);
     assert_eq!(applied.nodes_affected, 1);
@@ -1675,7 +1675,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     // A permission update drops the old key and installs the new one in place.
     let mut rename = bulk("users", "update", "permission", "Kit.New");
     rename.constraints = vec![clause("permission", "==", "KIT.OLD")];
-    let summary = backend.bulk_update(&rename).unwrap();
+    let summary = backend.bulk_update(&rename, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
     assert_eq!(summary.revision, 5);
@@ -1693,7 +1693,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     // A `server` update rewrites the context value, keeping the rest of the node.
     let mut rewrite = bulk("users", "update", "server", "lobby");
     rewrite.constraints = vec![clause("permission", "==", "essentials.home")];
-    let summary = backend.bulk_update(&rewrite).unwrap();
+    let summary = backend.bulk_update(&rewrite, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
     assert_eq!(summary.revision, 6);
@@ -1717,7 +1717,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     // A node the update would rewrite to the value it already holds is not a change.
     let mut idle = bulk("users", "update", "permission", "kit.new");
     idle.constraints = vec![clause("permission", "==", "kit.new")];
-    let summary = backend.bulk_update(&idle).unwrap();
+    let summary = backend.bulk_update(&idle, None).unwrap();
     assert_eq!(summary.users_changed, 0);
     assert_eq!(summary.nodes_affected, 0);
     assert_eq!(summary.revision, 6, "an idle run keeps the revision");
@@ -1743,7 +1743,7 @@ fn bulk_delete_removes_the_targeted_nodes() {
 
     let mut request = bulk("all", "delete", "", "");
     request.constraints = vec![clause("permission", "==", "kit.old")];
-    let summary = backend.bulk_update(&request).unwrap();
+    let summary = backend.bulk_update(&request, None).unwrap();
     assert_eq!(summary.groups_changed, 1);
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 2);
@@ -1813,7 +1813,7 @@ fn bulk_constraints_exclude_unmatched_records() {
         clause("permission", "==", "kit.vip"),
         clause("server", "==", "lobby"),
     ];
-    let summary = backend.bulk_update(&request).unwrap();
+    let summary = backend.bulk_update(&request, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
     assert_eq!(summary.revision, 6);
@@ -1829,7 +1829,7 @@ fn bulk_constraints_exclude_unmatched_records() {
     // A clause nothing satisfies leaves every record and the revision alone.
     let mut nowhere = bulk("users", "update", "permission", "kit.none");
     nowhere.constraints = vec![clause("server", "==", "creative")];
-    let summary = backend.bulk_update(&nowhere).unwrap();
+    let summary = backend.bulk_update(&nowhere, None).unwrap();
     assert_eq!(summary.groups_changed, 0);
     assert_eq!(summary.users_changed, 0);
     assert_eq!(summary.nodes_affected, 0);
@@ -1841,7 +1841,7 @@ fn bulk_constraints_exclude_unmatched_records() {
         clause("permission", "==", "kit.pro"),
         clause("value", "==", "false"),
     ];
-    let summary = backend.bulk_update(&denied).unwrap();
+    let summary = backend.bulk_update(&denied, None).unwrap();
     assert_eq!(summary.users_changed, 0);
     assert_eq!(summary.revision, 6);
 }
@@ -1873,7 +1873,7 @@ fn bulk_where_operators_select_matching_nodes() {
     // `!=` keeps the nodes whose key differs.
     let mut not_equal = bulk("users", "update", "permission", "kit.other");
     not_equal.constraints = vec![clause("permission", "!=", "kit.vip")];
-    let summary = backend.bulk_update(&not_equal).unwrap();
+    let summary = backend.bulk_update(&not_equal, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
     assert_eq!(
@@ -1888,7 +1888,7 @@ fn bulk_where_operators_select_matching_nodes() {
     // `~~` is a glob over the key.
     let mut matches = bulk("users", "update", "permission", "kit.pro");
     matches.constraints = vec![clause("permission", "~~", "kit.v*")];
-    let summary = backend.bulk_update(&matches).unwrap();
+    let summary = backend.bulk_update(&matches, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(
         node_keys(&user(&backend, &first.to_string())),
@@ -1902,7 +1902,7 @@ fn bulk_where_operators_select_matching_nodes() {
     // `!~` is the negation of `~~`, so it selects the other record.
     let mut not_matches = bulk("users", "update", "permission", "kit.free");
     not_matches.constraints = vec![clause("permission", "!~", "kit.p*")];
-    let summary = backend.bulk_update(&not_matches).unwrap();
+    let summary = backend.bulk_update(&not_matches, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(
         node_keys(&user(&backend, &first.to_string())),
@@ -1965,7 +1965,7 @@ fn bulk_rejects_invalid_scope_action_field_and_operator() {
     // A blank scope means `all`, and a scan that matches nothing writes nothing.
     let mut blank = bulk("", "delete", "", "");
     blank.constraints = vec![clause("permission", "==", "missing")];
-    let summary = backend.bulk_update(&blank).unwrap();
+    let summary = backend.bulk_update(&blank, None).unwrap();
     assert_eq!(summary.nodes_affected, 0);
     assert_eq!(summary.revision, 1);
 
