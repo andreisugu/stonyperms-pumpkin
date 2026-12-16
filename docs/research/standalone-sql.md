@@ -325,12 +325,28 @@ CFLAGS_wasm32_wasip3="--sysroot=$HOME/wasi-sdk-35/share/wasi-sysroot"
 Note that `wasm32-wasip3` is not in rustup's default target list; it needs an
 explicit `rustup target add wasm32-wasip3`.
 
-**Still unproven, two things.** Final *linking* — an rlib does not link, so the
-first `cdylib` build is the real test — and runtime behaviour: opening a
-file-backed database inside Pumpkin, where there is no `fcntl` and no `mmap`.
-The decisive experiment is a temporary probe in the plugin that opens a
-Gate-generated database, runs `PRAGMA journal_mode=DELETE` and
-`locking_mode=EXCLUSIVE`, and reads `schema_meta`.
+**Linking is now proven too (2026-12-16).** A `crate-type = ["cdylib"]` crate with
+`rusqlite --features bundled` and a `#[unsafe(no_mangle)]` export calling
+`Connection::open_in_memory()`, `execute_batch` and `query_row` linked cleanly to
+a 9.0 MB `sq_spike.wasm`. So no unresolved WASI symbol blocks SQLite at build
+time, and `fcntl`/`F_SETLK` do exist in wasi-libc's headers (`fcntl.h:37`,
+`__header_fcntl.h:53`), which is why the unix VFS compiles at all.
+
+**What is still unproven is only runtime behaviour**: whether SQLite's unix VFS
+locks successfully inside Pumpkin, where there is no `mmap`. The decisive
+experiment is a temporary probe in the plugin that opens a *file-backed*
+database under a preopen, runs `PRAGMA journal_mode=DELETE` and
+`locking_mode=EXCLUSIVE`, creates a table, inserts, reads back, and closes.
+
+**Q6 and Q8 answered locally, and the answers are structural.** Probes built for
+`wasm32-wasip3` show that `std::net::TcpStream::connect` and
+`std::thread::spawn` both *compile*, but the linked artifact contains **no
+`wasi:sockets` import** and **no thread-spawn import** — its only imports are
+the two clock interfaces (`wasi:clocks/monotonic-clock`,
+`wasi:clocks/system-clock`). So the network and thread APIs are stubs that cannot
+work regardless of host configuration. This upgrades Q6 from "Pumpkin documents
+no sockets" to "the artifact cannot express a socket", which kills approach E
+outright and makes D the only route to `mysql`/`mariadb`/`postgres`.
 
 ---
 
