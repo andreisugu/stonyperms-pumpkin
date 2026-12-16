@@ -66,7 +66,6 @@ impl Error {
     /// Returns true when this error represents a missing object.
     #[must_use]
     pub const fn is_not_found(&self) -> bool {
-        matches!(self, Self::NotFound(_))
-            || matches!(self, Self::Api { status: 404, .. })
+        matches!(self, Self::NotFound(_)) || matches!(self, Self::Api { status: 404, .. })
     }
 }

@@ -19,17 +19,9 @@ pub fn validate_contexts(contexts: &BTreeMap<String, String>) -> Result<()> {
         )));
     }
     for (key, value) in contexts {
-        if key.is_empty() || key.len() > MAX_CONTEXT_KEY_LEN {
+        if !is_valid_key(key) {
             return Err(Error::Config(format!(
-                "context key '{key}' must be 1..{MAX_CONTEXT_KEY_LEN} characters"
-            )));
-        }
-        if !key
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-')
-        {
-            return Err(Error::Config(format!(
-                "context key '{key}' contains invalid characters"
+                "context key '{key}' must match ^[a-z0-9_-]{{1,{MAX_CONTEXT_KEY_LEN}}}$"
             )));
         }
         if value.len() > MAX_CONTEXT_VALUE_LEN {
@@ -63,9 +55,22 @@ pub fn normalize(contexts: impl IntoIterator<Item = (String, String)>) -> BTreeM
         .collect()
 }
 
+/// Returns true when a context key matches Gate's `^[a-z0-9_-]{1,32}$`.
+#[must_use]
+pub fn is_valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_CONTEXT_KEY_LEN
+        && key.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
 /// Parses trailing `key=value` context tokens from a command argument list.
 ///
-/// Returns the contexts and the number of leading arguments consumed.
+/// Keys are lowercased. Scanning stops at the first trailing token that is not
+/// a valid Gate context, so malformed pairs stay in the argument list instead of
+/// producing a request Gate would reject. When a key repeats, the last value
+/// wins. Returns the contexts and the number of trailing arguments consumed.
 #[must_use]
 pub fn parse_trailing(args: &[String]) -> (BTreeMap<String, String>, usize) {
     let mut contexts = BTreeMap::new();
@@ -75,10 +80,15 @@ pub fn parse_trailing(args: &[String]) -> (BTreeMap<String, String>, usize) {
             break;
         };
         let key = key.trim().to_ascii_lowercase();
-        if key.is_empty() {
+        let value = value.trim();
+        if !is_valid_key(&key)
+            || value.len() > MAX_CONTEXT_VALUE_LEN
+            || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        {
             break;
         }
-        contexts.insert(key, value.trim().to_owned());
+        // Scanning from the end makes the first insert the last occurrence.
+        contexts.entry(key).or_insert_with(|| value.to_owned());
         consumed += 1;
     }
     (contexts, consumed)
@@ -123,8 +133,7 @@ mod tests {
 
     #[test]
     fn parses_trailing_contexts() {
-        let args = ["user", "add", "vip", "30d", "server=lobby", "world=hub"]
-            .map(str::to_owned);
+        let args = ["user", "add", "vip", "30d", "server=lobby", "world=hub"].map(str::to_owned);
         let (contexts, consumed) = parse_trailing(&args);
         assert_eq!(consumed, 2);
         assert_eq!(contexts.get("server").map(String::as_str), Some("lobby"));
@@ -137,5 +146,55 @@ mod tests {
         contexts.insert("b".to_owned(), "2".to_owned());
         contexts.insert("a".to_owned(), "1".to_owned());
         assert_eq!(cache_key(&contexts), "a=1&b=2");
+    }
+
+    #[test]
+    fn trailing_contexts_stop_at_invalid_keys() {
+        let args = ["check", "Notch", "foo.bar=baz"].map(str::to_owned);
+        let (contexts, consumed) = parse_trailing(&args);
+        assert_eq!(consumed, 0);
+        assert!(contexts.is_empty());
+
+        let args = ["check", "Notch", "server=lobby", "UPPER"].map(str::to_owned);
+        let (contexts, consumed) = parse_trailing(&args);
+        assert_eq!(consumed, 0);
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn trailing_contexts_keep_the_last_value() {
+        let args = ["server=lobby", "server=hub"].map(str::to_owned);
+        let (contexts, consumed) = parse_trailing(&args);
+        assert_eq!(consumed, 2);
+        assert_eq!(contexts.get("server").map(String::as_str), Some("hub"));
+    }
+
+    #[test]
+    fn trailing_contexts_are_lowercased_and_validated() {
+        let args = ["SERVER=lobby"].map(str::to_owned);
+        let (contexts, _) = parse_trailing(&args);
+        assert_eq!(contexts.get("server").map(String::as_str), Some("lobby"));
+
+        let long_value = "x".repeat(MAX_CONTEXT_VALUE_LEN + 1);
+        let args = [format!("server={long_value}")];
+        let (contexts, consumed) = parse_trailing(&args);
+        assert_eq!(consumed, 0);
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_context_maps() {
+        let mut contexts = BTreeMap::new();
+        contexts.insert("Server".to_owned(), "lobby".to_owned());
+        assert!(validate_contexts(&contexts).is_err());
+
+        let mut contexts = BTreeMap::new();
+        contexts.insert("server".to_owned(), "lobby".to_owned());
+        assert!(validate_contexts(&contexts).is_ok());
+
+        let too_many = (0..MAX_CONTEXTS + 1)
+            .map(|index| (format!("k{index}"), "v".to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        assert!(validate_contexts(&too_many).is_err());
     }
 }

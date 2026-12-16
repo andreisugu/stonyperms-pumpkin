@@ -397,7 +397,7 @@ mod tests {
         let mut config = Config::with_defaults();
         config.api.token = "0123456789abcdef".to_owned();
         config.api.base_url = "http://127.0.0.1:8737/".to_owned();
-        config.validate().unwrap();
+        assert!(config.validate().is_ok());
         assert_eq!(config.api.base_url, "http://127.0.0.1:8737");
     }
 }

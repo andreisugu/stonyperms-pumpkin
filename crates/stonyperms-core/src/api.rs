@@ -16,8 +16,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::context::{self, validate_contexts};
 use crate::model::{
-    BatchSnapshots, CheckResponse, GroupRecordResponse, Health, Revision, Snapshot, TrackRecordResponse,
-    UserRecordResponse, UsersPage,
+    BatchSnapshots, CheckResponse, GroupRecordResponse, Health, Revision, Snapshot,
+    TrackRecordResponse, UserRecordResponse, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -65,6 +65,9 @@ pub trait Transport: Send + Sync {
 }
 
 /// A fetch result that distinguishes `304 Not Modified`.
+// Boxed variants would change every caller's match arms, so the size skew is
+// accepted instead.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum SnapshotFetch {
     /// The cached snapshot is still current.
@@ -207,12 +210,16 @@ impl StonyPermsClient {
         if response.status != 200 {
             return Err(api_error(response));
         }
-        if let Some(header) = response.header("x-stonyperms-revision") {
-            let revision = header.parse::<u64>().unwrap_or_default();
-            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&response.body) {
-                value["revision"] = json!(revision);
-                response.body = serde_json::to_vec(&value).unwrap_or(response.body);
-            }
+        // The batch revision is carried by `X-StonyPerms-Revision` as well as the
+        // body. Prefer the header when it parses, and never clobber a body
+        // revision with a malformed header value.
+        if let Some(revision) = response
+            .header("x-stonyperms-revision")
+            .and_then(|header| header.parse::<u64>().ok())
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && let Ok(encoded) = serde_json::to_vec(&with_revision(value, revision))
+        {
+            response.body = encoded;
         }
         decode_response(response, false)
     }
@@ -224,13 +231,22 @@ impl StonyPermsClient {
         permission: &str,
         contexts: &BTreeMap<String, String>,
     ) -> Result<CheckResponse> {
+        validate_contexts(contexts)?;
         let body = json!({
             "uuid": uuid.to_string(),
             "permission": permission,
             "contexts": contexts,
         });
         let response = self
-            .request(Method::POST, "/v1/check", Some(body), false, None, None, None)
+            .request(
+                Method::POST,
+                "/v1/check",
+                Some(body),
+                false,
+                None,
+                None,
+                None,
+            )
             .await?;
         decode_response(response, false)
     }
@@ -292,10 +308,7 @@ impl StonyPermsClient {
 
     /// Fetches one group's direct members.
     pub async fn group_members(&self, name: &str) -> Result<serde_json::Value> {
-        let path = format!(
-            "/v1/groups/{}/members",
-            percent_encode(name.trim())
-        );
+        let path = format!("/v1/groups/{}/members", percent_encode(name.trim()));
         let response = self
             .request(Method::GET, &path, None, false, None, None, None)
             .await?;
@@ -351,6 +364,7 @@ impl StonyPermsClient {
     }
 
     /// Adds or stacks a parent group.
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_parent(
         &self,
         id: &str,
@@ -587,7 +601,12 @@ impl StonyPermsClient {
     }
 
     /// Promotes a user along a track.
-    pub async fn promote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<WriteResponse> {
+    pub async fn promote(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
         let body = json!({ "track": track });
         self.write(
             Method::POST,
@@ -600,7 +619,12 @@ impl StonyPermsClient {
     }
 
     /// Demotes a user along a track.
-    pub async fn demote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<WriteResponse> {
+    pub async fn demote(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
         let body = json!({ "track": track });
         self.write(
             Method::POST,
@@ -980,15 +1004,7 @@ impl StonyPermsClient {
             .filter(|actor| !actor.is_empty())
             .unwrap_or(self.config.bridge.default_actor.as_str());
         let response = self
-            .request(
-                method,
-                path,
-                body,
-                true,
-                Some(actor),
-                None,
-                idempotency_key,
-            )
+            .request(method, path, body, true, Some(actor), None, idempotency_key)
             .await?;
         if !(200..300).contains(&response.status) {
             return Err(api_error(response));
@@ -1110,6 +1126,14 @@ fn decode_response<T: DeserializeOwned>(response: HttpResponse, write: bool) -> 
     }
     let _ = write;
     serde_json::from_slice(&response.body).map_err(|error| Error::Decode(error.to_string()))
+}
+
+/// Replaces the `revision` member of a JSON object body.
+fn with_revision(mut value: serde_json::Value, revision: u64) -> serde_json::Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("revision".to_owned(), json!(revision));
+    }
+    value
 }
 
 fn api_error(response: HttpResponse) -> Error {

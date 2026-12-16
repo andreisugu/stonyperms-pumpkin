@@ -126,12 +126,7 @@ impl SnapshotCache {
 
     /// Looks up a snapshot without refreshing it.
     #[must_use]
-    pub fn lookup(
-        &self,
-        uuid: Uuid,
-        contexts: &BTreeMap<String, String>,
-        now: Instant,
-    ) -> Lookup {
+    pub fn lookup(&self, uuid: Uuid, contexts: &BTreeMap<String, String>, now: Instant) -> Lookup {
         let key = (uuid, cache_key(contexts));
         match self.entries.get(&key) {
             Some(entry) if entry.is_fresh(now) => Lookup::Fresh(entry.clone()),
@@ -153,18 +148,15 @@ impl SnapshotCache {
 
     /// Returns the ETag for a cached entry, if present.
     #[must_use]
-    pub fn etag(
-        &self,
-        uuid: Uuid,
-        contexts: &BTreeMap<String, String>,
-    ) -> Option<String> {
+    pub fn etag(&self, uuid: Uuid, contexts: &BTreeMap<String, String>) -> Option<String> {
         let key = (uuid, cache_key(contexts));
         self.entries.get(&key).and_then(|entry| entry.etag.clone())
     }
 
     /// Drops every cached context set for one user.
     pub fn invalidate_user(&mut self, uuid: Uuid) {
-        self.entries.retain(|(cached_uuid, _), _| *cached_uuid != uuid);
+        self.entries
+            .retain(|(cached_uuid, _), _| *cached_uuid != uuid);
     }
 
     /// Drops every cached snapshot.

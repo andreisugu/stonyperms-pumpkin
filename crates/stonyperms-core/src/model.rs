@@ -377,23 +377,22 @@ fn expand_segment(inner: &str) -> Vec<String> {
     let separator = if inner.contains('|') {
         '|'
     } else if !inner.contains(',') {
-        if let Some((start, end)) = inner.split_once('-') {
-            if let (Ok(start), Ok(end)) = (start.trim().parse::<i64>(), end.trim().parse::<i64>())
-                && start >= 0
-                && end >= 0
-            {
-                let step = if end >= start { 1 } else { -1 };
-                let mut values = Vec::new();
-                let mut value = start;
-                loop {
-                    values.push(value.to_string());
-                    if value == end || values.len() >= MAX_SHORTHAND_EXPANSIONS {
-                        break;
-                    }
-                    value += step;
+        if let Some((start, end)) = inner.split_once('-')
+            && let (Ok(start), Ok(end)) = (start.trim().parse::<i64>(), end.trim().parse::<i64>())
+            && start >= 0
+            && end >= 0
+        {
+            let step = if end >= start { 1 } else { -1 };
+            let mut values = Vec::new();
+            let mut value = start;
+            loop {
+                values.push(value.to_string());
+                if value == end || values.len() >= MAX_SHORTHAND_EXPANSIONS {
+                    break;
                 }
-                return values;
+                value += step;
             }
+            return values;
         }
         return Vec::new();
     } else {
@@ -403,11 +402,7 @@ fn expand_segment(inner: &str) -> Vec<String> {
         .split(separator)
         .map(|part| part.trim().to_owned())
         .collect();
-    if parts.len() <= 1 {
-        Vec::new()
-    } else {
-        parts
-    }
+    if parts.len() <= 1 { Vec::new() } else { parts }
 }
 
 /// An evaluation-ordered snapshot returned by `/v1/players/{uuid}`.
