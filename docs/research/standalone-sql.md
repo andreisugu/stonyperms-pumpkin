@@ -253,6 +253,45 @@ that assumes "just use async I/O, it will yield" is wrong here.
 
 ---
 
+## 4a. Spike result — Approach A is blocked (2026-12-16)
+
+The verdict's cheapest experiment was run: a throwaway crate with
+`cargo add turso_core` (resolved **0.8.4**, 214 packages) built for
+`wasm32-wasip3` on Rust 1.100.1.
+
+**It does not compile.** Verbatim:
+
+```
+error: Unknown version of WASI (only previews 1 and 2 are supported) or Rust version older than 1.80 was used
+   --> .../getrandom-0.3.4/src/backends.rs:164:17
+    |
+164 | /                 compile_error!(
+165 | |                     "Unknown version of WASI (only previews 1 and 2 are supported) \
+```
+
+`turso_core` pulls three `getrandom` versions (0.2.17, 0.3.4, 0.4.4). The failure
+is inside **0.3.4**, which hard-errors on `wasm32-wasip3` rather than selecting a
+backend.
+
+Workarounds tried, both failed:
+
+- `getrandom@0.4 --features custom` — 0.4 accepts it, 0.3.4 still fails.
+- `getrandom@0.3 --features custom` — 0.3.4 still fails: the `compile_error!` sits
+  in backend selection ahead of the `custom` branch, so the feature cannot rescue
+  it.
+
+**What would unblock A:** a pinned fork or `[patch.crates-io]` entry for
+`getrandom 0.3.4` that removes the `compile_error!` and adds a `wasi:random`
+backend, or an upstream release supporting preview 3. Neither exists today as far
+as this spike can tell. Note this is *our* measurement, not a claim about Turso's
+roadmap — re-check before writing it off permanently.
+
+**Approach B is now the cheapest live experiment**, and it has a different
+blocker: a `wasm32-wasip3` C toolchain (wasi-sdk-34 is reported to exist) plus
+`rusqlite`'s `wasm32-wasi-vfs`.
+
+---
+
 ## 5. The twelve questions
 
 Each: **why**, **search**, **yes unlocks**, **no kills**, **how to confirm**.
@@ -407,7 +446,7 @@ Q10–Q12 are the fallbacks.
 
 | # | Approach | Crates / versions to check | storage_type served | File-compatible with Gate? | Dies if |
 | :-- | :--- | :--- | :--- | :--- | :--- |
-| A | Turso / limbo in-process | `turso_core` / `limbo_core` (latest) | `sqlite` | yes, if it writes standard files | Q3 or Q4 fails |
+| A | Turso / limbo in-process | `turso_core` 0.8.4 | `sqlite` | yes, if it writes standard files | **confirmed blocked**: getrandom 0.3.4 hard-errors on wasip3 (2026-12-16) |
 | B | `rusqlite` bundled | `rusqlite` + `cc`, wasi-sdk | `sqlite` | yes | Q1 or Q2 fails |
 | C | Custom VFS on a pure-Rust engine | `sqlite3-parser` + own btree — unrealistic | — | — | out of scope |
 | D | HTTP SQL gateway sidecar | gateway project + our `http.outbound` | `mysql`, `mariadb`, `postgres` | yes (gateway talks real protocol) | Q7 fails |
@@ -415,9 +454,11 @@ Q10–Q12 are the fallbacks.
 | F | `gluesql` + JSON files under an SQL skin | `gluesql` | none honestly | **no** | always — not parity |
 | G | Defer SQL entirely | — | — | — | never fails; just stays a gap |
 
-Ranking to beat: **A**, then **B**, then **D**, then **E**, with **G** as the
-honest default and **F** only if someone explicitly wants a SQL-flavoured local
-store that Gate cannot read.
+Revised ranking after the spike: **B** (rusqlite + wasi-sdk-34), then **D**
+(PostgREST for postgres only), then **A** if someone pins a fork of `getrandom
+0.3.4`, then **E** (dead: no sockets, no tokio), with **G** as the honest default
+and **F** only if someone explicitly wants a SQL-flavoured local store that Gate
+cannot read.
 
 ---
 
