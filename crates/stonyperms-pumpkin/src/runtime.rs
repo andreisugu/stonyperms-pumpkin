@@ -19,7 +19,8 @@ use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::{
-    ClearScope, EngineConfig, LocalBackend, LogFilters, StandaloneBackend,
+    ClearScope, EngineConfig, ExportBundle, ImportSummary, LocalBackend, LogFilters,
+    StandaloneBackend,
 };
 use stonyperms_core::model::{
     BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
@@ -897,22 +898,26 @@ impl Runtime {
         }
     }
 
-    /// Serializes the local store for `/spb export`.
-    pub fn export_bundle(&self) -> stonyperms_core::Result<serde_json::Value> {
+    /// Serializes the local store as Gate's export bundle, for `/spb export`.
+    pub fn export_bundle(
+        &self,
+        exported_by: Option<&str>,
+    ) -> stonyperms_core::Result<ExportBundle> {
         match &self.backend {
-            Backend::Standalone(local) => local.export_bundle(),
+            Backend::Standalone(local) => local.export_bundle(exported_by),
             Backend::Bridge(_) => Err(Error::Unsupported(bundle_message())),
         }
     }
 
-    /// Restores the local store from an export bundle.
+    /// Loads Gate's export bundle into the local store, for `/spb import`.
     pub fn import_bundle(
         &self,
-        bundle: &serde_json::Value,
+        bundle: &ExportBundle,
+        replace: bool,
         actor: Option<&str>,
-    ) -> stonyperms_core::Result<MutationResponse> {
+    ) -> stonyperms_core::Result<ImportSummary> {
         match &self.backend {
-            Backend::Standalone(local) => local.import_bundle(bundle, actor),
+            Backend::Standalone(local) => local.import_bundle(bundle, replace, actor),
             Backend::Bridge(_) => Err(Error::Unsupported(bundle_message())),
         }
     }
@@ -1654,6 +1659,7 @@ fn decision_for(
 mod tests {
     use super::*;
     use std::future::Future;
+    use stonyperms_core::local::bundle as export_file;
     use stonyperms_core::model::{Node, Snapshot, UserInfo};
 
     const NODE: &str = "test.allow";
@@ -1927,6 +1933,107 @@ mod tests {
             "kit.old",
             "a preview must not write"
         );
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// Walks the sequence `/spb export` and `/spb import` perform: export the store, write
+    /// Gate's bundle under `exports/`, undo a write, then restore it from the file.
+    #[test]
+    fn standalone_export_and_import_share_gates_bundle() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let mut config = config(false, true);
+        config.mode = Mode::Standalone;
+        let standalone = Runtime::standalone(config, directory.clone());
+        assert!(
+            standalone.is_ok(),
+            "standalone runtime failed: {:?}",
+            standalone.as_ref().err()
+        );
+        let Ok(runtime) = standalone else {
+            return;
+        };
+
+        let uuid = Uuid::from_u64_pair(31, 32);
+        let id = uuid.to_string();
+        let contexts = BTreeMap::new();
+        let set =
+            block_on(runtime.set_permission(&id, "kit.keep", true, 0, &contexts, Some("tester")));
+        assert!(
+            set.is_ok(),
+            "seeding a node failed: {:?}",
+            set.as_ref().err()
+        );
+
+        let bundle = runtime.export_bundle(Some("Console"));
+        assert!(
+            bundle.is_ok(),
+            "a standalone export must be served locally: {:?}",
+            bundle.as_ref().err()
+        );
+        let Ok(bundle) = bundle else {
+            return;
+        };
+        assert_eq!(bundle.schema_version, 1);
+        assert_eq!(bundle.exported_by, "Console");
+
+        let exports = directory.join("exports");
+        let written = export_file::write_export(&exports, "backup", &bundle);
+        assert!(
+            written.is_ok(),
+            "writing the bundle failed: {:?}",
+            written.as_ref().err()
+        );
+        let Ok(written) = written else {
+            return;
+        };
+        assert_eq!(written, exports.join("backup.json"));
+        let read_back = std::fs::read(&written);
+        assert!(
+            read_back.is_ok(),
+            "reading the bundle back failed: {:?}",
+            read_back.as_ref().err()
+        );
+        let Ok(bytes) = read_back else {
+            return;
+        };
+        let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        assert_eq!(document["schemaVersion"], 1);
+        assert_eq!(document["exportedBy"], "Console");
+        assert!(document["groups"].is_array());
+        assert!(document["logs"].is_null(), "Gate's bundle carries no log");
+
+        // Undo the write, then restore it from the file the way `/spb import` does.
+        let unset =
+            block_on(runtime.unset_permission(&id, "kit.keep", false, &contexts, Some("tester")));
+        assert!(
+            unset.is_ok(),
+            "unsetting failed: {:?}",
+            unset.as_ref().err()
+        );
+        assert!(stored_user(&runtime, &id)["nodes"].is_null());
+
+        let restored = export_file::read_export(&exports, "backup");
+        assert!(
+            restored.is_ok(),
+            "reading the bundle failed: {:?}",
+            restored.as_ref().err()
+        );
+        let Ok((_, reread)) = restored else {
+            return;
+        };
+        let summary = runtime.import_bundle(&reread, true, Some("Console"));
+        assert!(
+            summary.is_ok(),
+            "importing the bundle failed: {:?}",
+            summary.as_ref().err()
+        );
+        let Ok(summary) = summary else {
+            return;
+        };
+        assert!(summary.replaced);
+        assert_eq!(summary.users, 1);
+        assert_eq!(stored_user(&runtime, &id)["nodes"][0]["key"], "kit.keep");
 
         std::fs::remove_dir_all(&directory).ok();
     }

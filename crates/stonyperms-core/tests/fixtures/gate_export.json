@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "exportedAt": 1767225600,
+  "exportedBy": "Console",
+  "groups": [
+    {
+      "name": "admin",
+      "displayName": "&cAdmin",
+      "weight": 100,
+      "parents": [
+        {
+          "group": "default"
+        }
+      ],
+      "nodes": [
+        {
+          "key": "*",
+          "value": true
+        },
+        {
+          "key": "essentials.spawn",
+          "value": false
+        },
+        {
+          "key": "kit.temp",
+          "value": true,
+          "expiry": 1798761600,
+          "contexts": {
+            "server": "lobby"
+          }
+        }
+      ],
+      "meta": {
+        "tier": "gold"
+      },
+      "metaEntries": [
+        {
+          "key": "rank",
+          "value": "gold",
+          "priority": 9,
+          "contexts": {
+            "world": "world_nether"
+          }
+        },
+        {
+          "key": "note",
+          "value": "kept"
+        }
+      ],
+      "prefixes": [
+        {
+          "priority": 100,
+          "value": "&c[Admin] "
+        }
+      ],
+      "suffixes": [
+        {
+          "priority": 5,
+          "value": " &7*",
+          "expiry": 1798761600
+        }
+      ]
+    },
+    {
+      "name": "default",
+      "weight": 0,
+      "nodes": [
+        {
+          "key": "gate.command.ping",
+          "value": true
+        }
+      ],
+      "prefixes": [
+        {
+          "priority": 10,
+          "value": "&7[Member] "
+        }
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "name": "ranks",
+      "groups": ["default", "admin"]
+    }
+  ],
+  "users": [
+    {
+      "uuid": "550e8400-e29b-41d4-a716-446655440000",
+      "username": "Notch",
+      "primaryGroup": "default",
+      "parents": [
+        {
+          "group": "admin",
+          "expiry": 1798761600,
+          "contexts": {
+            "server": "lobby"
+          }
+        }
+      ],
+      "nodes": [
+        {
+          "key": "kit.vip",
+          "value": true
+        }
+      ],
+      "meta": {
+        "lang": "en"
+      },
+      "metaEntries": [
+        {
+          "key": "tag",
+          "value": "beta",
+          "priority": 2
+        }
+      ],
+      "prefixes": [
+        {
+          "priority": 1,
+          "value": "&b[V] "
+        }
+      ],
+      "suffixes": [
+        {
+          "priority": 0,
+          "value": "&7!"
+        }
+      ]
+    },
+    {
+      "uuid": "11111111-2222-3333-4444-555555555555",
+      "username": "Herobrine",
+      "primaryGroup": "admin"
+    }
+  ]
+}

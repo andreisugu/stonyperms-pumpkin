@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use stonyperms_core::local::bundle;
 use stonyperms_core::model::{BulkConstraint, BulkUpdateRequest, SearchHit, SearchResponse};
 use uuid::Uuid;
 
@@ -31,7 +32,7 @@ const HELP: &[&str] = &[
     "&7tree &8[&froot&8] &8- &fopen the permission tree viewer",
     "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
     "&7verbose &8[&frecord&8|&fstop&8|&fshow [n]&8|&fclear&8] &8- &fwhy a node resolved the way it did",
-    "&7export &8[&fname&8] &8| &7import &8<&fname&8> &8- &fback up or restore the local store",
+    "&7export &8[&fname&8] &8| &7import &8<&fname&8> [&f--replace&8] &8- &fGate-format backup and restore",
     "&7reload &8[&fremote&8] &8- &frefresh caches, or ask Gate to reload",
     "&7sync&8, &7networksync &8- &fremote reload plus local refresh",
     "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
@@ -311,68 +312,70 @@ fn exports_dir(context: &Ctx<'_>) -> std::path::PathBuf {
     context.runtime.data_folder().join("exports")
 }
 
-/// Resolves a bundle file, defaulting to a timestamped name.
-fn bundle_file(context: &Ctx<'_>, name: &str, now: i64) -> std::path::PathBuf {
-    let trimmed = name.trim();
-    let base = if trimmed.is_empty() {
-        format!("export-{now}.json")
-    } else {
-        format!("{}.json", trimmed.trim_end_matches(".json"))
-    };
-    exports_dir(context).join(base)
+/// The file name shown back to the sender, matching the `filepath.Base` Gate prints.
+fn file_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
-/// True when `name` is a plain file name this command may touch.
-fn safe_bundle_name(name: &str) -> bool {
-    let stem = name.trim().trim_end_matches(".json");
-    !stem.is_empty()
-        && stem
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-        && !stem.contains("..")
+/// Splits `/spb import <name> [--replace]` into the file name and the replace flag.
+///
+/// `--replace` deletes whatever the bundle does not carry, exactly like `/sp import
+/// <filename> --replace`; without it the bundle merges over the store.
+fn split_import_args(raw: &str) -> (String, bool) {
+    let mut name = String::new();
+    let mut replace = false;
+    for token in raw.split_whitespace() {
+        if token.eq_ignore_ascii_case("--replace") {
+            replace = true;
+        } else if name.is_empty() {
+            name = token.to_owned();
+        }
+    }
+    (name, replace)
 }
 
-/// `/spb export [name]` — writes the local store as one bundle.
+/// `/spb export [name]` — writes the local store in Gate's export bundle format.
+///
+/// The file lands in `exports/` under the plugin data folder. `name` follows Gate's rules —
+/// a bare file name, with `.json` appended unless it already ends in `.json` or `.gz` — and
+/// defaults to a timestamped name, which Gate requires explicitly instead.
 pub(crate) fn export(context: &Ctx<'_>, name: &str) {
     if !context.runtime.is_standalone() {
         context.send("&cExport needs a local store; bridge mode keeps its data on Gate.");
         return;
     }
-    if !name.trim().is_empty() && !safe_bundle_name(name) {
-        context.send("&cUse a plain file name (letters, digits, dot, dash, underscore)");
-        return;
-    }
-    let path = bundle_file(context, name, args::now_epoch_seconds());
-    let bundle = match context.runtime.export_bundle() {
+    let requested = name.trim();
+    let target = if requested.is_empty() {
+        format!("export-{}.json", args::now_epoch_seconds())
+    } else {
+        requested.to_owned()
+    };
+    let actor = context.actor();
+    let bundle = match context.runtime.export_bundle(Some(&actor)) {
         Ok(bundle) => bundle,
         Err(error) => {
             context.send(format_args!("&cExport failed: {error}"));
             return;
         }
     };
-    let bytes = match serde_json::to_vec_pretty(&bundle) {
-        Ok(bytes) => bytes,
+    let path = match bundle::write_export(&exports_dir(context), &target, &bundle) {
+        Ok(path) => path,
         Err(error) => {
             context.send(format_args!("&cExport failed: {error}"));
             return;
         }
     };
-    if let Err(error) =
-        std::fs::create_dir_all(exports_dir(context)).and_then(|()| std::fs::write(&path, bytes))
-    {
-        context.send(format_args!("&cExport failed: {error}"));
-        return;
-    }
-    let groups = bundle["groups"].as_array().map_or(0, Vec::len);
-    let users = bundle["users"].as_array().map_or(0, Vec::len);
+    let (groups, tracks, users) = bundle.counts();
     context.send(format_args!(
-        "&aExported &f{groups}&a groups and &f{users}&a users to &f{}",
-        path.display()
+        "&aExported &f{groups}&a groups, &f{tracks}&a tracks, &f{users}&a users to &f{}",
+        file_label(&path)
     ));
 }
 
-/// `/spb import <name>` — restores the local store from a bundle.
-pub(crate) fn import(context: &Ctx<'_>, name: &str) {
+/// `/spb import <name> [--replace]` — loads a bundle into the local store.
+pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
     }
@@ -380,33 +383,28 @@ pub(crate) fn import(context: &Ctx<'_>, name: &str) {
         context.send("&cImport needs a local store; bridge mode keeps its data on Gate.");
         return;
     }
-    if !safe_bundle_name(name) {
-        context.send("&cUsage: /spb import <name> (a file in the exports folder)");
+    let (name, replace) = split_import_args(raw);
+    if name.is_empty() {
+        context.send("&cUsage: /spb import <name> [--replace] (a file in the exports folder)");
         return;
     }
-    let path = bundle_file(context, name, args::now_epoch_seconds());
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
+    let (path, bundle) = match bundle::read_export(&exports_dir(context), &name) {
+        Ok(found) => found,
         Err(error) => {
-            context.send(format_args!("&cCannot read {}: {error}", path.display()));
-            return;
-        }
-    };
-    let bundle: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            context.send(format_args!("&cInvalid bundle: {error}"));
+            context.send(format_args!("&cImport failed: {error}"));
             return;
         }
     };
     let actor = context.actor();
-    match context.runtime.import_bundle(&bundle, Some(&actor)) {
-        Ok(response) => context.send(format_args!(
-            "&aImported &f{}&a (rev {})",
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string()),
-            response.revision
+    match context.runtime.import_bundle(&bundle, replace, Some(&actor)) {
+        Ok(summary) => context.send(format_args!(
+            "&aImported &f{}&a groups, &f{}&a tracks, &f{}&a users from &f{}&8 (replace={}, rev {})",
+            summary.groups,
+            summary.tracks,
+            summary.users,
+            file_label(&path),
+            summary.replaced,
+            summary.revision
         )),
         Err(error) => context.send(format_args!("&cImport failed: {error}")),
     }
@@ -786,5 +784,38 @@ mod tests {
         assert_eq!(encode("Notch"), "Notch");
         assert_eq!(encode("a b"), "a%20b");
         assert_eq!(encode("x&y=z"), "x%26y%3Dz");
+    }
+
+    #[test]
+    fn import_arguments_split_the_replace_flag() {
+        assert_eq!(split_import_args("backup"), ("backup".to_owned(), false));
+        assert_eq!(
+            split_import_args(" backup --replace "),
+            ("backup".to_owned(), true)
+        );
+        assert_eq!(
+            split_import_args("--replace backup"),
+            ("backup".to_owned(), true),
+            "the flag may come first, like Gate's argument walk"
+        );
+        assert_eq!(
+            split_import_args("backup.json.gz --REPLACE"),
+            ("backup.json.gz".to_owned(), true),
+            "the flag is case-insensitive"
+        );
+        assert_eq!(split_import_args(""), (String::new(), false));
+        assert_eq!(
+            split_import_args("backup extra --replace"),
+            ("backup".to_owned(), true),
+            "only the first bare token is the file name"
+        );
+    }
+
+    #[test]
+    fn file_labels_are_base_names() {
+        assert_eq!(
+            file_label(std::path::Path::new("/data/stonyperms/exports/backup.json")),
+            "backup.json"
+        );
     }
 }

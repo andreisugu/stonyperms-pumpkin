@@ -104,6 +104,17 @@ data/
   users/<uuid>.json
 ```
 
+`/spb export [name]` writes the whole store as Gate's own `ExportBundle` into `exports/` —
+`schemaVersion`, `exportedAt`, `exportedBy`, `groups`, `tracks`, `users`, with the records and
+json tags Gate and the Java bridge already read from their files. The name follows Gate's
+rules: `.json` is appended unless it already ends in `.json` or `.gz`, a `.gz` name is
+gzip-compressed, and a name holding a path separator or `..` is refused.
+`/spb import <name> [--replace]` reads it back, trying `<name>`, `<name>.json`, then
+`<name>.json.gz`. Without `--replace` the bundle merges over what is stored; with it, every
+group, track, and user the file does not carry is deleted, and the `default` group always
+survives. A backup therefore moves between Gate, the bridge, and this plugin with no
+conversion step.
+
 `standalone.storage_type` selects the store. `sqlite` writes Gate's relational schema —
 the same 16 prefixed tables, columns, ordering, and `contexts` encoding — so Gate and the
 Java bridge can open the file this plugin wrote:
@@ -143,7 +154,7 @@ fallback when `apply_to_ops = true`:
 /spb search <query> [page]                         matching nodes and parents
 /spb bulkupdate <scope> <update|delete> ...        mass edit, preview by default
 /spb verbose [record|stop|show]                    why a node resolved the way it did
-/spb export [name] | import <name>                 back up or restore the local store
+/spb export [name] | import <name> [--replace]    Gate-format backup and restore
 /spb log [limit] [targetType=|target=|actor=]      audit trail
 /spb editor | tree [root] | applyedits <code>      StonyPermsWeb sessions (bridge only)
 /spb user <target> ...                             info|groups|parents|perms|permission|
@@ -172,6 +183,7 @@ because the typed write client cannot express their duration, as described above
 | Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.bridge.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
+| Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
 | Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
 | Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone SQL, web viewer, placeholders | No | Yes (SQL, PAPI) |

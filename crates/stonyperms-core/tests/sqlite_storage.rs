@@ -824,10 +824,10 @@ fn bulk_updates_and_bundles_use_the_same_tables() {
     assert_eq!(summary.nodes_affected, 1);
     assert_eq!(user(&backend, USER).nodes[0].key, "kit.new");
 
-    let bundle = backend.export_bundle().unwrap();
+    let bundle = backend.export_bundle(Some(ACTOR)).unwrap();
     backend.delete_user(USER, None).unwrap();
     assert!(backend.user_record(USER).is_err());
-    backend.import_bundle(&bundle, None).unwrap();
+    backend.import_bundle(&bundle, true, Some(ACTOR)).unwrap();
     assert_eq!(user(&backend, USER).nodes[0].key, "kit.new");
     assert_eq!(backend.users_page(10, 0, None).total, 1);
 }

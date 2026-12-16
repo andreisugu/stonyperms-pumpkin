@@ -11,8 +11,11 @@
 //!   It is behind the `sqlite` cargo feature because it compiles SQLite's C sources.
 //! - [`engine`] evaluates contexts, inheritance, affixes, and metadata exactly as
 //!   `spec/SPEC.md` sections 3-7 require.
+//! - [`bundle`] reads and writes the portable export file `/spb export` and `/spb import`
+//!   share with Gate.
 
 pub mod backend;
+pub mod bundle;
 pub mod engine;
 pub mod model;
 #[cfg(feature = "sqlite")]
@@ -20,6 +23,10 @@ pub mod sqlite;
 pub mod storage;
 
 pub use backend::{ClearScope, LocalBackend, LogFilters};
+pub use bundle::{
+    EXPORT_SCHEMA_VERSION, ExportBundle, ImportSummary, decode, encode, read_export,
+    resolve_export_path, write_export,
+};
 pub use engine::{
     CheckResult, EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig, evaluate_node_match,
     now_unix, select_best_node,
