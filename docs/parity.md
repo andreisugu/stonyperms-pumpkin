@@ -64,8 +64,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
-| Third-party API surface | None | `StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()` | **Gap** |
-| Update events to plugins | None | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap** |
+| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
+| Update events to plugins | None: a caller polls the `revision` every IPC response carries | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap, host-blocked** — push needs the host to deliver an event another plugin wrote, and `register-event` subscribes only to the closed `pumpkin:plugin/event` union, which nothing outside the host can extend. `ipc.wit` has no subscription, no way to enumerate recipients, and no way to address anyone but a plugin id the caller already knows, so polling the revision is the only honest change signal |
 | Failure policy | `fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise | `fail-closed` enforced | **Yes** |
 | Credential model | Inline / file / env, read + distinct write token, 16-char floor | Same model, same env names (`STONYPERMS_*`) | **Yes** |
 
@@ -136,8 +136,13 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-5. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
-   and the plugin does not publish a service other plugins can consume.
+5. **No placeholder or in-process service surface.** Pumpkin has no
+   PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
+   into. What exists instead is IPC: `handle-ipc-message` receives the sender's
+   plugin id, so a plugin that knows this one's id can read permissions over
+   `pumpkin:plugin/ipc@0.2.0` — see `[ipc]` in
+   [configuration.md](configuration.md). It is read-only and refuses every caller
+   until `ipc.allowed_plugins` names them.
 
 ## What is genuinely at parity
 

@@ -161,6 +161,65 @@ ones. Keys are normalised to lowercase and trimmed; blank keys or values are
 dropped. The Gate API bounds a context set to 16 entries, keys of 1-32
 characters (`a-z`, `0-9`, `_`, `-`), and values of at most 128 bytes.
 
+## `[ipc]`
+
+The adapter can answer another Pumpkin plugin over `pumpkin:plugin/ipc@0.2.0`.
+A caller sends `send-ipc-message("stonyperms-pumpkin", <bytes>)` and awaits the
+reply, and the host passes this adapter the sender's plugin id. Consent is
+therefore a list of names, not a switch.
+
+| Key | Type | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `allowed_plugins` | array of strings | `[]` | Plugin ids allowed to call the read-only IPC surface. **Empty refuses every caller** with `forbidden`, and the refusal names the sender. Entries are trimmed and matched verbatim against the id the host reports. |
+
+```toml
+[ipc]
+allowed_plugins = ["stonyperms-web", "my-chat-plugin"]
+```
+
+The wire is JSON, versioned in both directions:
+
+```json
+{ "v": 1, "op": "check", "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5", "permission": "build.use" }
+```
+
+```json
+{ "v": 1, "ok": true, "result": { "value": "true", "source": "group:builder" }, "revision": 42 }
+```
+
+The operations are `check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`,
+`prefix`, `suffix`, `meta`, `allMeta`, and `fetchSnapshot`. Every one is
+read-only and answers from the same runtime the `/spb` command tree reads, so
+the two cannot disagree. Every response, including a refusal, carries the
+current `revision`; a caller that needs change detection polls that number,
+because the host cannot push an event to a plugin.
+
+Worth knowing before enabling it:
+
+- **A snapshot is the whole permission map.** `snapshot` and `fetchSnapshot`
+  return every resolved node for a subject, including inherited group nodes,
+  earned and denied alike, with the source label of each. That is why the
+  allowlist starts empty: enabling it means naming every plugin you are willing
+  to hand the full resolved permission state of a player.
+- **No operation touches the network.** The sender is blocked on the reply, so a
+  handler that called Gate would stall the caller. `fetchSnapshot` therefore
+  reports the copy the adapter already holds, with `fresh` and `ageSeconds`,
+  instead of forcing a refresh.
+- **Contexts come from the caller, on top of the adapter defaults.** Omitting
+  `contexts` resolves with `server` plus every `chat.contexts` entry. A caller
+  that wants a world-scoped answer sends `{"contexts": {"world": "lobby"}}`; keys
+  are lowercased and blanks dropped, and the answer echoes the merged set.
+  In bridge mode a subject is only answerable if a snapshot was cached for the
+  same context set, because the cache is keyed by it.
+- **Availability follows the check path.** `snapshot` and the single-value
+  operations answer `unavailable` when a permission check would have nothing to
+  resolve against — bridge mode with no cached entry, or one past
+  `stale_grace_seconds`. `check` still answers, with the `bridge.fail_closed`
+  policy and the `bridge:unavailable` source label.
+- **No mutation, and no placeholders.** There is no write operation, and no
+  PlaceholderAPI to register `%stonyperms_*%` with; a caller that wants prefix
+  semantics asks for `prefix`.
+
 ## Bridge vs standalone
 
 | Aspect | `bridge` | `standalone` |

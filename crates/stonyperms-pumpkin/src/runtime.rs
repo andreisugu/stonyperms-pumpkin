@@ -131,6 +131,20 @@ pub struct VerboseEntry {
 /// Most recent decisions kept for `/spb verbose`.
 const VERBOSE_LIMIT: usize = 200;
 
+/// A resolved subject snapshot plus how current the copy is.
+///
+/// Only the IPC surface needs the age: a permission check either may answer from an entry or may
+/// not, while a reader polling for change is better served by the copy held and its age.
+#[derive(Clone, Debug)]
+pub(crate) struct SubjectSnapshot {
+    /// Resolved snapshot for the subject.
+    pub(crate) snapshot: stonyperms_core::Snapshot,
+    /// True when the copy is inside its TTL, or when the local engine answered.
+    pub(crate) fresh: bool,
+    /// Whole seconds since the copy was fetched; `0` for a local answer.
+    pub(crate) age_seconds: u64,
+}
+
 /// Shared adapter state.
 pub struct Runtime {
     config: Config,
@@ -175,7 +189,7 @@ impl Runtime {
 
     /// Wires the transport and the empty cache. The server handle is not needed here, which
     /// also keeps the failure policy testable without a live Pumpkin instance.
-    fn bridge(config: Config, data_folder: PathBuf) -> Self {
+    pub(crate) fn bridge(config: Config, data_folder: PathBuf) -> Self {
         let transport: Arc<dyn Transport> = Arc::new(WasiTransport::new(
             Duration::from_millis(config.api.connect_timeout_ms.max(250)),
             config.request_timeout(),
@@ -197,7 +211,10 @@ impl Runtime {
     ///
     /// `standalone.storage_type` decides between the canonical JSON directory and, when the
     /// `sqlite` feature is compiled in, Gate's relational schema on a database file.
-    fn standalone(config: Config, data_folder: PathBuf) -> stonyperms_core::Result<Self> {
+    pub(crate) fn standalone(
+        config: Config,
+        data_folder: PathBuf,
+    ) -> stonyperms_core::Result<Self> {
         let storage = config.open_store(&data_folder)?;
         let engine = EngineConfig::from(&config.standalone);
         let backend = LocalBackend::new(storage, engine, config.bridge.default_actor.clone())?;
@@ -330,17 +347,7 @@ impl Runtime {
             self.record_verbose(uuid, permission, &decision, contexts);
             return decision;
         }
-        let entry = {
-            let cache = self
-                .cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match cache.lookup(uuid, contexts, Instant::now()) {
-                Lookup::Fresh(entry) => Some(entry),
-                Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => Some(entry),
-                _ => None,
-            }
-        };
+        let entry = self.usable_entry(uuid, contexts);
         let decision = match entry {
             Some(entry) => decision_for(&entry, permission, contexts),
             None => Decision {
@@ -355,6 +362,79 @@ impl Runtime {
         };
         self.record_verbose(uuid, permission, &decision, contexts);
         decision
+    }
+
+    /// Returns the cache entry a permission check is allowed to answer from.
+    ///
+    /// Fresh, or stale inside the grace window when `bridge.use_stale_on_error` is set; anything
+    /// else counts as missing. One helper, so a check and an IPC read cannot disagree about
+    /// whether an answer exists at all.
+    fn usable_entry(
+        &self,
+        uuid: Uuid,
+        contexts: &BTreeMap<String, String>,
+    ) -> Option<CachedSnapshot> {
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match cache.lookup(uuid, contexts, Instant::now()) {
+            Lookup::Fresh(entry) => Some(entry),
+            Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// Returns the resolved snapshot [`Runtime::check_cached`] would answer from.
+    ///
+    /// This is the subject-scoped read the IPC surface exposes: bridge mode serves the same entry
+    /// a permission check would use, and standalone mode resolves the local engine, which is
+    /// always current. `None` means the subject has no usable snapshot, so an IPC reader is told
+    /// `unavailable` instead of being handed a snapshot a check would refuse.
+    #[must_use]
+    pub(crate) fn usable_snapshot(
+        &self,
+        uuid: Uuid,
+        contexts: &BTreeMap<String, String>,
+    ) -> Option<stonyperms_core::Snapshot> {
+        if let Backend::Standalone(local) = &self.backend {
+            return Some(local.snapshot(uuid, contexts));
+        }
+        self.usable_entry(uuid, contexts)
+            .map(|entry| entry.snapshot)
+    }
+
+    /// Returns the newest snapshot held for a subject, whatever its age.
+    ///
+    /// The IPC `fetchSnapshot` operation answers with this. A reply the sender is awaiting cannot
+    /// wait for Gate, so the adapter never refreshes inline here: it reports the copy it holds and
+    /// how old it is, and the caller decides whether to ask again after the next refresh cycle.
+    /// Standalone mode resolves the engine, which is current by construction.
+    #[must_use]
+    pub(crate) fn newest_snapshot(
+        &self,
+        uuid: Uuid,
+        contexts: &BTreeMap<String, String>,
+    ) -> Option<SubjectSnapshot> {
+        if let Backend::Standalone(local) = &self.backend {
+            return Some(SubjectSnapshot {
+                snapshot: local.snapshot(uuid, contexts),
+                fresh: true,
+                age_seconds: 0,
+            });
+        }
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        cache
+            .lookup_any(uuid, contexts)
+            .map(|entry| SubjectSnapshot {
+                fresh: entry.is_fresh(now),
+                age_seconds: now.saturating_duration_since(entry.fetched_at).as_secs(),
+                snapshot: entry.snapshot,
+            })
     }
 
     /// Returns the prefix and suffix for a player.

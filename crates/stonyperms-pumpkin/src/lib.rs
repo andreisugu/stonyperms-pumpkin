@@ -17,6 +17,7 @@
 mod chat;
 mod commands;
 mod events;
+mod ipc;
 mod runtime;
 mod wasi_http;
 
@@ -220,6 +221,17 @@ impl Plugin for StonyPermsPlugin {
     async fn on_unload(&self, _context: Context) -> Result<()> {
         info!("StonyPerms Pumpkin adapter unloading");
         Ok(())
+    }
+
+    async fn handle_ipc_message(
+        &self,
+        sender: pumpkin_plugin_api::PluginId,
+        message: pumpkin_plugin_api::IpcMessage,
+    ) -> Result<pumpkin_plugin_api::IpcMessage, String> {
+        let Some(runtime) = self.runtime.get() else {
+            return Err("stonyperms-pumpkin is not loaded".to_owned());
+        };
+        Ok(ipc::handle(runtime, &sender, &message))
     }
 }
 

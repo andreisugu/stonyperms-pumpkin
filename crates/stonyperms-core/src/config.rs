@@ -265,6 +265,37 @@ impl Default for ChatConfig {
     }
 }
 
+/// Inter-plugin IPC settings.
+///
+/// The host delivers an incoming `send-ipc-message` with the sender's plugin id, so consent is a
+/// list of names rather than a boolean: a snapshot carries every resolved permission, which makes
+/// "allow anyone" impossible to defend. The list is empty by default, and an empty list refuses
+/// every caller.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+pub struct IpcConfig {
+    /// Plugin ids allowed to call the read-only IPC surface.
+    pub allowed_plugins: Vec<String>,
+}
+
+impl IpcConfig {
+    /// Returns true when `sender` may call the IPC surface.
+    ///
+    /// Entries are compared after trimming, because a hand-edited TOML list collects stray spaces,
+    /// and blank entries grant nothing. The comparison is otherwise exact: the host reports the
+    /// sender's plugin id verbatim, so an entry has to name it exactly.
+    #[must_use]
+    pub fn allows(&self, sender: &str) -> bool {
+        let sender = sender.trim();
+        if sender.is_empty() {
+            return false;
+        }
+        self.allowed_plugins
+            .iter()
+            .any(|allowed| allowed.trim() == sender)
+    }
+}
+
 /// Root plugin configuration.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
@@ -281,6 +312,8 @@ pub struct Config {
     pub standalone: StandaloneConfig,
     /// Chat and display settings.
     pub chat: ChatConfig,
+    /// Inter-plugin IPC settings.
+    pub ipc: IpcConfig,
 }
 
 impl Config {
@@ -331,6 +364,7 @@ impl Config {
             bridge: BridgeSettings::default(),
             standalone: StandaloneConfig::default(),
             chat: ChatConfig::default(),
+            ipc: IpcConfig::default(),
         }
     }
 
@@ -686,5 +720,48 @@ mod tests {
             PathBuf::from("/var/lib/stonyperms/stonyperms.db"),
             "the status source must point at the database file"
         );
+    }
+
+    #[test]
+    fn a_config_file_without_an_ipc_section_gets_the_empty_allowlist() {
+        let parsed = toml::from_str::<Config>("mode = \"standalone\"\nserver_name = \"pumpkin\"\n");
+        assert!(
+            parsed.is_ok(),
+            "the minimum config must parse: {:?}",
+            parsed.as_ref().err()
+        );
+        let Ok(config) = parsed else {
+            return;
+        };
+        assert!(
+            config.ipc.allowed_plugins.is_empty(),
+            "an absent [ipc] section must refuse every caller"
+        );
+    }
+
+    #[test]
+    fn the_ipc_allowlist_grants_nothing_when_empty_and_names_callers_exactly() {
+        let mut config = Config::with_defaults();
+        assert!(config.ipc.allowed_plugins.is_empty());
+        assert!(!config.ipc.allows("stonyperms-web"));
+
+        config.ipc.allowed_plugins = vec![" stonyperms-web ".to_owned(), String::new()];
+        assert!(
+            config.ipc.allows("stonyperms-web"),
+            "a trimmed entry matches"
+        );
+        assert!(
+            config.ipc.allows("  stonyperms-web  "),
+            "the sender is trimmed too"
+        );
+        assert!(
+            !config.ipc.allows("stonyperms-webshop"),
+            "an entry must be the whole plugin id"
+        );
+        assert!(
+            !config.ipc.allows("StonyPerms-Web"),
+            "the host reports the id verbatim, so the match is case-sensitive"
+        );
+        assert!(!config.ipc.allows(""), "a blank entry grants nothing");
     }
 }
