@@ -40,7 +40,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Join warm-up | Refresh scheduled +1 tick after join | Yes | **Yes** |
 | `/spb` command tree | `status`, `refresh [player]`, `check <player> <permission>` | `status`, `info`, `refresh`, `check`, `search`, `reload`, `user`/`group`/`track` info | **Gap** — read-only subset |
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
-| Admin permission | `stonyperms.bridge.admin`, default operator level 3 | `stonyperms.bridge.admin`, default op | **Yes** |
+| Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier (`write`) | Client implemented, no command path | `stonyperms.bridge.write` + full mutations | **Gap** |
 | Standalone JSON storage | Plugin rejects `mode = "standalone"`; engine exists in `stonyperms-core` but is not dispatched | Full JSON engine | **Gap** |

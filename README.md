@@ -94,7 +94,7 @@ rejects any `storage_type` other than `json`.
 
 Bridge mode registers `/spb` and `/stonyperms`; it never claims `/sp`. This
 release exposes `status`, `refresh [player]`, and `check <player> <permission>`,
-gated on the `stonyperms.bridge.admin` node (operators at permission level 3 or 4
+gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node (operators at permission level 3 or 4
 pass as a break-glass fallback when `apply_to_ops = true`). The remaining
 Paper/Fabric administration subcommands, including the whole write tier, are not
 implemented yet — see [docs/parity.md](docs/parity.md).
@@ -117,9 +117,9 @@ The full matrix, per-item reasoning, and the ordered gap list live in
 ## Build
 
 ```bash
-rustup target add wasm32-wasip2
-cargo build -p stonyperms-pumpkin --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
+rustup target add wasm32-wasip3
+cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3
+cp target/wasm32-wasip3/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
 ```
 
 Run host-side tests with `cargo test --workspace`. The conformance fixtures in
@@ -128,7 +128,7 @@ Run host-side tests with `cargo test --workspace`. The conformance fixtures in
 
 CI (`.github/workflows/ci.yml`) enforces `cargo fmt --check`,
 `cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets -- -D warnings`,
-`cargo test --workspace`, the `wasm32-wasip2` release build, and
+`cargo test --workspace`, the `wasm32-wasip3` release build, and
 `sha256sum -c spec/SHA256SUMS`. `scripts/sync-spec.sh` mirrors the canonical spec
 from `gate-stonyperms` and regenerates `spec/SHA256SUMS`; a `v*` tag runs
 `.github/workflows/release.yml`, which publishes the `.wasm` and a `SHA256SUMS`

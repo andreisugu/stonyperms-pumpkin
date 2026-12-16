@@ -9,7 +9,7 @@ It answers Pumpkin permission checks from a Gate snapshot cache and adds a
 | Requirement | Detail |
 | :--- | :--- |
 | Pumpkin server | A build with the WASM plugin host (see the range in the project `README.md`) |
-| Component target | `wasm32-wasip2` — the released `.wasm` is built for it |
+| Component target | `wasm32-wasip3` — the released `.wasm` is built for it |
 | Gate proxy | [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) with the scoped read API enabled |
 | Network | Outbound HTTP from the Pumpkin host to the Gate API (`http.outbound`) |
 | Disk | Read access to the plugin data folder (`fs.read.data`), write access for the config (`fs.write.data`) |
@@ -60,12 +60,12 @@ plugin data folder and no inbound listener.
 ## Build from source
 
 ```bash
-rustup target add wasm32-wasip2
-cargo build -p stonyperms-pumpkin --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
+rustup target add wasm32-wasip3
+cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3
+cp target/wasm32-wasip3/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
 ```
 
-The workspace pins Rust `1.94.0` in `rust-toolchain.toml`, so a plain `cargo`
+The workspace pins Rust `1.100.1` in `rust-toolchain.toml`, so a plain `cargo`
 invocation installs the right toolchain automatically.
 
 ## Config location
@@ -132,7 +132,7 @@ and Pumpkin's own default applies.
 
 ## Administration access
 
-`/spb` and `/stonyperms` are gated on the `stonyperms.bridge.admin` node, which
+`/spb` and `/stonyperms` are gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node, which
 the component registers with a default of **operator level 3**.
 
 When `bridge.apply_to_ops = true` (default), players at permission level 3 or 4

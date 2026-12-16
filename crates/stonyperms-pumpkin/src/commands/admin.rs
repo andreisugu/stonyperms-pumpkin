@@ -9,6 +9,7 @@ use super::{Ctx, records};
 const HELP: &[&str] = &[
     "&6StonyPerms &7(Pumpkin) &8- &f/spb <subcommand>",
     "&7status&8, &7info &8- &fconnection, revision, cache size, refresh age",
+    "&7health &8- &fGET /v1/health from Gate",
     "&7refresh &8[&fplayer&8] &8- &fre-fetch evaluated snapshots",
     "&7check &8<&fplayer&8> <&fpermission&8> &8- &fauthoritative single check",
     "&7user &8<&fplayer&8> &8- &finfo|groups|parents|perms|permission|parent|meta|prefix|suffix",
@@ -51,9 +52,24 @@ pub(crate) fn status(context: &Ctx<'_>) {
         "&7Config: &f{}",
         context.runtime.data_folder().join("config.toml").display()
     ));
-    match status.last_error {
-        Some(error) => context.send(format_args!("&cLast error: &f{error}")),
-        None => context.send("&aLast refresh: ok"),
+    match (status.last_error, status.last_refresh) {
+        (Some(error), _) => context.send(format_args!("&cLast error: &f{error}")),
+        (None, Some(_)) => context.send("&aLast refresh: ok"),
+        (None, None) => context.send("&7Last refresh: &fnever"),
+    }
+}
+
+pub(crate) async fn health(context: &Ctx<'_>) {
+    match context.runtime.client().health().await {
+        Ok(health) => context.send(format_args!(
+            "&aGate health: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
+            health.status,
+            health.schema_version,
+            health.revision,
+            health.write_enabled,
+            health.sse_enabled
+        )),
+        Err(error) => context.send(format_args!("&cHealth failed: {error}")),
     }
 }
 

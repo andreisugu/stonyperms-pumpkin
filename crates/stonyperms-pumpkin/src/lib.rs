@@ -33,7 +33,8 @@ use tracing::{error, info};
 use crate::runtime::Runtime;
 
 /// Node that gates the whole command tree.
-const ADMIN_PERMISSION: &str = "stonyperms.bridge.admin";
+const ADMIN_PERMISSION: &str = "stonyperms-pumpkin:admin";
+const LEGACY_ADMIN_PERMISSION: &str = "stonyperms.bridge.admin";
 /// Names the command tree answers to.
 const COMMAND_NAMES: [&str; 2] = ["spb", "stonyperms"];
 /// Server ticks per second, used to convert the configured interval.

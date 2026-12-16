@@ -16,8 +16,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.94.0"
-  WASM_TARGET: wasm32-wasip2
+  RUST_TOOLCHAIN: "1.100.1"
+  WASM_TARGET: wasm32-wasip3
 
 jobs:
   spec:
@@ -80,7 +80,7 @@ jobs:
         run: cargo test --workspace --locked
 
   wasm:
-    name: Build wasm32-wasip2 component
+    name: Build wasm32-wasip3 component
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

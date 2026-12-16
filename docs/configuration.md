@@ -51,7 +51,7 @@ and `user-agent: stonyperms-pumpkin`.
 | `use_stale_on_error` | bool | `true` | Serve a snapshot that outlived its TTL but is still inside the stale grace window. When `false`, an expired entry is treated as missing. |
 | `refresh_seconds` | integer | `30` | Period of the full refresh task and the TTL granted on a `304 Not Modified` reply. Clamped to a minimum of `5`. |
 | `stale_grace_seconds` | integer | `300` | Extra window after the TTL during which a snapshot may still be served when `use_stale_on_error` is on. |
-| `apply_to_ops` | bool | `true` | Break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms.bridge.admin` even without a snapshot value. |
+| `apply_to_ops` | bool | `true` | Break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) even without a snapshot value. |
 | `default_actor` | string | `"pumpkin"` | `x-stonyperms-actor` value used for programmatic writes that do not pass an actor. |
 
 Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus

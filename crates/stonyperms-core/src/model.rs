@@ -140,7 +140,7 @@ pub struct Node {
     /// Unix expiry seconds, or 0 for permanent.
     #[serde(default)]
     pub expiry: i64,
-    /// Source label, e.g. `user`, `group:vip`, or `group:vip:wildcard(vip.*)`.
+    /// Source label, e.g. `user`, `group:vip`, or `group:vip:wildcard (vip.*)`.
     #[serde(default)]
     pub source: String,
     /// Weight of the source group, or 0 for direct user nodes.
@@ -230,7 +230,7 @@ impl Node {
                     specificity: 1,
                 };
             }
-            if let Some(prefix) = key.strip_suffix(".*")
+            if let Some(prefix) = key.strip_suffix('*')
                 && target.starts_with(prefix)
             {
                 return MatchResult {
@@ -255,7 +255,7 @@ impl Node {
             if candidate == "*" && specificity < 1 {
                 matched = true;
                 specificity = 1;
-            } else if let Some(prefix) = candidate.strip_suffix(".*")
+            } else if let Some(prefix) = candidate.strip_suffix('*')
                 && target.starts_with(prefix)
                 && prefix.len() > specificity
             {
@@ -564,4 +564,32 @@ pub struct MutationResponse {
     /// Whether the response came from the idempotency replay cache.
     #[serde(default)]
     pub replayed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_wildcard_keeps_the_separator_dot() {
+        let node = Node {
+            key: "vip.*".to_owned(),
+            value: true,
+            ..Node::default()
+        };
+        assert!(node.matches_permission("vip.fly"));
+        assert!(!node.matches_permission("viptrain"));
+        assert!(!node.matches_permission("vip"));
+        assert_eq!(node.evaluate_match("vip.fly").specificity, 4);
+    }
+
+    #[test]
+    fn universal_wildcard_matches_everything() {
+        let node = Node {
+            key: "*".to_owned(),
+            ..Node::default()
+        };
+        assert!(node.matches_permission("anything.at.all"));
+        assert_eq!(node.evaluate_match("anything").specificity, 1);
+    }
 }

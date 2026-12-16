@@ -13,8 +13,8 @@ use pumpkin_plugin_api::permission::PermissionLevel;
 use pumpkin_plugin_api::{Player, Server, scheduler};
 use tracing::warn;
 
-use crate::ADMIN_PERMISSION;
 use crate::runtime::{Runtime, uuid_of};
+use crate::{ADMIN_PERMISSION, LEGACY_ADMIN_PERMISSION};
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
 pub struct PermissionCheck {
@@ -56,10 +56,19 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
-        let Some((value, _source)) = self
+        let cached = self
             .runtime
             .check_cached(uuid, &check.permission, &contexts)
-        else {
+            .or_else(|| {
+                // Gate operators may still grant the legacy Paper/Fabric node.
+                (check.permission == ADMIN_PERMISSION)
+                    .then(|| {
+                        self.runtime
+                            .check_cached(uuid, LEGACY_ADMIN_PERMISSION, &contexts)
+                    })
+                    .flatten()
+            });
+        let Some((value, _source)) = cached else {
             // No usable snapshot or no matching node: leave Pumpkin's own default in place.
             return;
         };
@@ -121,7 +130,9 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         let name = chat.player.get_name();
         let message = chat.message.clone();
         // The host re-broadcasts `message` as written, so the formatted line replaces it wholesale.
-        chat.message = crate::chat::format_line(config, &prefix, &name, &suffix, &message);
+        chat.message = crate::chat::section_codes(&crate::chat::format_line(
+            config, &prefix, &name, &suffix, &message,
+        ));
         let _ = event.set(chat);
     }
 }

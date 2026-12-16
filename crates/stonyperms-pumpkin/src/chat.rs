@@ -54,6 +54,26 @@ pub(crate) fn format_display_name(
     apply(&config.chat.format, prefix, name, suffix, "")
 }
 
+/// Converts `&`-style legacy codes to section signs for raw chat strings.
+#[must_use]
+pub(crate) fn section_codes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '&'
+            && let Some(next) = chars.peek().copied()
+            && (next.is_ascii_hexdigit() || next == 'r')
+        {
+            out.push('\u{00a7}');
+            out.push(next);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Substitutes the placeholders; `message` goes last so player text is never re-substituted.
 fn apply(format: &str, prefix: &str, name: &str, suffix: &str, message: &str) -> String {
     format

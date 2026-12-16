@@ -1,7 +1,7 @@
 # Architecture
 
 The adapter is a Pumpkin plugin compiled as a **WebAssembly component** for
-`wasm32-wasip2`. It keeps Gate as the single writer and only answers permission
+`wasm32-wasip3`. It keeps Gate as the single writer and only answers permission
 questions from snapshots that Gate has already evaluated.
 
 ## Components
@@ -57,7 +57,7 @@ runs on the host with an in-memory transport.
    resolves credentials, and validates.
 4. `Runtime::new` builds the WASI transport and the API client. `mode = "standalone"`
    is rejected here with `Unsupported`.
-5. The `stonyperms.bridge.admin` node is registered (default: operator level 3).
+5. The `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node is registered (default: operator level 3).
 6. The `/spb` + `/stonyperms` command tree is registered against that node.
 7. Two event handlers are registered: `PlayerPermissionCheckEvent` (priority
    `High`, result-modifying) and `PlayerJoinEvent` (priority `Normal`).
@@ -162,7 +162,7 @@ clears it.
 - `/sp` is never registered: Gate keeps ownership of the admin tree.
 - `check` is the only command that talks to Gate on demand; a failure returns a
   command error and does not touch the cache.
-- Commands emit legacy `&`-code text through `TextComponent::from_legacy_string`.
+- Commands emit legacy `&`-code text through `TextComponent::from_legacy_string_with_code(..., '&')`.
 
 ## Conformance surface
 

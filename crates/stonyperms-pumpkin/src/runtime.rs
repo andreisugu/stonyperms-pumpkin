@@ -409,9 +409,9 @@ impl Runtime {
         };
         let name = player.get_name();
         let display = crate::chat::format_display_name(&self.config, &prefix, &name, &suffix);
-        player.set_display_name(pumpkin_plugin_api::TextComponent::from_legacy_string(
-            &display,
-        ));
+        player.set_display_name(
+            pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&display, '&'),
+        );
     }
 
     /// Highest revision the cache has accepted.

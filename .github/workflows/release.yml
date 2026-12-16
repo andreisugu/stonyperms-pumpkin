@@ -20,8 +20,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.94.0"
-  WASM_TARGET: wasm32-wasip2
+  RUST_TOOLCHAIN: "1.100.1"
+  WASM_TARGET: wasm32-wasip3
 
 jobs:
   release:

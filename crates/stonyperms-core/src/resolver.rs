@@ -110,7 +110,7 @@ pub fn resolve_at(
             let label = if matched.exact {
                 source
             } else {
-                format!("{source}:wildcard({})", node.key)
+                format!("{source}:wildcard ({})", node.key)
             };
             return Decision {
                 value: if node.value { Tri::True } else { Tri::False },

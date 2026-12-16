@@ -45,7 +45,10 @@ impl Ctx<'_> {
     /// Sends one legacy-formatted line to the sender.
     pub(crate) fn send(&self, message: impl std::fmt::Display) {
         self.sender
-            .send_message(TextComponent::from_legacy_string(&message.to_string()));
+            .send_message(TextComponent::from_legacy_string_with_code(
+                &message.to_string(),
+                '&',
+            ));
     }
 
     /// Sends a multi-line record: header in the accent colour, detail lines in grey.
@@ -333,6 +336,7 @@ fn spec_tree() -> Vec<Spec> {
     vec![
         lit("status"),
         lit("info"),
+        lit("health"),
         lit("help"),
         lit_with("refresh", vec![word_from("player", PLAYERS)]),
         lit_with(
@@ -442,6 +446,7 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
         [] | ["help"] => admin::help(context),
         ["status"] | ["info"] => admin::status(context),
+        ["health"] => admin::health(context).await,
         ["refresh"] => admin::refresh_all(context).await,
         ["refresh", "player"] => admin::refresh_player(context, &args::word(args, "player")).await,
         ["check", "player", "permission"] => admin::check(context, args).await,
