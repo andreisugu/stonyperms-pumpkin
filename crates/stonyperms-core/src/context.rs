@@ -114,7 +114,9 @@ pub fn query_string(contexts: &BTreeMap<String, String>) -> String {
     parts.join("&")
 }
 
-fn percent_encode(value: &str) -> String {
+/// Percent-encodes a query value, leaving the RFC 3986 unreserved characters alone.
+#[must_use]
+pub fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {

@@ -16,8 +16,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::context::{self, validate_contexts};
 use crate::model::{
-    BatchSnapshots, CheckResponse, GroupRecordResponse, Health, Revision, Snapshot,
-    TrackRecordResponse, UserRecordResponse, UsersPage,
+    BatchSnapshots, CheckResponse, CreatedSession, GroupRecordResponse, Health, Revision,
+    SearchResponse, Snapshot, TrackRecordResponse, UserRecordResponse, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -982,6 +982,64 @@ impl StonyPermsClient {
         decode_response(response, true)
     }
 
+    /// Searches group and user records: `GET /v1/search`.
+    pub async fn search(&self, query: &str) -> Result<SearchResponse> {
+        let path = format!("/v1/search?q={}", context::percent_encode(query.trim()));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Opens a StonyPermsWeb editor session: `POST /v1/editor/sessions`.
+    pub async fn create_editor_session(
+        &self,
+        request: serde_json::Value,
+        actor: Option<&str>,
+    ) -> Result<CreatedSession> {
+        let response = self
+            .write(
+                Method::POST,
+                "/v1/editor/sessions",
+                Some(request),
+                actor,
+                None,
+            )
+            .await?;
+        created_session(response.body)
+    }
+
+    /// Opens a permission-tree session: `POST /v1/tree/sessions`.
+    pub async fn create_tree_session(
+        &self,
+        request: serde_json::Value,
+        actor: Option<&str>,
+    ) -> Result<CreatedSession> {
+        let response = self
+            .write(
+                Method::POST,
+                "/v1/tree/sessions",
+                Some(request),
+                actor,
+                None,
+            )
+            .await?;
+        created_session(response.body)
+    }
+
+    /// Applies a portable edit code: `POST /v1/editor/applyedits`.
+    pub async fn apply_edits(&self, code: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        let body = json!({ "code": code });
+        self.write(
+            Method::POST,
+            "/v1/editor/applyedits",
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
     /// Triggers a remote manager reload.
     pub async fn reload(&self, actor: Option<&str>) -> Result<WriteResponse> {
         self.write(Method::POST, "/v1/reload", None, actor, None)
@@ -1126,6 +1184,11 @@ fn decode_response<T: DeserializeOwned>(response: HttpResponse, write: bool) -> 
     }
     let _ = write;
     serde_json::from_slice(&response.body).map_err(|error| Error::Decode(error.to_string()))
+}
+
+/// Decodes the `{token, url, …}` body returned by a session-create endpoint.
+fn created_session(body: serde_json::Value) -> Result<CreatedSession> {
+    serde_json::from_value(body).map_err(|error| Error::Decode(error.to_string()))
 }
 
 /// Replaces the `revision` member of a JSON object body.

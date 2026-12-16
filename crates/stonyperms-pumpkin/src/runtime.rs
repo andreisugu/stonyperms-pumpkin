@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{Player, Server};
+use stonyperms_core::resolver::Decision;
 use stonyperms_core::{
     CachedSnapshot, Config, Error, Lookup, SnapshotCache, SnapshotFetch, StonyPermsClient,
     Transport, Tri,
@@ -17,6 +18,9 @@ use stonyperms_core::{
 use uuid::Uuid;
 
 use crate::wasi_http::WasiTransport;
+
+/// Source label reported when no usable snapshot could answer a check.
+pub(crate) const UNAVAILABLE_SOURCE: &str = "bridge:unavailable";
 
 /// Connection and cache status shown by `/spb status`.
 #[derive(Clone, Debug, Default)]
@@ -82,18 +86,24 @@ impl Runtime {
                 "standalone mode is not wired yet; use bridge mode".to_owned(),
             ));
         }
+        Ok(Self::build(config, data_folder))
+    }
+
+    /// Wires the transport and the empty cache. The server handle is not needed here, which
+    /// also keeps the failure policy testable without a live Pumpkin instance.
+    fn build(config: Config, data_folder: PathBuf) -> Self {
         let transport: Arc<dyn Transport> = Arc::new(WasiTransport::new(
             Duration::from_millis(config.api.connect_timeout_ms.max(250)),
             config.request_timeout(),
         ));
         let client = StonyPermsClient::new(transport, config.clone());
-        Ok(Self {
+        Self {
             config,
             data_folder,
             client,
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
-        })
+        }
     }
 
     /// Returns the active configuration.
@@ -161,26 +171,41 @@ impl Runtime {
         contexts
     }
 
-    /// Resolves a cached permission, applying the stale/fail-closed policy.
+    /// Resolves a cached permission, applying the stale-grace and fail-closed policy.
+    ///
+    /// This follows `BridgeService.resolve` in the Paper/Fabric bridge: an entry that cannot be
+    /// served yields an explicit deny when `bridge.fail_closed` is set, and `undefined` otherwise.
+    /// Both carry the [`UNAVAILABLE_SOURCE`] label, and `undefined` leaves Pumpkin's own default in
+    /// place instead of guessing a value. The cache lock is released before resolution.
     #[must_use]
     pub fn check_cached(
         &self,
         uuid: Uuid,
         permission: &str,
         contexts: &BTreeMap<String, String>,
-    ) -> Option<(Tri, String)> {
-        let cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match cache.lookup(uuid, contexts, Instant::now()) {
-            Lookup::Fresh(entry) => Some(decision_for(&entry, permission, contexts)),
-            Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => {
-                Some(decision_for(&entry, permission, contexts))
+    ) -> Decision {
+        let entry = {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match cache.lookup(uuid, contexts, Instant::now()) {
+                Lookup::Fresh(entry) => Some(entry),
+                Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => Some(entry),
+                _ => None,
             }
-            // Nothing usable. A bridge-managed node stays undefined here, which leaves Pumpkin's
-            // own defaults in place instead of guessing a value.
-            _ => None,
+        };
+        match entry {
+            Some(entry) => decision_for(&entry, permission, contexts),
+            None => Decision {
+                value: if self.config.bridge.fail_closed {
+                    Tri::False
+                } else {
+                    Tri::Undefined
+                },
+                source: UNAVAILABLE_SOURCE.to_owned(),
+                node: None,
+            },
         }
     }
 
@@ -473,7 +498,128 @@ fn decision_for(
     entry: &CachedSnapshot,
     permission: &str,
     contexts: &BTreeMap<String, String>,
-) -> (Tri, String) {
-    let decision = stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts);
-    (decision.value, decision.source)
+) -> Decision {
+    stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stonyperms_core::model::{Node, Snapshot, UserInfo};
+
+    const NODE: &str = "test.allow";
+
+    fn config(fail_closed: bool, use_stale: bool) -> Config {
+        let mut config = Config::with_defaults();
+        config.bridge.fail_closed = fail_closed;
+        config.bridge.use_stale_on_error = use_stale;
+        config
+    }
+
+    fn snapshot(granted: bool) -> Snapshot {
+        Snapshot {
+            schema_version: 1,
+            revision: 1,
+            ttl_seconds: 30,
+            user: UserInfo {
+                username: "Tester".to_owned(),
+                primary_group: "default".to_owned(),
+                ..UserInfo::default()
+            },
+            nodes: if granted {
+                vec![Node {
+                    key: NODE.to_owned(),
+                    value: true,
+                    source: "user".to_owned(),
+                    user: true,
+                    ..Node::default()
+                }]
+            } else {
+                Vec::new()
+            },
+            ..Snapshot::default()
+        }
+    }
+
+    /// Builds a runtime whose cache already holds one snapshot for a fixed UUID.
+    fn cached(
+        config: Config,
+        ttl: Duration,
+        grace: Duration,
+        granted: bool,
+    ) -> (Runtime, Uuid, BTreeMap<String, String>) {
+        let runtime = Runtime::build(config, PathBuf::from("/tmp/stonyperms-test"));
+        let uuid = Uuid::from_u64_pair(7, 9);
+        let contexts = BTreeMap::new();
+        runtime
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(uuid, &contexts, snapshot(granted), ttl, grace, None);
+        (runtime, uuid, contexts)
+    }
+
+    #[test]
+    fn fresh_snapshot_answers_from_cache() {
+        let (runtime, uuid, contexts) = cached(
+            config(true, true),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            true,
+        );
+        let decision = runtime.check_cached(uuid, NODE, &contexts);
+        assert_eq!(decision.value, Tri::True);
+        assert_eq!(decision.source, "user");
+    }
+
+    #[test]
+    fn a_snapshot_without_the_node_stays_undefined() {
+        let (runtime, uuid, contexts) = cached(
+            config(true, true),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            false,
+        );
+        let decision = runtime.check_cached(uuid, NODE, &contexts);
+        assert_eq!(decision.value, Tri::Undefined);
+        assert!(!decision.defined());
+    }
+
+    #[test]
+    fn an_empty_cache_fails_closed() {
+        let runtime = Runtime::build(config(true, true), PathBuf::from("/tmp/stonyperms-test"));
+        let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
+        assert_eq!(decision.value, Tri::False);
+        assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn an_empty_cache_stays_undefined_when_open() {
+        let runtime = Runtime::build(config(false, true), PathBuf::from("/tmp/stonyperms-test"));
+        let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
+        assert_eq!(decision.value, Tri::Undefined);
+        assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn a_stale_entry_is_served_only_with_the_stale_policy() {
+        let ttl = Duration::ZERO;
+        let grace = Duration::from_secs(60);
+        let (allowed, uuid, contexts) = cached(config(true, true), ttl, grace, true);
+        assert_eq!(allowed.check_cached(uuid, NODE, &contexts).value, Tri::True);
+
+        let (denied, uuid, contexts) = cached(config(true, false), ttl, grace, true);
+        let decision = denied.check_cached(uuid, NODE, &contexts);
+        assert_eq!(decision.value, Tri::False);
+        assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn an_entry_past_the_grace_window_is_unavailable() {
+        let (runtime, uuid, contexts) =
+            cached(config(true, true), Duration::ZERO, Duration::ZERO, true);
+        let decision = runtime.check_cached(uuid, NODE, &contexts);
+        assert_eq!(decision.value, Tri::False);
+        assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
 }

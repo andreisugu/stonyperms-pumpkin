@@ -606,3 +606,112 @@ fn write_enabled_requires_flag_and_token() {
 fn uuid_from(index: usize) -> uuid::Uuid {
     uuid::Uuid::from_u128(index as u128)
 }
+
+#[test]
+fn search_encodes_the_query_and_uses_the_read_token() {
+    let (transport, client) = client(vec![response(
+        200,
+        r#"{"revision":9,"query":"vip.fly","groupHits":[{"targetType":"group","target":"vip","nodeKey":"vip.fly","value":true}],"userHits":[]}"#,
+    )]);
+
+    let result = block_on(client.search(" vip fly ")).expect("search must decode");
+
+    assert_eq!(result.revision, 9);
+    assert_eq!(result.query, "vip.fly");
+    assert_eq!(result.group_hits.len(), 1);
+    assert_eq!(result.group_hits[0].target, "vip");
+    assert!(result.user_hits.is_empty());
+
+    let request = transport.only_request();
+    assert_eq!(request.method.as_str(), "GET");
+    assert_eq!(request.url, format!("{BASE_URL}/v1/search?q=vip%20fly"));
+    assert_eq!(
+        request.headers.get("authorization"),
+        Some(&format!("Bearer {READ_TOKEN}"))
+    );
+}
+
+#[test]
+fn editor_session_needs_the_write_tier_before_the_transport() {
+    let transport = MockTransport::new(vec![]);
+    let client = StonyPermsClient::new(transport.clone(), config());
+
+    let error =
+        block_on(client.create_editor_session(serde_json::json!({"actor": "x"}), Some("x"))).err();
+
+    assert!(matches!(error, Some(Error::WriteDisabled)), "{error:?}");
+    transport.assert_no_requests();
+}
+
+#[test]
+fn editor_session_returns_the_browser_url() {
+    let transport = MockTransport::new(vec![response_with(
+        201,
+        r#"{"token":"tok","url":"http://127.0.0.1:8737/editor","expiresAt":1730000000,"liveSave":true}"#,
+        &[("x-stonyperms-revision", "12")],
+    )]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    let session = block_on(client.create_editor_session(
+        serde_json::json!({"actor": "Console", "commandAlias": "spb"}),
+        Some("Console"),
+    ))
+    .expect("session must decode");
+
+    assert_eq!(session.url, "http://127.0.0.1:8737/editor");
+    assert!(session.live_save);
+    assert_eq!(session.token, "tok");
+
+    let request = transport.only_request();
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url, format!("{BASE_URL}/v1/editor/sessions"));
+    assert_eq!(
+        request.headers.get("authorization"),
+        Some(&format!("Bearer {WRITE_TOKEN}"))
+    );
+    assert_eq!(body_json(&request)["commandAlias"], "spb");
+}
+
+#[test]
+fn tree_session_reports_the_node_count() {
+    let transport = MockTransport::new(vec![response_with(
+        201,
+        r#"{"token":"tree","url":"http://127.0.0.1:8737/tree","expiresAt":1730000000,"count":42}"#,
+        &[],
+    )]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    let session = block_on(client.create_tree_session(
+        serde_json::json!({"actor": "Console", "root": "."}),
+        Some("Console"),
+    ))
+    .expect("tree session must decode");
+
+    assert_eq!(session.count, 42);
+    assert!(!session.live_save);
+    assert_eq!(
+        transport.only_request().url,
+        format!("{BASE_URL}/v1/tree/sessions")
+    );
+}
+
+#[test]
+fn apply_edits_posts_the_portable_code() {
+    let transport = MockTransport::new(vec![response_with(
+        200,
+        r#"{"revision":21,"groupsUpdated":2,"groupsDeleted":1,"tracksUpdated":0,"tracksDeleted":0,"usersUpdated":3,"usersDeleted":0}"#,
+        &[("x-stonyperms-revision", "21")],
+    )]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    let response =
+        block_on(client.apply_edits("sp1_abc", Some("Console"))).expect("applyedits must decode");
+
+    assert_eq!(response.revision, 21);
+    assert_eq!(response.body["usersUpdated"], 3);
+
+    let request = transport.only_request();
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url, format!("{BASE_URL}/v1/editor/applyedits"));
+    assert_eq!(body_json(&request)["code"], "sp1_abc");
+}

@@ -56,23 +56,18 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
-        let cached = self
+        let mut decision = self
             .runtime
-            .check_cached(uuid, &check.permission, &contexts)
-            .or_else(|| {
-                // Gate operators may still grant the legacy Paper/Fabric node.
-                (check.permission == ADMIN_PERMISSION)
-                    .then(|| {
-                        self.runtime
-                            .check_cached(uuid, LEGACY_ADMIN_PERMISSION, &contexts)
-                    })
-                    .flatten()
-            });
-        let Some((value, _source)) = cached else {
-            // No usable snapshot or no matching node: leave Pumpkin's own default in place.
-            return;
-        };
-        if let Some(value) = value.as_bool() {
+            .check_cached(uuid, &check.permission, &contexts);
+        if !decision.defined() && check.permission == ADMIN_PERMISSION {
+            // Gate operators may still grant the legacy Paper/Fabric node. An unusable cache
+            // produces a defined `false` instead, so a fail-closed backend never reaches here.
+            decision = self
+                .runtime
+                .check_cached(uuid, LEGACY_ADMIN_PERMISSION, &contexts);
+        }
+        // `undefined` leaves Pumpkin's own default in place rather than guessing a value.
+        if let Some(value) = decision.value.as_bool() {
             check.permission_result = value;
             let _ = event.set(check);
         }

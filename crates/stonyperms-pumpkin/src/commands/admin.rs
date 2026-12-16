@@ -1,9 +1,13 @@
 //! Diagnostics, cache control, checks, and the audit log.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use stonyperms_core::model::{SearchHit, SearchResponse};
 
 use super::args;
-use super::{Ctx, records};
+use super::{Ctx, format, records};
+
+/// Nodes this adapter answers, offered to StonyPermsWeb as editor vocabulary.
+const PLUGIN_PERMISSIONS: [&str; 2] = ["stonyperms-pumpkin:admin", "stonyperms.bridge.admin"];
 
 /// Help lines shown by `/spb` and `/spb help`.
 const HELP: &[&str] = &[
@@ -18,6 +22,10 @@ const HELP: &[&str] = &[
     "&7group &8<&fname&8> &8- &fpermission|parent|meta|prefix|suffix",
     "&7track &8<&flist&8|&8<&fname&8>> &8- &finfo|create|delete|set",
     "&7log &8[&flimit&8] [&ftargetType=&8..] [&ftarget=&8..] [&factor=&8..]",
+    "&7search &8<&fquery&8> [&fpage&8] &8- &ffind matching permission nodes",
+    "&7editor &8- &fopen StonyPermsWeb in a browser",
+    "&7applyedits &8<&fcode&8> &8- &fapply a portable sp1_/sp2_ code",
+    "&7tree &8[&froot&8] &8- &fopen the permission tree viewer",
     "&7reload &8[&fremote&8] &8- &frefresh caches, or ask Gate to reload",
     "&7sync&8, &7networksync &8- &fremote reload plus local refresh",
     "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
@@ -225,6 +233,169 @@ fn encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// `/spb search <query> [page]`, matching the bridge's paged hit listing.
+pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
+    let (query, page) = split_search_args(raw);
+    if query.is_empty() {
+        context.send("&cUsage: /spb search <permission|group.<group>> [page]");
+        return;
+    }
+    match context.runtime.client().search(&query).await {
+        Ok(response) => context.send_record(&search_lines(&response, page)),
+        Err(error) => context.send(format_args!("&cSearch failed: {error}")),
+    }
+}
+
+/// Splits a trailing page number off a search query, as `/spb search vip fly 2` allows.
+fn split_search_args(raw: &str) -> (String, usize) {
+    let raw = raw.trim();
+    if let Some((head, tail)) = raw.rsplit_once(' ')
+        && let Ok(page) = tail.parse::<usize>()
+        && page > 0
+    {
+        return (head.trim().to_owned(), page);
+    }
+    (raw.to_owned(), 1)
+}
+
+fn search_lines(response: &SearchResponse, requested: usize) -> Vec<String> {
+    let hits: Vec<&SearchHit> = response
+        .group_hits
+        .iter()
+        .chain(response.user_hits.iter())
+        .collect();
+    let page = format::page(requested, hits.len());
+    let mut lines = vec![format!(
+        "&6Search '&f{}&6' &7(Page {}/{}) &8- &f{} hits",
+        response.query,
+        page.number,
+        page.total,
+        hits.len()
+    )];
+    if hits.is_empty() {
+        lines.push("  &7(no matching permissions or parents found)".to_owned());
+        return lines;
+    }
+    let now = args::now_epoch_seconds();
+    for hit in &hits[page.start..page.end] {
+        let mut line = format!(
+            "  &7{}&8:&f{} &8{} &7= &f{}{}",
+            hit.target_type,
+            hit.target,
+            hit.node_key,
+            hit.value,
+            format::expiry_suffix(hit.expiry, now)
+        );
+        if !hit.contexts.is_empty() {
+            let contexts: Vec<String> = hit
+                .contexts
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            line.push_str(&format!(" &8[{}]", contexts.join(", ")));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// `/spb editor`, opening a StonyPermsWeb session for this sender.
+pub(crate) async fn editor(context: &Ctx<'_>) {
+    if !context.allow_write() {
+        return;
+    }
+    let actor = context.actor();
+    let body = serde_json::json!({
+        "actor": actor,
+        "commandAlias": "spb",
+        "extraPermissions": PLUGIN_PERMISSIONS,
+    });
+    match context
+        .runtime
+        .client()
+        .create_editor_session(body, Some(&actor))
+        .await
+    {
+        Ok(session) => {
+            context.send("&6[StonyPerms] &fWeb Editor link:");
+            context.send(format_args!("&b{}", session.url));
+            if !session.live_save {
+                context.send("&7After saving in the browser, run &f/spb applyedits <code>");
+            }
+        }
+        Err(error) => context.send(format_args!("&cFailed to open web editor: {error}")),
+    }
+}
+
+/// `/spb tree [root]`, opening the permission tree viewer.
+pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let actor = context.actor();
+    let root = match root.trim() {
+        "" => ".",
+        given => given,
+    };
+    let body = serde_json::json!({
+        "actor": actor,
+        "commandAlias": "spb",
+        "root": root,
+        "extraPermissions": PLUGIN_PERMISSIONS,
+    });
+    match context
+        .runtime
+        .client()
+        .create_tree_session(body, Some(&actor))
+        .await
+    {
+        Ok(session) => {
+            context.send(format_args!(
+                "&6[StonyPerms] &fPermission tree ({} nodes):",
+                session.count
+            ));
+            context.send(format_args!("&b{}", session.url));
+        }
+        Err(error) => context.send(format_args!(
+            "&cFailed to generate permission tree: {error}"
+        )),
+    }
+}
+
+/// `/spb applyedits <code>`, applying a portable `sp1_`/`sp2_` edit code.
+pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let code = code.trim();
+    if code.is_empty() {
+        context.send("&cUsage: /spb applyedits <code>");
+        return;
+    }
+    let actor = context.actor();
+    match context
+        .runtime
+        .client()
+        .apply_edits(code, Some(&actor))
+        .await
+    {
+        Ok(response) => {
+            let body = &response.body;
+            context.send(format_args!(
+                "&aApplied web edits (rev #{}): {} groups (-{}), {} tracks (-{}), {} users (-{})",
+                response.revision,
+                records::number(body, "groupsUpdated"),
+                records::number(body, "groupsDeleted"),
+                records::number(body, "tracksUpdated"),
+                records::number(body, "tracksDeleted"),
+                records::number(body, "usersUpdated"),
+                records::number(body, "usersDeleted"),
+            ));
+        }
+        Err(error) => context.send(format_args!("&cFailed to apply edits: {error}")),
+    }
 }
 
 #[cfg(test)]

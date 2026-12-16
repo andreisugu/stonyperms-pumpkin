@@ -554,6 +554,75 @@ pub struct TrackRecordResponse {
     pub track: serde_json::Value,
 }
 
+/// One hit from `GET /v1/search`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    /// `user` or `group`.
+    #[serde(default)]
+    pub target_type: String,
+    /// Group name, or username for a user hit.
+    #[serde(default)]
+    pub target: String,
+    /// Player UUID, present on user hits.
+    #[serde(default)]
+    pub uuid: String,
+    /// Matched permission key or parent name.
+    #[serde(default)]
+    pub node_key: String,
+    /// true for a grant, false for a denial.
+    #[serde(default)]
+    pub value: bool,
+    /// Unix expiry seconds, or 0 for permanent.
+    #[serde(default)]
+    pub expiry: i64,
+    /// Context constraints on the matched entry.
+    #[serde(default)]
+    pub contexts: BTreeMap<String, String>,
+}
+
+/// Response for `GET /v1/search`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    /// Manager revision that answered the query.
+    #[serde(default)]
+    pub revision: u64,
+    /// Normalised query that was searched for.
+    #[serde(default)]
+    pub query: String,
+    /// Hits on group records.
+    #[serde(default)]
+    pub group_hits: Vec<SearchHit>,
+    /// Hits on user records.
+    #[serde(default)]
+    pub user_hits: Vec<SearchHit>,
+}
+
+/// An ephemeral StonyPermsWeb session created through the write API.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedSession {
+    /// Single-use session token.
+    #[serde(default)]
+    pub token: String,
+    /// Browser URL to hand to the requester.
+    #[serde(default)]
+    pub url: String,
+    /// Portable `sp1_`/`sp2_` edit code, when the server chose an offline session.
+    #[serde(default)]
+    pub apply_code: String,
+    /// Unix expiry seconds.
+    #[serde(default)]
+    pub expires_at: i64,
+    /// Whether edits save straight to the manager.
+    #[serde(default)]
+    pub live_save: bool,
+    /// Number of nodes in a tree session.
+    #[serde(default)]
+    pub count: usize,
+}
+
 /// A generic revision-bearing response used by write endpoints.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
