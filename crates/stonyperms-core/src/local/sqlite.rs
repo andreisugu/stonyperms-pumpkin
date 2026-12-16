@@ -91,10 +91,50 @@ impl SqliteStorage {
             path,
             table_prefix,
         };
-        storage.apply_pragmas()?;
+        if let Err(error) = storage.apply_pragmas() {
+            // Converting a WAL file to the rollback journal works where SQLite has `mmap`,
+            // which is every native host, so this path is only reached in the WASI guest.
+            // There the failure arrives as SQLite's opaque "unable to open database file"
+            // and reads like a permissions problem, so name the real cause.
+            if Self::is_wal_file(storage.path()) {
+                return Err(Error::Storage(format!(
+                    "{} is in WAL journal mode, and a WASI component cannot open a WAL \
+                     database: SQLite reaches its -shm index through mmap, which a guest \
+                     does not have. Convert the file first with `PRAGMA \
+                     journal_mode=DELETE` (a sqlite3 client, or Gate's SQL backend before \
+                     it is switched over), then restart. SQLite reported: {error}",
+                    storage.path().display()
+                )));
+            }
+            return Err(error);
+        }
         storage.apply_schema()?;
         storage.record_schema_version()?;
         Ok(storage)
+    }
+
+    /// Reports whether a database file was last written in WAL mode.
+    ///
+    /// SQLite records the journal mode in header bytes 18 and 19: 1 is the rollback
+    /// journal, 2 is WAL. A WAL file cannot be opened in a WASI guest at all, because
+    /// `sqlite3_open` reaches the `-shm` index through `mmap` and the guest has none. This
+    /// was reached in practice: a database written by Gate's Go backend is left in WAL mode
+    /// by default, and pointing this plugin at it produced the misleading
+    /// `unable to open database file` from the first pragma. Native hosts convert such a
+    /// file happily, so this only ever explains a failure — it never refuses one.
+    fn is_wal_file(path: &Path) -> bool {
+        use std::io::Read;
+
+        // A missing file is the ordinary first-run case, and a short or unreadable header
+        // is not worth failing over: SQLite diagnoses those precisely enough on open.
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut header = [0_u8; 20];
+        if file.read_exact(&mut header).is_err() {
+            return false;
+        }
+        header[18] == 2 || header[19] == 2
     }
 
     /// Returns the database file this store reads and writes.
@@ -1473,7 +1513,42 @@ CREATE INDEX IF NOT EXISTS idx_{p}logs_ts_id ON {p}logs (timestamp, id)"#,
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::SqliteStorage;
+
+    /// A file is only treated as WAL when its header says so, because the check exists to
+    /// explain a failure and must never invent one.
+    #[test]
+    fn wal_detection_reads_the_header() {
+        let dir = std::env::temp_dir().join(format!("sp-wal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let plain = dir.join("plain.db");
+        let connection = rusqlite::Connection::open(&plain).unwrap();
+        connection
+            .execute_batch("CREATE TABLE t(x INTEGER)")
+            .unwrap();
+        drop(connection);
+        assert!(!SqliteStorage::is_wal_file(&plain));
+
+        let wal = dir.join("wal.db");
+        let connection = rusqlite::Connection::open(&wal).unwrap();
+        connection
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x INTEGER)")
+            .unwrap();
+        drop(connection);
+        assert!(SqliteStorage::is_wal_file(&wal));
+
+        // A missing file, or one too short to carry a header, is not WAL.
+        assert!(!SqliteStorage::is_wal_file(&dir.join("absent.db")));
+        let stub = dir.join("stub.db");
+        std::fs::write(&stub, b"SQLite").unwrap();
+        assert!(!SqliteStorage::is_wal_file(&stub));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::{decode_contexts, encode_contexts, validate_table_prefix};
     use std::collections::BTreeMap;
 

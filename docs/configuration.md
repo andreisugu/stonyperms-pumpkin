@@ -125,6 +125,13 @@ Four things to know before choosing it:
   no-ops that report success inside the component, which is safe only because the plugin
   is one instance in one process. Do not point a running Gate and a running Pumpkin at
   the same file.
+- **A database Gate left in WAL mode must be switched over first.** Converting a WAL file
+  to the rollback journal works anywhere SQLite has `mmap`, but a WASI guest does not, so
+  a WAL file cannot be opened here at all and the plugin refuses to start. Gate's Go
+  backend defaults to WAL, so a file created by it needs one `PRAGMA journal_mode=DELETE`
+  — with a `sqlite3` client, or by letting Gate write it with
+  `journal_mode=DELETE` — before the plugin is pointed at it. The store reads the file
+  header and says so by name; it does not claim a permissions problem.
 - **The audit log is unbounded on disk.** Like Gate's SQL backend, rows are never
   deleted; only reads are capped, at the newest 1000 entries (`MAX_LOG_ENTRIES`), the
   same bound the JSON store trims to.

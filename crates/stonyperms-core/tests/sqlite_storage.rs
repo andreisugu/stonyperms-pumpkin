@@ -1018,3 +1018,12 @@ fn the_json_and_sqlite_backends_answer_identically() {
     assert_eq!(last["track"], Value::Null, "staff was deleted");
     assert_eq!(last["permissions"][0], "undefined");
 }
+
+/// The ordinary case is untouched: a fresh rollback-journal database opens.
+#[test]
+fn a_rollback_journal_database_still_opens() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("plain.db");
+    let storage = SqliteStorage::open(&path).unwrap();
+    assert_eq!(storage.table_prefix(), "stonyperms_");
+}
