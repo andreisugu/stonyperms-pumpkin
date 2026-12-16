@@ -62,13 +62,19 @@ else
 fi
 
 # Regenerate the checksum manifest. Entry format matches the other StonyPerms
-# repositories: "<sha256>  ./<path>", sorted by path.
+# repositories: "<sha256>  ./<path>", sorted by path. It is built in a scratch file
+# outside the directory it describes and moved into place once it is complete, so the
+# pipeline never reads and writes one file, and a failed hash cannot leave a truncated
+# manifest behind for the verification below to trip over.
+MANIFEST=$(mktemp "${TMPDIR:-/tmp}/stonyperms-spec.XXXXXXXX")
+trap 'rm -f "$MANIFEST"' EXIT
 (
     cd "$TARGET_DIR"
     find . -type f ! -name "$CHECKSUMS" -print0 \
         | LC_ALL=C sort -z \
-        | xargs -0 --no-run-if-empty sha256sum > "$CHECKSUMS"
+        | xargs -0 --no-run-if-empty sha256sum >"$MANIFEST"
 )
+mv "$MANIFEST" "$TARGET_DIR/$CHECKSUMS"
 
 # Fail loudly if the manifest does not verify.
 (

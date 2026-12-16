@@ -62,6 +62,33 @@ jobs:
       - name: cargo clippy
         run: cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings
 
+  # The harnesses are the only code here that runs a real host and a real server, and
+  # until now they had been parsed, never linted: `bash -n` catches syntax errors and
+  # nothing else. Its own job so it needs no Rust toolchain, finishes in seconds, and
+  # a shell finding stays distinguishable from a clippy one.
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      # ubuntu-latest carries shellcheck in apt. The version is printed because the
+      # runner image is not pinned, so a finding that appears after an image bump can
+      # be told apart from one in the script.
+      - name: Install shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck --version
+
+      # The glob, not a list: a new script is covered the day it lands, and a rename
+      # cannot quietly drop one from the gate. An unmatched glob stays literal, which
+      # shellcheck rejects, so the check cannot pass by finding nothing to check.
+      - name: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh
+
   test:
     name: Tests
     runs-on: ubuntu-latest

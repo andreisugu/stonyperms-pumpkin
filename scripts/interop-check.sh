@@ -22,7 +22,7 @@
 # Environment:
 #   GATE_DIR  gate-stonyperms checkout. Defaults to ../gate-stonyperms next to this repo.
 #
-# Go is taken from PATH, or from $HOME/go-1.26.9/bin/go. Without the Go toolchain or the
+# Go is taken from PATH, or from ~/go-1.26.9/bin/go. Without the Go toolchain or the
 # sibling checkout the script prints why it skipped and exits 0, so a machine that only wants
 # to build the crate is never blocked by a missing Go install; CI passes --require so a
 # missing prerequisite fails there instead.
@@ -53,7 +53,7 @@ Options:
 Environment:
   GATE_DIR    gate-stonyperms checkout. Defaults to ../gate-stonyperms.
 
-Go comes from PATH, or from $HOME/go-1.26.9/bin/go.
+Go comes from PATH, or from ~/go-1.26.9/bin/go.
 Exit status: 0 passed or skipped, 1 failed (including a skip with --require), 2 bad usage.
 USAGE
 }
@@ -94,7 +94,7 @@ fi
 
 MISSING=
 if [ -z "$GO_BIN" ]; then
-    MISSING='the Go toolchain (no go on PATH and no $HOME/go-1.26.9/bin/go)'
+    MISSING='the Go toolchain (no go on PATH and no ~/go-1.26.9/bin/go)'
 fi
 if [ "$GATE_PRESENT" -eq 0 ]; then
     if [ -n "$MISSING" ]; then
