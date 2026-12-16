@@ -1,0 +1,500 @@
+# Standalone SQL for the Pumpkin adapter — research dossier
+
+**What this file is.** Everything that has to be answered before `storage_type =
+sqlite | mysql | mariadb | postgres` can be implemented in `stonyperms-pumpkin`,
+a Rust WebAssembly plugin. It is written for a reader with web access and no
+access to this machine: every fact it depends on is either stated here or quoted.
+
+**How to use it.** Work the twelve questions in §5. Each one says why it matters,
+what to search, what a "yes" unlocks and what a "no" kills. Fill in the template
+in §8. Cite a URL and a date for every answer — version-specific claims about
+WASI decay fast, and this file will be wrong about something within a year.
+
+**Do not restate what is already settled in §4.** Those are measured or quoted
+facts about this specific host and repository, not assumptions.
+
+---
+
+## 1. The decision this feeds
+
+StonyPerms is a Minecraft permission system. A Go process called **Gate** is the
+single source of truth and stores users, groups, tracks, and an audit log behind
+`storage_type`, which today can be `json` (files), `sqlite`, `mysql`, `mariadb`,
+or `postgres`.
+
+This repository is the **PumpkinMC adapter**: a Rust plugin compiled to a
+`wasm32-wasip3` component that runs inside the Pumpkin server's plugin host. It
+has two modes:
+
+- **bridge** — mirrors Gate over HTTP. Complete, shipped, no SQL involved.
+- **standalone** — evaluates the canonical JSON storage in-process, with no Gate.
+  Complete, shipped, and it is the mode this question is about.
+
+The gap: standalone mode can only use JSON. Gate and the Java sibling
+(`stonyperms-bridge`, HikariCP) also support SQL. Matching that means adding `sqlite`,
+`mysql`, `mariadb`, and `postgres` to a component that has no sockets.
+
+**Parity has a specific meaning here.** The value is not "the adapter can speak
+SQL". It is: *the operator sets `storage_type = "sqlite"`, and Gate, the Java
+bridge, and this adapter can all open the same database file.* A store that
+speaks SQL but writes a file the other two cannot read is a different product
+wearing the same config value, and would be rejected.
+
+---
+
+## 2. The system in one diagram
+
+```
+        ┌────────────────────┐        ┌───────────────────────────┐
+        │  Gate (Go)         │◄──/v1──┤ Pumpkin adapter (this)    │
+        │  storage_type =    │  HTTP  │  mode = bridge            │
+        │  json|sqlite|      │        └───────────────────────────┘
+        │  mysql|mariadb|    │
+        │  postgres          │        ┌───────────────────────────┐
+        │                    │   ✗    │ Pumpkin adapter (this)    │
+        │  storage/sql.go    │◄──────►│  mode = standalone        │
+        └────────────────────┘  none  │  wants the same SQL file  │
+                                       └───────────────────────────┘
+```
+
+The adapter in standalone mode never talks to Gate. It must therefore own the
+database file or connection itself — from inside a WebAssembly component.
+
+---
+
+## 3. The schema (verbatim, the compatibility contract)
+
+20 statements. This is the exact DDL from `gate-stonyperms/storage/sql.go`,
+`SchemaVersion = 1`. `%s` are Go `fmt` substitutions: a table prefix, a column
+type (`BOOLEAN` vs `TINYINT(1)` vs `SMALLINT` depending on dialect), and a
+per-dialect suffix (engine/charset for MySQL, nothing elsewhere). Any
+implementation must produce a database these statements describe, byte-compatible
+enough that Go's `database/sql` and Java's HikariCP can open and read it.
+
+```sql
+CREATE TABLE IF NOT EXISTS %sschema_meta (
+			version INTEGER PRIMARY KEY,
+			applied_at BIGINT NOT NULL
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroups (
+			name VARCHAR(64) PRIMARY KEY,
+			display_name VARCHAR(255) NOT NULL DEFAULT '',
+			weight INTEGER NOT NULL DEFAULT 0
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroup_nodes (
+			group_name VARCHAR(64) NOT NULL,
+			position INTEGER NOT NULL,
+			perm_key VARCHAR(255) NOT NULL,
+			value %s NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (group_name, position),
+			FOREIGN KEY (group_name) REFERENCES %sgroups(name) ON DELETE CASCADE%s
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroup_parents (
+			group_name VARCHAR(64) NOT NULL,
+			position INTEGER NOT NULL,
+			parent_group VARCHAR(64) NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (group_name, position),
+			FOREIGN KEY (group_name) REFERENCES %sgroups(name) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroup_affixes (
+			group_name VARCHAR(64) NOT NULL,
+			kind VARCHAR(8) NOT NULL,
+			position INTEGER NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 0,
+			value TEXT NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (group_name, kind, position),
+			FOREIGN KEY (group_name) REFERENCES %sgroups(name) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroup_meta (
+			group_name VARCHAR(64) NOT NULL,
+			meta_key VARCHAR(128)%s NOT NULL,
+			meta_value TEXT NOT NULL,
+			PRIMARY KEY (group_name, meta_key),
+			FOREIGN KEY (group_name) REFERENCES %sgroups(name) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %sgroup_meta_entries (
+			group_name VARCHAR(64) NOT NULL,
+			position INTEGER NOT NULL,
+			meta_key VARCHAR(128) NOT NULL,
+			meta_value TEXT NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 0,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (group_name, position),
+			FOREIGN KEY (group_name) REFERENCES %sgroups(name) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %susers (
+			uuid CHAR(36) PRIMARY KEY,
+			username VARCHAR(64) NOT NULL DEFAULT '',
+			primary_group VARCHAR(64) NOT NULL DEFAULT 'default'%s
+		)%s
+
+CREATE TABLE IF NOT EXISTS %suser_nodes (
+			user_uuid CHAR(36) NOT NULL,
+			position INTEGER NOT NULL,
+			perm_key VARCHAR(255) NOT NULL,
+			value %s NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (user_uuid, position),
+			FOREIGN KEY (user_uuid) REFERENCES %susers(uuid) ON DELETE CASCADE%s
+		)%s
+
+CREATE TABLE IF NOT EXISTS %suser_parents (
+			user_uuid CHAR(36) NOT NULL,
+			position INTEGER NOT NULL,
+			parent_group VARCHAR(64) NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (user_uuid, position),
+			FOREIGN KEY (user_uuid) REFERENCES %susers(uuid) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %suser_affixes (
+			user_uuid CHAR(36) NOT NULL,
+			kind VARCHAR(8) NOT NULL,
+			position INTEGER NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 0,
+			value TEXT NOT NULL,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (user_uuid, kind, position),
+			FOREIGN KEY (user_uuid) REFERENCES %susers(uuid) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %suser_meta (
+			user_uuid CHAR(36) NOT NULL,
+			meta_key VARCHAR(128)%s NOT NULL,
+			meta_value TEXT NOT NULL,
+			PRIMARY KEY (user_uuid, meta_key),
+			FOREIGN KEY (user_uuid) REFERENCES %susers(uuid) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %suser_meta_entries (
+			user_uuid CHAR(36) NOT NULL,
+			position INTEGER NOT NULL,
+			meta_key VARCHAR(128) NOT NULL,
+			meta_value TEXT NOT NULL,
+			priority INTEGER NOT NULL DEFAULT 0,
+			expiry BIGINT NOT NULL DEFAULT 0,
+			contexts TEXT NOT NULL,
+			PRIMARY KEY (user_uuid, position),
+			FOREIGN KEY (user_uuid) REFERENCES %susers(uuid) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %stracks (
+			name VARCHAR(64) PRIMARY KEY
+		)%s
+
+CREATE TABLE IF NOT EXISTS %strack_groups (
+			track_name VARCHAR(64) NOT NULL,
+			position INTEGER NOT NULL,
+			group_name VARCHAR(64) NOT NULL,
+			PRIMARY KEY (track_name, position),
+			FOREIGN KEY (track_name) REFERENCES %stracks(name) ON DELETE CASCADE
+		)%s
+
+CREATE TABLE IF NOT EXISTS %slogs (
+			id %s,
+			timestamp BIGINT NOT NULL,
+			actor VARCHAR(128) NOT NULL,
+			target_type VARCHAR(32) NOT NULL,
+			target VARCHAR(128) NOT NULL,
+			action TEXT NOT NULL%s
+		)%s
+
+CREATE INDEX IF NOT EXISTS idx_%sgroup_nodes_key ON %sgroup_nodes (perm_key)
+
+CREATE INDEX IF NOT EXISTS idx_%suser_nodes_key ON %suser_nodes (perm_key)
+
+CREATE INDEX IF NOT EXISTS idx_%susers_username ON %susers (username)
+
+CREATE INDEX IF NOT EXISTS idx_%slogs_ts_id ON %slogs (timestamp, id)
+```
+
+---
+
+## 4. Fixed facts (measured or quoted — do not re-litigate)
+
+| Fact | Value | Source |
+| :--- | :--- | :--- |
+| Plugin language / target | Rust, `wasm32-wasip3` | `rust-toolchain.toml`, `Cargo.toml` |
+| Toolchain pinned | Rust `1.100.1` | `rust-toolchain.toml` |
+| Host | Pumpkin server, wasmtime, **WASI 0.3 / component model (p3)** | `docs/architecture.md`, `pumpkin-plugin-api 0.3.0` |
+| Permissions the plugin declares | `http.outbound`, `fs.read.data`, `fs.write.data` | `crates/stonyperms-pumpkin/src/lib.rs` |
+| Sockets available to the plugin | **None granted**; the host cannot be changed | measured, above |
+| Filesystem use today | whole-file read/write of JSON via `std::fs` — **no seek has ever been proven** | `local/storage.rs` |
+| Gate's SQL drivers | `modernc.org/sqlite` (**pure Go, no cgo**), `go-sql-driver/mysql`, `jackc/pgx/v5` | `storage/sql.go` imports |
+| Schema version | `1` | `storage/sql.go` |
+| HTTP from the component | works, including streaming response bodies | `wasi_http.rs`, live tests |
+
+**One hard-won host measurement, because it constrains any async design:**
+
+> A scheduled task that *sleeps* for 20 seconds is harmless — commands still
+> answer. A scheduled task that holds a **`wasi:http` response body open** kills
+> command dispatch entirely, even for a single connection whose window is capped
+> at 20 seconds. 0 of 4 commands answered with one held-open stream.
+
+So this host tolerates suspended tasks but not long-lived body reads. Any design
+that assumes "just use async I/O, it will yield" is wrong here.
+
+---
+
+## 5. The twelve questions
+
+Each: **why**, **search**, **yes unlocks**, **no kills**, **how to confirm**.
+Answer them in order; Q1–Q5 decide SQLite, Q6–Q9 decide the network databases,
+Q10–Q12 are the fallbacks.
+
+### Q1. Can C be compiled to `wasm32-wasip3` today?
+
+- **Why** — `rusqlite` with the `bundled` feature compiles SQLite's C source via
+  the `cc` crate. If a `wasm32-wasip3` C toolchain exists, this is the only route
+  to *genuine* SQLite semantics.
+- **Search** — `wasi-sdk wasm32-wasip3 support`, `wasi-sdk release notes
+  component model p3`, `clang target wasm32-wasip3`, `rust cc crate
+  wasm32-wasip3`.
+- **Yes unlocks** — `rusqlite` bundled, and by extension every C library
+  (`sqlite3`, maybe `libsql`).
+- **No kills** — Q2 outright. Everything C-based is then off the table.
+- **Confirm** — a wasi-sdk release note naming `wasip3`, plus the exact `cc`
+  crate version that passes `--target=wasm32-wasip3` to clang.
+
+### Q2. Does `rusqlite --features bundled` build for `wasm32-wasip3`?
+
+- **Why** — even with a toolchain, SQLite needs `fcntl`, `getpid`, `usleep`,
+  `localtime` and friends from wasi-libc. Missing symbols fail at link time.
+- **Search** — `rusqlite wasm32-wasi`, `sqlite3 wasm wasi build error`,
+  `SQLITE_OS_OTHER`, `sqlite vfs wasm custom`.
+- **Yes unlocks** — full SQLite, including WAL if mmap works.
+- **No kills** — the C route; fall back to Q3.
+- **Confirm** — a public CI log or issue showing a successful
+  `cargo build --target wasm32-wasip3` for `rusqlite` with `bundled`.
+
+### Q3. Turso / limbo (`turso_core`, formerly `limbo`): does it build for wasm, and can it open a normal SQLite file?
+
+- **Why** — Turso is a pure-Rust SQLite rewrite. Gate uses the *pure-Go* SQLite
+  (`modernc.org/sqlite`) for the same reason: no cgo. A pure-Rust equivalent is
+  the symmetrical answer, and it reads/writes ordinary SQLite files.
+- **Search** — `turso_core crate`, `limbo rust sqlite rewrite`, `turso wasm
+  wasm32 target`, `turso core file backend`, `turso sqlite file compatibility`.
+- **Yes unlocks** — `storage_type = "sqlite"` with real file compatibility, no C
+  toolchain, plausibly small enough for a component.
+- **No kills** — the elegant route; leaves Q1/Q2 or the fallbacks.
+- **Confirm** — the crate's docs naming supported targets and storage backends,
+  ideally a `wasm32` build in their CI. Distrust blog posts; the project renamed
+  once already.
+
+### Q4. On `wasm32-wasip3`, does Rust `std::fs::File` support `Seek`, `set_len`, `sync_all`, and reading a file that is open for writing?
+
+- **Why** — every SQLite VFS needs random access. This repository has only ever
+  written whole JSON files, so this is unproven for us.
+- **Search** — `rust std fs wasm32-wasip3 Seek`, `wasi:filesystem seek wasip3`,
+  `wasmtime preopen directory p3`.
+- **Yes unlocks** — a custom VFS is writable, which is what Turso or a hand-rolled
+  store needs.
+- **No kills** — every file-based engine; only a network database could work.
+- **Confirm** — `std` docs or a WASI spec section, plus a Pumpkin preopen note.
+
+### Q5. Can SQLite run without `fcntl` locks and without `mmap`?
+
+- **Why** — SQLite's default unix VFS uses POSIX advisory locks, and WAL needs
+  shared memory. WASI has neither.
+- **Search** — `sqlite locking_mode EXCLUSIVE`, `sqlite journal_mode DELETE vs
+  WAL`, `sqlite custom vfs single process`, `sqlite without fcntl`.
+- **Yes unlocks** — a single-process database is acceptable: one plugin owns the
+  file. Rollback journal, `locking_mode=EXCLUSIVE`.
+- **No kills** — SQLite is then unusable even if it compiles.
+- **Confirm** — SQLite's own docs on `locking_mode` and which VFS calls are
+  optional.
+
+### Q6. Does the Pumpkin plugin host grant `wasi:sockets` (or any TCP), and is it configurable?
+
+- **Why** — decides whether `mysql`/`mariadb`/`postgres` are conceivable at all.
+- **Search** — `pumpkin mc plugin api sockets`, `pumpkin plugin permissions
+  http.outbound`, `wasmtime wasi:sockets component`, `wasi 0.3 sockets tcp`.
+- **Yes unlocks** — a direct driver becomes thinkable (still needs Q8, Q9).
+- **No kills** — every direct network database; only a gateway (Q7) remains.
+- **Confirm** — Pumpkin's plugin permission list or `pumpkin-plugin-api` docs
+  naming a socket capability. Our plugin declares three permissions and none is
+  a socket one.
+
+### Q7. Is there an HTTP-to-Postgres/MySQL gateway that a component could call with plain `http.outbound`?
+
+- **Why** — if sockets are unavailable, the only way to reach a database is a
+  sidecar the operator runs on the host, speaking HTTP.
+- **Search** — `postgres http api gateway`, `mysql rest gateway`, `postgrest`,
+  `sql-over-http proxy`, `libsql http protocol`, `dolt sql server http`.
+- **Yes unlocks** — `mysql`/`mariadb`/`postgres` via `http.outbound`, at the cost
+  of an extra process and a config knob for its URL.
+- **No kills** — those three stay unimplemented; document why.
+- **Confirm** — a maintained project with a documented HTTP request/response
+  shape and auth, not an abandoned wrapper.
+
+### Q8. Do async database crates (`sqlx`, `tokio-postgres`, `mysql_async`) work on `wasm32-wasip3`?
+
+- **Why** — they assume a reactor (epoll/kqueue/io_uring) and, usually, threads.
+  WASI p3 has neither in the way tokio expects.
+- **Search** — `sqlx wasm32 wasi`, `tokio wasm32-wasip3 support`, `tokio
+  reactor wasi`, `blocking postgres client rust no threads`.
+- **Yes unlocks** — reuse an existing driver over Q6 sockets.
+- **No kills** — a hand-written protocol client over `wasi:sockets`, which is a
+  large project.
+- **Confirm** — a tokio issue or doc statement about `wasm32-wasip3`, not a
+  `wasm32-unknown-unknown` browser note (different world).
+
+### Q9. Does TLS work in a `wasm32-wasip3` component (rustls + pure-Rust crypto)?
+
+- **Why** — managed MySQL/Postgres almost always require TLS; `ring` and
+  `aws-lc` are C/asm, `RustCrypto` is pure Rust.
+- **Search** — `rustls wasm32-wasip3`, `rustls rustcrypto backend`, `ring wasm32
+  wasi support`.
+- **Yes unlocks** — encrypted connections to a remote database.
+- **No kills** — plaintext only, which is unacceptable for a remote database.
+- **Confirm** — `rustls` docs on target support plus a pure-Rust provider.
+
+### Q10. Does `gluesql` build for `wasm32-wasip3`, and does its dialect parse the DDL in §3?
+
+- **Why** — a pure-Rust SQL engine with pluggable storage. It would give SQL
+  *syntax* without SQLite *files*.
+- **Search** — `gluesql wasm`, `gluesql storage backends`, `gluesql sql support`.
+- **Yes unlocks** — an SQL-shaped local store. **Not parity** — see §3: a file
+  Gate cannot open fails the actual requirement. Only interesting as a
+  `storage_type = "json-sql"` experiment, which nobody asked for.
+- **No kills** — nothing important; this is the weakest branch.
+- **Confirm** — their docs on supported SQL surface, especially `FOREIGN KEY`
+  and `VARCHAR(n)`.
+
+### Q11. Are there other embedded engines that write genuine SQLite files?
+
+- **Why** — widen the Q3 net: `libsql` (Turso's server flavour), `sqld`, `dqlite`,
+  `sqlite3-worker`, `duckdb`'s SQLite extension direction.
+- **Search** — `libsql embedded rust`, `rust crate write sqlite file pure rust`,
+  `sqlite file format library rust`.
+- **Yes unlocks** — a second candidate for the same goal.
+- **No kills** — nothing; a survey question.
+- **Confirm** — crate + a statement that files are interoperable with SQLite
+  itself, not just "SQLite-compatible SQL".
+
+### Q12. What does the Java bridge actually accept for SQL, and does it share Gate's schema exactly?
+
+- **Why** — if the three implementations must open one database, the schema is a
+  three-way contract, not a two-way one. `stonyperms-bridge` uses HikariCP.
+- **Search** — `HikariCP sqlite support`, `stonyperms-bridge storage sql`
+  (likely nothing public — this may only be answerable from the repo).
+- **Yes unlocks** — confidence that "sqlite file compatibility" is the right
+  target at all.
+- **No kills** — nothing.
+- **Confirm** — the Java project's storage classes. This one is probably
+  unanswerable externally; mark it **Missing** rather than guessing.
+
+---
+
+## 6. Candidate approaches and what each proves
+
+| # | Approach | Crates / versions to check | storage_type served | File-compatible with Gate? | Dies if |
+| :-- | :--- | :--- | :--- | :--- | :--- |
+| A | Turso / limbo in-process | `turso_core` / `limbo_core` (latest) | `sqlite` | yes, if it writes standard files | Q3 or Q4 fails |
+| B | `rusqlite` bundled | `rusqlite` + `cc`, wasi-sdk | `sqlite` | yes | Q1 or Q2 fails |
+| C | Custom VFS on a pure-Rust engine | `sqlite3-parser` + own btree — unrealistic | — | — | out of scope |
+| D | HTTP SQL gateway sidecar | gateway project + our `http.outbound` | `mysql`, `mariadb`, `postgres` | yes (gateway talks real protocol) | Q7 fails |
+| E | Direct driver over `wasi:sockets` | `sqlx` / `tokio-postgres` / `mysql_async` | all three | yes | Q6, Q8 or Q9 fails |
+| F | `gluesql` + JSON files under an SQL skin | `gluesql` | none honestly | **no** | always — not parity |
+| G | Defer SQL entirely | — | — | — | never fails; just stays a gap |
+
+Ranking to beat: **A**, then **B**, then **D**, then **E**, with **G** as the
+honest default and **F** only if someone explicitly wants a SQL-flavoured local
+store that Gate cannot read.
+
+---
+
+## 7. Out of scope — do not spend answers on these
+
+- Changing the Pumpkin host or its permission set. Fixed constraint.
+- Replacing the JSON backend. It ships and it works; SQL is additive.
+- "Just run a real database server on the same machine" — that is what bridge
+  mode already is; standalone mode exists for servers with no Gate.
+- Pulling SQLite through a browser-oriented crate (`sqlite-wasm-rs`,
+  `wasm-bindgen` wrappers). They target `wasm32-unknown-unknown` with JS glue,
+  not a WASI component.
+
+---
+
+## 8. Answer template
+
+Copy this and fill it in. One row per question.
+
+| Q | Finding (one or two sentences) | Source URL + date | Confidence | Design impact |
+| :-- | :--- | :--- | :--- | :--- |
+| 1 | | | high / medium / low | |
+| 2 | | | | |
+| 3 | | | | |
+| 4 | | | | |
+| 5 | | | | |
+| 6 | | | | |
+| 7 | | | | |
+| 8 | | | | |
+| 9 | | | | |
+| 10 | | | | |
+| 11 | | | | |
+| 12 | | | | |
+
+Then one paragraph: **which approach survives**, **what it rests on**, and **the
+single cheapest experiment** that would falsify it. That last one is what will
+actually be run — for approach A it is a throwaway branch with
+`cargo add turso_core` and `cargo build --target wasm32-wasip3`.
+
+---
+
+## 9. Ready-made search queries
+
+```
+wasi-sdk wasm32-wasip3 release
+clang --target=wasm32-wasip3 support
+rust cc crate wasm32-wasip3
+rusqlite bundled wasm32-wasi
+sqlite custom vfs wasm no fcntl
+sqlite locking_mode EXCLUSIVE single process
+turso_core crate wasm
+limbo sqlite rust wasm32
+turso sqlite file compatibility
+wasi:filesystem seek wasm32-wasip3 rust std
+rust std File seek wasm32-wasip3
+wasi:sockets wasm32-wasip3 wasmtime
+pumpkin mc plugin api permissions sockets
+rustls wasm32-wasip3 rustcrypto
+sqlx wasm32-wasip3 tokio reactor
+postgres http api gateway self hosted
+postgrest vs mysql rest gateway
+gluesql wasm storage backends
+```
+
+---
+
+## 10. What "done" looks like
+
+The dossier is finished when every row in §8 has a source, and one of these is
+true:
+
+1. **A or B holds** — a spike branch builds for `wasm32-wasip3`, opens a database
+   written by Gate's DDL, and reads one row. Then `storage_type = "sqlite"` is
+   implemented and documented.
+2. **D holds** — a gateway is chosen, its HTTP shape documented in
+   `docs/configuration.md`, and the three network backends are implemented
+   against it.
+3. **None hold** — §3 of `docs/parity.md` gains a paragraph naming the missing
+   primitive and the question that proved it. That is a legitimate outcome and
+   better than a store wearing the wrong name.
