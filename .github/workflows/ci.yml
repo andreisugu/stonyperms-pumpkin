@@ -79,6 +79,45 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace --locked
 
+  # Interchangeability with Gate is a claim this job checks instead of a document asserting
+  # it: the fixtures are written by this repository and read by the sibling Go project, which
+  # is public, so the checkout needs no token and no secret. Deliberately independent of the
+  # build jobs in both directions — a Gate-side change breaks this check alone, and it gates
+  # no artifact. See docs/testing.md.
+  interop:
+    name: Gate interop
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      # Cloned before setup-go so the Go version can be read from the module we build
+      # against: the two cannot drift, and neither needs pinning twice.
+      - name: Clone gate-stonyperms
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/andreisugu/gate-stonyperms \
+            "$RUNNER_TEMP/gate-stonyperms"
+          test -f "$RUNNER_TEMP/gate-stonyperms/go.mod"
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ runner.temp }}/gate-stonyperms/go.mod
+          cache-dependency-path: interop/go.sum
+
+      # --require: a missing Go toolchain or checkout is a skip locally, and a failure here.
+      - name: Run the interop check
+        env:
+          GATE_DIR: ${{ runner.temp }}/gate-stonyperms
+        run: ./scripts/interop-check.sh --require
+
   # The default build is pure Rust and needs no C toolchain, which the `test` and
   # `wasm` jobs already prove by never installing one. The optional `sqlite`
   # feature compiles SQLite's C sources through wasi-sdk, so it gets its own job
