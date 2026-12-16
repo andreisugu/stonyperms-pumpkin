@@ -1,7 +1,10 @@
 //! Diagnostics, cache control, checks, and the audit log.
 
+use std::collections::BTreeMap;
+
 use pumpkin_plugin_api::command::ConsumedArgs;
 use stonyperms_core::model::{SearchHit, SearchResponse};
+use uuid::Uuid;
 
 use super::args;
 use super::{Ctx, format, records};
@@ -96,13 +99,21 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
-    let Some(player) = context.online_player(name) else {
-        context.send(format_args!("&cPlayer not found: {name}"));
-        return;
+    let (uuid, contexts) = match context.online_player(name) {
+        Some(player) => (
+            crate::runtime::uuid_of(&player),
+            context.runtime.contexts_for(&player),
+        ),
+        None => match offline_target(context, name).await {
+            Some(target) => target,
+            None => return,
+        },
     };
-    match context.runtime.refresh_player(&player).await {
+    match context.runtime.refresh_uuid(uuid, &contexts).await {
         Ok(()) => {
-            context.runtime.update_display_name(&player);
+            if let Some(player) = context.online_player(name) {
+                context.runtime.update_display_name(&player);
+            }
             context.send(format_args!("&aRefreshed snapshot for &f{name}"));
         }
         Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
@@ -112,14 +123,19 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
 pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
     let name = args::word(args, "player");
     let permission = args::word(args, "permission");
-    let Some(player) = context.online_player(&name) else {
-        context.send(format_args!("&cPlayer not found: {name}"));
-        return;
+    let (uuid, contexts) = match context.online_player(&name) {
+        Some(player) => (
+            crate::runtime::uuid_of(&player),
+            context.runtime.contexts_for(&player),
+        ),
+        None => match offline_target(context, &name).await {
+            Some(target) => target,
+            None => return,
+        },
     };
-    let contexts = context.runtime.contexts_for(&player);
     match context
         .runtime
-        .check_authoritative(crate::runtime::uuid_of(&player), &permission, &contexts)
+        .check_authoritative(uuid, &permission, &contexts)
         .await
     {
         Ok(result) => context.send(format_args!(
@@ -233,6 +249,34 @@ fn encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// Resolves a player who is not online, so diagnostics match the bridge's offline checks.
+///
+/// A UUID is used verbatim; a name is looked up through the API. An offline target carries no
+/// world, so the operator context set (`server` plus configured keys) is the one Gate evaluates.
+async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap<String, String>)> {
+    let trimmed = name.trim();
+    let uuid = match Uuid::parse_str(trimmed) {
+        Ok(uuid) => uuid,
+        Err(_) => match context.runtime.client().user_by_name(trimmed).await {
+            Ok(record) => {
+                let raw = records::text(&record.user, "uuid");
+                match Uuid::parse_str(&raw) {
+                    Ok(uuid) => uuid,
+                    Err(_) => {
+                        context.send(format_args!("&cPlayer not found: {trimmed}"));
+                        return None;
+                    }
+                }
+            }
+            Err(error) => {
+                context.send(format_args!("&cPlayer not found: {trimmed} &8({error})"));
+                return None;
+            }
+        },
+    };
+    Some((uuid, context.runtime.operator_contexts()))
 }
 
 /// `/spb search <query> [page]`, matching the bridge's paged hit listing.
