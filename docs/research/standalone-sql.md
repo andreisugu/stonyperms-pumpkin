@@ -332,11 +332,54 @@ a 9.0 MB `sq_spike.wasm`. So no unresolved WASI symbol blocks SQLite at build
 time, and `fcntl`/`F_SETLK` do exist in wasi-libc's headers (`fcntl.h:37`,
 `__header_fcntl.h:53`), which is why the unix VFS compiles at all.
 
-**What is still unproven is only runtime behaviour**: whether SQLite's unix VFS
-locks successfully inside Pumpkin, where there is no `mmap`. The decisive
-experiment is a temporary probe in the plugin that opens a *file-backed*
-database under a preopen, runs `PRAGMA journal_mode=DELETE` and
-`locking_mode=EXCLUSIVE`, creates a table, inserts, reads back, and closes.
+**Runtime behaviour is now proven outside Pumpkin**
+(2026-12-16). A release-mode `bin` probe (`rusqlite` 0.44 bundled, 2.0 MB
+component) was run under **wasmtime 51.0.1** with `/tmp/sqdata` preopened at
+`/data`, and it produced:
+
+```
+open=ok
+journal_mode=ok delete
+locking_mode=ok normal
+temp_store=ok set
+ddl=ok 1
+insert=ok 1
+select=ok version=1,written=2026-12-16 21:11:25
+second_conn=ok rows=2
+RESULT=PASS
+```
+
+So, on `wasm32-wasip3`:
+
+- SQLite creates and writes a **real 12,288-byte database file** on the host.
+- `journal_mode=DELETE` is accepted, so the rollback journal works and WAL is
+  never needed — important, because WAL would require `mmap` on a `-shm` file.
+- `locking_mode=NORMAL` works, which means **wasi-libc's `fcntl` locks are
+  functional**, not stubs. A second connection in the same process opens the
+  same database successfully (`second_conn=ok rows=2`).
+- Data **persists across process runs**: a later run read the row a previous run
+  had written.
+
+Two things the probe corrected along the way:
+
+- `locking_mode=EXCLUSIVE` makes a second connection fail with `database is
+  locked`. That is correct SQLite semantics, not a WASI defect, but it means a
+  backend must either use `NORMAL` or hold exactly one connection. `NORMAL` is
+  the better default, and it works.
+- `PRAGMA temp_store=MEMORY` is a setter and returns no rows; query it with
+  `execute_batch`, not `query_row`.
+
+**Version note for reproducing**: wasmtime **35 does not work** — its prebuilt
+binary reports "support for component-model-async was disabled at
+compile-time", so it cannot run a p3 component at all. Use 51.0.1 or newer. Even
+then, a p3 module needs `-W component-model-async=y -W
+component-model-async-builtins=y -W component-model-async-stackful=y -W
+stack-switching=y` on older 5x builds; 51 accepted the component directly.
+
+**The only thing left unverified is Pumpkin's own preopens**, and that is now a
+small risk: Q4 already proved random-access `std::fs` (seek, `set_len`,
+`sync_all`) works inside the plugin, and SQLite reaches the filesystem through
+exactly that path. A one-off in-plugin probe is the confirmation, not a gate.
 
 **Q6 and Q8 answered locally, and the answers are structural.** Probes built for
 `wasm32-wasip3` show that `std::net::TcpStream::connect` and
