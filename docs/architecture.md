@@ -177,26 +177,24 @@ mutation and storage rules in sections 8 and 10.
 
 ## Limitations
 
-- **Standalone mode is not wired.** `Runtime::new` returns `Unsupported`; `local/`
-  is being implemented by another workstream. JSON, SQLite, MariaDB/MySQL, and
-  PostgreSQL backends are not reachable from the plugin.
-- **No SSE subscription, only a bounded poll.** Holding a `wasi:http` response
-  body open across host ticks stops this plugin's own dispatch, so
-  `stonyperms-core` performs one `GET /v1/events` request per
+Claims about what this adapter supports live in [`parity.toml`](../parity.toml)
+and are rendered into `parity.md`. That is the only place to make one, because a
+test fails when the rendered document and its source disagree. This section keeps
+only structural notes about how the code is shaped.
+
+- **Online players only.** Checks are answered from `PlayerPermissionCheckEvent`,
+  which fires only for a connected player. Pumpkin's plugin API exposes no player
+  lookup by UUID or name, so an offline subject cannot even be named, let alone
+  answered for.
+- **A held response body blocks this plugin's own dispatch.** Holding a
+  `wasi:http` response body open across host ticks stops this plugin's command
+  handling, so `stonyperms-core` performs one `GET /v1/events` request per
   `api.sse_poll_seconds` and drops the body after at most 250ms
   (`BoundedSseReader`). Off unless `api.sse_enabled` is set; the 30s refresh stays
-  the default path. Measured propagation is 0.55-1.1s at a 1s poll and
-  2.4-2.9s at 5s, against 28-29s for polling alone (see `parity.md` gap 1).
-- **`bridge.fail_closed` is not enforced.** A missing snapshot leaves Pumpkin's
-  default in place rather than denying.
-- **No write subcommands.** The API client implements the write tier, but no
-  `/spb` subcommand calls it and no `stonyperms.bridge.write` node exists.
-- **No chat or display formatting.** `chat.enabled`, `chat.format`, and
-  `chat.display` are parsed but no chat handler is registered.
-- **Online players only.** Checks are answered from `PlayerPermissionCheckEvent`,
-  which only fires for an online player.
-- **No third-party API.** There is no service handle equivalent to
-  `StonyPermsBridgeAPI`.
+  the default path. Measured propagation is 0.55-1.1s at a 1s poll and 2.4-2.9s at
+  5s, against 28-29s for polling alone. The host bug is reported in
+  `docs/upstream/sse-stalls-tick-loop.md`.
 - **Context depth.** Only `server`, `world`, and static `chat.contexts` are sent;
-  there is no per-region or per-world configuration override.
+  there is no per-region or per-world configuration override, in this adapter or
+  in the siblings.
 - **Tick constants are hard-coded** (5s/30s job, 1 tick join delay).
