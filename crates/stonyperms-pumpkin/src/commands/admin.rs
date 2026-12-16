@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use pumpkin_plugin_api::command::ConsumedArgs;
-use stonyperms_core::model::{SearchHit, SearchResponse};
+use stonyperms_core::model::{BulkConstraint, BulkUpdateRequest, SearchHit, SearchResponse};
 use uuid::Uuid;
 
 use super::args;
@@ -29,6 +29,7 @@ const HELP: &[&str] = &[
     "&7editor &8- &fopen StonyPermsWeb in a browser",
     "&7applyedits &8<&fcode&8> &8- &fapply a portable sp1_/sp2_ code",
     "&7tree &8[&froot&8] &8- &fopen the permission tree viewer",
+    "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
     "&7reload &8[&fremote&8] &8- &frefresh caches, or ask Gate to reload",
     "&7sync&8, &7networksync &8- &fremote reload plus local refresh",
     "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
@@ -301,6 +302,142 @@ async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap
         },
     };
     Some((uuid, context.runtime.operator_contexts()))
+}
+
+/// `/spb bulkupdate <scope> <update <field> <value>|delete> [where ...] [--confirm]`
+///
+/// Without `--confirm` the run is a preview: Gate reports the affected counts and nothing is
+/// written. The Paper/Fabric bridge hands out a short-lived code instead of a flag; this console
+/// asks for the same command again with `--confirm`, which keeps the safety property without
+/// server-side pending state.
+pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    const USAGE: &str = "&cUsage: /spb bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm]";
+
+    let tokens: Vec<String> = raw.split_whitespace().map(str::to_owned).collect();
+    let confirm = tokens
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("--confirm"));
+    let positional: Vec<&str> = tokens
+        .iter()
+        .filter(|token| !token.starts_with("--"))
+        .map(String::as_str)
+        .collect();
+
+    let Some(scope) = positional.first().map(|token| token.to_ascii_lowercase()) else {
+        context.send(USAGE);
+        return;
+    };
+    if !matches!(scope.as_str(), "all" | "users" | "groups") {
+        context.send(format_args!(
+            "&cInvalid scope '{scope}'. Expected all|users|groups"
+        ));
+        return;
+    }
+    let Some(action) = positional.get(1).map(|token| token.to_ascii_lowercase()) else {
+        context.send(USAGE);
+        return;
+    };
+    if !matches!(action.as_str(), "update" | "delete") {
+        context.send(format_args!(
+            "&cInvalid action '{action}'. Expected update|delete"
+        ));
+        return;
+    }
+
+    let mut index = 2;
+    let (field, value) = if action == "update" {
+        let (Some(field), Some(value)) = (positional.get(index), positional.get(index + 1)) else {
+            context.send(USAGE);
+            return;
+        };
+        index += 2;
+        let field = field.to_ascii_lowercase();
+        if !matches!(field.as_str(), "permission" | "server" | "world") {
+            context.send(format_args!(
+                "&cInvalid field '{field}'. Expected permission|server|world"
+            ));
+            return;
+        }
+        if value.is_empty() {
+            context.send("&cAn update needs a value (e.g. server=lobby)");
+            return;
+        }
+        (field, (*value).to_owned())
+    } else {
+        (String::new(), String::new())
+    };
+
+    let mut constraints = Vec::new();
+    if positional
+        .get(index)
+        .is_some_and(|token| token.eq_ignore_ascii_case("where"))
+    {
+        index += 1;
+        while index < positional.len() {
+            if index + 2 >= positional.len() {
+                context.send("&cEach `where` clause needs a field, an operator, and a pattern");
+                return;
+            }
+            let field = positional[index].to_ascii_lowercase();
+            let operator = positional[index + 1];
+            let pattern = positional[index + 2];
+            if !matches!(field.as_str(), "permission" | "value" | "server" | "world") {
+                context.send(format_args!(
+                    "&cInvalid constraint field '{field}'. Expected permission|value|server|world"
+                ));
+                return;
+            }
+            if !matches!(operator, "==" | "!=" | "~~" | "!~") {
+                context.send(format_args!(
+                    "&cInvalid operator '{operator}'. Expected ==, !=, ~~, or !~"
+                ));
+                return;
+            }
+            constraints.push(BulkConstraint {
+                field,
+                operator: operator.to_owned(),
+                pattern: pattern.to_owned(),
+            });
+            index += 3;
+        }
+    }
+    if index != positional.len() {
+        context.send(USAGE);
+        return;
+    }
+
+    let request = BulkUpdateRequest {
+        scope,
+        action,
+        field,
+        value,
+        constraints,
+        dry_run: !confirm,
+    };
+    let actor = context.actor();
+    match context.runtime.bulk_update(&request, Some(&actor)).await {
+        Ok(response) => {
+            let body = &response.body;
+            let groups = records::number(body, "groupsChanged");
+            let users = records::number(body, "usersChanged");
+            let nodes = records::number(body, "nodesAffected");
+            if body["dryRun"].as_bool().unwrap_or(!confirm) {
+                context.send(format_args!(
+                    "&6Bulk preview&7: &f{groups}&7 groups, &f{users}&7 users, &f{nodes}&7 nodes would change"
+                ));
+                context.send("&7Re-run the same command with &f--confirm &7to apply it.");
+            } else {
+                context.send(format_args!(
+                    "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",
+                    response.revision
+                ));
+            }
+        }
+        Err(error) => context.send(format_args!("&cBulk update failed: {error}")),
+    }
 }
 
 /// `/spb search <query> [page]`, matching the bridge's paged hit listing.

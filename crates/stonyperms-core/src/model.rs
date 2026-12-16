@@ -623,6 +623,45 @@ pub struct CreatedSession {
     pub count: usize,
 }
 
+/// One predicate on a bulk update, mirroring `BulkConstraint` in the Go manager.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkConstraint {
+    /// `permission`, `value`, `server`, or `world`.
+    #[serde(default)]
+    pub field: String,
+    /// `==`, `!=`, `~~` (matches), or `!~` (does not match).
+    #[serde(default)]
+    pub operator: String,
+    /// Value the predicate compares against.
+    #[serde(default)]
+    pub pattern: String,
+}
+
+/// Request body for `POST /v1/bulkupdate`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkUpdateRequest {
+    /// `all`, `users`, or `groups`.
+    #[serde(default)]
+    pub scope: String,
+    /// `update` or `delete`.
+    #[serde(default)]
+    pub action: String,
+    /// Field to write on an `update`: `permission`, `server`, or `world`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub field: String,
+    /// Value to write on an `update`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// Predicates every touched record must satisfy.
+    #[serde(default)]
+    pub constraints: Vec<BulkConstraint>,
+    /// Report what would change without mutating anything.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 /// A generic revision-bearing response used by write endpoints.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

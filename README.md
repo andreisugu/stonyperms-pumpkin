@@ -120,6 +120,7 @@ fallback when `apply_to_ops = true`:
 /spb check <player|uuid> <permission>              authoritative single check
 /spb reload [remote] | sync | networksync          cache or Gate reload
 /spb search <query> [page]                         matching nodes and parents
+/spb bulkupdate <scope> <update|delete> ...        mass edit, preview by default
 /spb log [limit] [targetType=|target=|actor=]      audit trail
 /spb editor | tree [root] | applyedits <code>      StonyPermsWeb sessions (bridge only)
 /spb user <target> ...                             info|groups|parents|perms|permission|
@@ -149,7 +150,7 @@ because the typed write client cannot express their duration, as described above
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
 | Live SSE updates (`/v1/events`) | Parser and streaming transport only — see [docs/parity.md](docs/parity.md) | Yes |
-| Standalone SQL, `bulkupdate`, export/import, placeholders | No | Yes (SQL, bulk ops, PAPI) |
+| Standalone SQL, export/import, placeholders | No | Yes (SQL, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |
 
 The full matrix, per-item reasoning, and the ordered gap list live in

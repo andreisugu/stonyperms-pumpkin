@@ -57,7 +57,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
 | Track assignment (`settrack`, `cleartrack`) | Bridge mode; a local backend answers `Unsupported` | Yes | **Partial** |
 | Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
-| Bulk update / export-import | None | `bulkupdate`, `export`/`import`, `networksync` | **Gap** |
+| Mass update / delete (`/spb bulkupdate`) | Bridge mode: preview by default, `--confirm` to apply; standalone answers `Unsupported` | `bulkupdate` with a confirmation code | **Partial** — same safety shape, a flag instead of a code |
+| Export / import | None | file-based export and import | **Gap** |
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
@@ -94,11 +95,9 @@ implemented here | **N/A** no equivalent on Pumpkin.
    the `/v1/{users,groups}/{id}/tracks/{track}` routes; the local backend has no
    track-assignment model, so standalone answers `Unsupported` and points at
    `promote`, `demote`, and a plain parent write instead.
-7. **No `bulkupdate`, `export`, or `import`.** Gate exposes `POST /v1/bulkupdate`
-   and file-based export/import; neither is wired to the command tree yet.
-7. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
-   and the plugin does not publish a service other plugins can consume.
-
+7. **No `export` or `import`.** Gate's export and import are file-based and there is
+   no command path to them yet. `bulkupdate` is wired in bridge mode; a local backend
+   has no equivalent, so standalone answers `Unsupported`.
 ## What is genuinely at parity
 
 - **Evaluation**: the same snapshots, resolved with Gate's own source and

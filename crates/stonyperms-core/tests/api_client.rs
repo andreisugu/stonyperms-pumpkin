@@ -890,3 +890,42 @@ fn temp_only_meta_delete_sends_the_flag() {
     assert_eq!(request.url, format!("{BASE_URL}/v1/users/{UUID}/meta/rank"));
     assert_eq!(body_json(&request)["tempOnly"], true);
 }
+
+#[test]
+fn bulk_update_posts_the_request_and_dry_run_flag() {
+    let transport = MockTransport::new(vec![response_with(
+        200,
+        r#"{"dryRun":true,"groupsChanged":2,"usersChanged":3,"nodesAffected":5,"revision":9}"#,
+        &[("x-stonyperms-revision", "9")],
+    )]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+    let request = stonyperms_core::model::BulkUpdateRequest {
+        scope: "users".to_owned(),
+        action: "update".to_owned(),
+        field: "server".to_owned(),
+        value: "lobby".to_owned(),
+        constraints: vec![stonyperms_core::model::BulkConstraint {
+            field: "permission".to_owned(),
+            operator: "==".to_owned(),
+            pattern: "vip.fly".to_owned(),
+        }],
+        dry_run: true,
+    };
+
+    let response =
+        block_on(client.bulk_update(&request, Some("Console"))).expect("bulk must decode");
+
+    assert_eq!(response.body["nodesAffected"], 5);
+    let sent = transport.only_request();
+    assert_eq!(sent.method.as_str(), "POST");
+    assert_eq!(sent.url, format!("{BASE_URL}/v1/bulkupdate"));
+    let body = body_json(&sent);
+    assert_eq!(body["scope"], "users");
+    assert_eq!(body["action"], "update");
+    assert_eq!(body["field"], "server");
+    assert_eq!(body["value"], "lobby");
+    assert_eq!(body["dryRun"], true);
+    assert_eq!(body["constraints"][0]["field"], "permission");
+    assert_eq!(body["constraints"][0]["operator"], "==");
+    assert_eq!(body["constraints"][0]["pattern"], "vip.fly");
+}

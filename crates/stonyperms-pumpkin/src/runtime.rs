@@ -19,8 +19,8 @@ use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::{ClearScope, EngineConfig, JsonStorage, LocalBackend, LogFilters};
 use stonyperms_core::model::{
-    CheckResponse, CreatedSession, GroupRecordResponse, Health, MutationResponse, SearchResponse,
-    TrackRecordResponse, UserRecordResponse,
+    BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
+    MutationResponse, SearchResponse, TrackRecordResponse, UserRecordResponse,
 };
 use stonyperms_core::resolver::Decision;
 use stonyperms_core::{
@@ -779,6 +779,18 @@ impl Runtime {
         }
     }
 
+    /// Runs a mass update or delete, which needs a Gate instance.
+    pub async fn bulk_update(
+        &self,
+        request: &BulkUpdateRequest,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<WriteResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.bulk_update(request, actor).await,
+            Backend::Standalone(_) => Err(Error::Unsupported(bulk_message())),
+        }
+    }
+
     /// Opens a StonyPermsWeb editor session, which needs a Gate instance.
     pub async fn create_editor_session(
         &self,
@@ -1404,6 +1416,11 @@ fn mutation(response: WriteResponse) -> MutationResponse {
         revision: response.revision,
         replayed: response.replayed,
     }
+}
+
+/// Message used by the bulk routes, which a local backend cannot serve yet.
+fn bulk_message() -> String {
+    "bulk updates need bridge mode; the local store has no equivalent of bulkupdate".to_owned()
 }
 
 /// Message used by the track-assignment routes, which a local backend cannot serve yet.

@@ -16,8 +16,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::context::{self, validate_contexts};
 use crate::model::{
-    BatchSnapshots, CheckResponse, CreatedSession, GroupRecordResponse, Health, Revision,
-    SearchResponse, Snapshot, TrackRecordResponse, UserRecordResponse, UsersPage,
+    BatchSnapshots, BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
+    Revision, SearchResponse, Snapshot, TrackRecordResponse, UserRecordResponse, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -1196,6 +1196,21 @@ impl StonyPermsClient {
             None,
         )
         .await
+    }
+
+    /// Applies a mass update or delete: `POST /v1/bulkupdate`.
+    ///
+    /// `dry_run` asks Gate to report the affected counts without mutating anything, which is how
+    /// the console shows a preview before a confirmed run.
+    pub async fn bulk_update(
+        &self,
+        request: &BulkUpdateRequest,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body =
+            serde_json::to_value(request).map_err(|error| Error::Decode(error.to_string()))?;
+        self.write(Method::POST, "/v1/bulkupdate", Some(body), actor, None)
+            .await
     }
 
     /// Opens a StonyPermsWeb editor session: `POST /v1/editor/sessions`.
