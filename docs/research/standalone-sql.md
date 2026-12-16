@@ -286,6 +286,26 @@ backend, or an upstream release supporting preview 3. Neither exists today as fa
 as this spike can tell. Note this is *our* measurement, not a claim about Turso's
 roadmap — re-check before writing it off permanently.
 
+**Q4 answered here too (2026-12-16), and positively.** A temporary probe inside the
+plugin exercised `std::fs` through Pumpkin's preopens on `wasm32-wasip3`:
+
+```
+open=ok write=ok flush=ok seek=ok read=ok readbuf=[5, 6, 7] set_len=ok sync=ok len=Some(3) remove=ok
+```
+
+Seek to offset 4 returned the bytes written there, `set_len(3)` truncated the
+file, `sync_all` succeeded, `remove` cleaned up. So **random-access file I/O is
+available**, which is the assumption both SQLite approaches rest on. A custom
+SQLite VFS is therefore viable in principle; only the engine is missing.
+
+**Q12 answered from the local Java sources.** `stonyperms-bridge`'s
+`SqlLocalStorage.java` and Gate's `storage/sql.go` both emit **16**
+`CREATE TABLE IF NOT EXISTS` statements, with the same base table names
+(`groups`, `group_nodes`, `group_parents`, `group_meta`, `group_meta_entries`,
+`group_affixes`, `users`, `user_*`, `tracks`, `track_groups`, `logs`,
+`schema_meta`), the same `prefix + name` scheme, and identical columns where
+spot-checked. The three-way contract is real.
+
 **Approach B is now the cheapest live experiment**, and it has a different
 blocker: a `wasm32-wasip3` C toolchain (wasi-sdk-34 is reported to exist) plus
 `rusqlite`'s `wasm32-wasi-vfs`.
@@ -447,6 +467,7 @@ Q10–Q12 are the fallbacks.
 | # | Approach | Crates / versions to check | storage_type served | File-compatible with Gate? | Dies if |
 | :-- | :--- | :--- | :--- | :--- | :--- |
 | A | Turso / limbo in-process | `turso_core` 0.8.4 | `sqlite` | yes, if it writes standard files | **confirmed blocked**: getrandom 0.3.4 hard-errors on wasip3 (2026-12-16) |
+| C | Custom VFS over our own btree | own code | `sqlite` | yes, if the format is exact | **viable now** that Q4 proved random access; months of work |
 | B | `rusqlite` bundled | `rusqlite` + `cc`, wasi-sdk | `sqlite` | yes | Q1 or Q2 fails |
 | C | Custom VFS on a pure-Rust engine | `sqlite3-parser` + own btree — unrealistic | — | — | out of scope |
 | D | HTTP SQL gateway sidecar | gateway project + our `http.outbound` | `mysql`, `mariadb`, `postgres` | yes (gateway talks real protocol) | Q7 fails |
