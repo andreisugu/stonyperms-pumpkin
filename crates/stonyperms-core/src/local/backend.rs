@@ -40,6 +40,8 @@
 //! being mutated and to install the reloaded engine.
 
 use std::collections::BTreeMap;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
@@ -52,8 +54,9 @@ use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
 use crate::local::storage::{DEFAULT_GROUP, JsonStorage};
 use crate::model::{
-    CheckResponse, GroupRecordResponse, GroupRef, Health, MutationResponse, Revision, SearchHit,
-    SearchResponse, Snapshot, TrackRecordResponse, UserRecordResponse, UserSummary, UsersPage,
+    BulkConstraint, BulkUpdateRequest, BulkUpdateSummary, CheckResponse, GroupRecordResponse,
+    GroupRef, Health, MutationResponse, Revision, SearchHit, SearchResponse, Snapshot,
+    TrackRecordResponse, UserRecordResponse, UserSummary, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -1654,6 +1657,77 @@ impl LocalBackend {
     }
 
     // -------------------------------------------------------------------------
+    // Bulk updates
+    // -------------------------------------------------------------------------
+
+    /// Mirrors `POST /v1/bulkupdate`.
+    ///
+    /// Validation, matching, and the reported counts follow `manager.runBulkUpdate`: `scope`
+    /// selects users, groups, or both, `action` either rewrites every matching node or
+    /// removes it, and every `where` clause must hold. A dry run reports the same counts
+    /// without writing, auditing, or bumping the revision, so its summary carries the current
+    /// revision while an applied run carries the new one.
+    pub fn bulk_update(&self, request: &BulkUpdateRequest) -> Result<BulkUpdateSummary> {
+        let plan = BulkPlan::validate(request)?;
+        let actor = self.resolve_actor(None);
+        let _gate = self.write_gate();
+        let mut summary = BulkUpdateSummary {
+            dry_run: plan.dry_run,
+            revision: self.current_revision(),
+            ..BulkUpdateSummary::default()
+        };
+        let mut groups = Vec::new();
+        let mut users = Vec::new();
+        {
+            let engine = self.engine();
+            let data = engine.data();
+            if matches!(plan.scope, BulkScope::All | BulkScope::Groups) {
+                for group in data.groups.values() {
+                    let (nodes, affected, changed) = apply_bulk_to_nodes(&group.nodes, &plan);
+                    if !changed {
+                        continue;
+                    }
+                    summary.groups_changed += 1;
+                    summary.nodes_affected += affected;
+                    if !plan.dry_run {
+                        let mut next = group.clone();
+                        next.nodes = nodes;
+                        groups.push(next);
+                    }
+                }
+            }
+            if matches!(plan.scope, BulkScope::All | BulkScope::Users) {
+                for user in data.users.values() {
+                    let (nodes, affected, changed) = apply_bulk_to_nodes(&user.nodes, &plan);
+                    if !changed {
+                        continue;
+                    }
+                    summary.users_changed += 1;
+                    summary.nodes_affected += affected;
+                    if !plan.dry_run {
+                        let mut next = user.clone();
+                        next.nodes = nodes;
+                        users.push(next);
+                    }
+                }
+            }
+        }
+        if plan.dry_run || (groups.is_empty() && users.is_empty()) {
+            return Ok(summary);
+        }
+        for group in &groups {
+            self.storage.save_group(group)?;
+        }
+        for user in &users {
+            self.storage.save_user(user)?;
+        }
+        self.append_entry(&actor, "general", "bulkupdate", &plan.audit(&summary))?;
+        self.reload_engine()?;
+        summary.revision = self.bump_revision();
+        Ok(summary)
+    }
+
+    // -------------------------------------------------------------------------
     // Shared write path
     // -------------------------------------------------------------------------
 
@@ -2368,6 +2442,456 @@ fn remove_node(nodes: &mut Vec<Node>, key: &str, contexts: &BTreeMap<String, Str
     }
 }
 
+// -----------------------------------------------------------------------------
+// Bulk updates
+// -----------------------------------------------------------------------------
+
+/// Returns Gate's `400 invalid_bulk_update` API error for a rejected bulk request.
+fn invalid_bulk(message: String) -> Error {
+    Error::api(400, "invalid_bulk_update", message)
+}
+
+/// Resource set a bulk update walks, mirroring `BulkUpdateOptions.Scope`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BulkScope {
+    /// Every group and every user.
+    All,
+    /// Users only.
+    Users,
+    /// Groups only.
+    Groups,
+}
+
+impl BulkScope {
+    /// Parses a request scope, treating blank input as [`BulkScope::All`].
+    fn parse(raw: &str) -> Result<Self> {
+        let scope = raw.trim().to_ascii_lowercase();
+        match scope.as_str() {
+            "" | "all" => Ok(Self::All),
+            "users" => Ok(Self::Users),
+            "groups" => Ok(Self::Groups),
+            _ => Err(invalid_bulk(format!(
+                "invalid bulkupdate scope \"{scope}\" (expected all, users, or groups)"
+            ))),
+        }
+    }
+
+    /// Returns the wire spelling of this scope.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Users => "users",
+            Self::Groups => "groups",
+        }
+    }
+}
+
+/// Field a bulk `update` writes, mirroring the update half of `BulkUpdateOptions.Field`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BulkField {
+    /// The permission key itself.
+    Permission,
+    /// The `server` context value.
+    Server,
+    /// The `world` context value.
+    World,
+}
+
+impl BulkField {
+    /// Parses an update field.
+    fn parse(raw: &str) -> Result<Self> {
+        let field = raw.trim().to_ascii_lowercase();
+        match field.as_str() {
+            "permission" => Ok(Self::Permission),
+            "server" => Ok(Self::Server),
+            "world" => Ok(Self::World),
+            _ => Err(invalid_bulk(format!(
+                "invalid bulkupdate field \"{field}\" (expected permission, server, or world)"
+            ))),
+        }
+    }
+}
+
+/// Field a bulk `where` clause compares, mirroring `BulkConstraint.Field`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BulkMatchField {
+    /// The permission key.
+    Permission,
+    /// The stored grant, compared as `true` or `false`.
+    Value,
+    /// The `server` context value.
+    Server,
+    /// The `world` context value.
+    World,
+}
+
+/// Comparison a bulk `where` clause applies, mirroring `BulkConstraint.Operator`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BulkOperator {
+    /// Exact match.
+    Equal,
+    /// Inequality; a node without the field satisfies it.
+    NotEqual,
+    /// Glob or substring match.
+    Matches,
+    /// Negated [`BulkOperator::Matches`]; a node without the field satisfies it.
+    NotMatches,
+}
+
+/// One validated `where` clause from a bulk update request.
+#[derive(Clone, Debug)]
+struct BulkPredicate {
+    /// Field the clause compares.
+    field: BulkMatchField,
+    /// Comparison the clause applies.
+    operator: BulkOperator,
+    /// Trimmed, lowercased pattern the clause compares against.
+    pattern: String,
+}
+
+impl BulkPredicate {
+    /// Validates one clause, mirroring the constraint loop in `validateBulkOptions`.
+    fn validate(constraint: &BulkConstraint) -> Result<Self> {
+        let field = match constraint.field.trim().to_ascii_lowercase().as_str() {
+            "permission" => BulkMatchField::Permission,
+            "value" => BulkMatchField::Value,
+            "server" => BulkMatchField::Server,
+            "world" => BulkMatchField::World,
+            _ => {
+                return Err(invalid_bulk(format!(
+                    "invalid constraint field \"{}\"",
+                    constraint.field
+                )));
+            }
+        };
+        let operator = match constraint.operator.trim() {
+            "==" => BulkOperator::Equal,
+            "!=" => BulkOperator::NotEqual,
+            "~~" => BulkOperator::Matches,
+            "!~" => BulkOperator::NotMatches,
+            _ => {
+                return Err(invalid_bulk(format!(
+                    "invalid constraint operator \"{}\" (expected ==, !=, ~~, or !~)",
+                    constraint.operator
+                )));
+            }
+        };
+        // `validateBulkOptions` lowercases `permission` and `value` patterns and the matcher
+        // lowercases every pattern again, so one lowercase step covers both of them.
+        Ok(Self {
+            field,
+            operator,
+            pattern: constraint.pattern.trim().to_ascii_lowercase(),
+        })
+    }
+
+    /// Returns true when `node` satisfies this clause, mirroring `nodeMatchesAllConstraints`.
+    fn matches(&self, node: &Node) -> bool {
+        let (actual, present) = self.actual(node);
+        match self.operator {
+            BulkOperator::Equal => present && actual == self.pattern,
+            BulkOperator::NotEqual => !present || actual != self.pattern,
+            BulkOperator::Matches => present && wildcard_or_contains(&actual, &self.pattern),
+            BulkOperator::NotMatches => !present || !wildcard_or_contains(&actual, &self.pattern),
+        }
+    }
+
+    /// Returns the compared value, lowercased, and whether the node carries the field.
+    fn actual(&self, node: &Node) -> (String, bool) {
+        match self.field {
+            BulkMatchField::Permission => (node.key.to_ascii_lowercase(), true),
+            BulkMatchField::Value => ((if node.value { "true" } else { "false" }).to_owned(), true),
+            BulkMatchField::Server => context_value(node, "server"),
+            BulkMatchField::World => context_value(node, "world"),
+        }
+    }
+}
+
+/// Returns one node context value lowercased, and whether the node carries the key.
+fn context_value(node: &Node, key: &str) -> (String, bool) {
+    match node.contexts.get(key) {
+        Some(value) => (value.to_ascii_lowercase(), true),
+        None => (String::new(), false),
+    }
+}
+
+/// Returns true when `node` satisfies every clause.
+fn node_matches(node: &Node, predicates: &[BulkPredicate]) -> bool {
+    predicates.iter().all(|predicate| predicate.matches(node))
+}
+
+/// A validated bulk update, ready to apply to stored node lists.
+#[derive(Clone, Debug)]
+struct BulkPlan {
+    /// Records to walk.
+    scope: BulkScope,
+    /// Field an `update` writes; `None` for a `delete`.
+    field: Option<BulkField>,
+    /// Value an `update` writes, trimmed and lowercased for a permission key.
+    value: String,
+    /// Clauses every touched node must satisfy.
+    predicates: Vec<BulkPredicate>,
+    /// Report the counts instead of writing.
+    dry_run: bool,
+}
+
+impl BulkPlan {
+    /// Validates `request` the way `validateBulkOptions` does.
+    fn validate(request: &BulkUpdateRequest) -> Result<Self> {
+        let scope = BulkScope::parse(&request.scope)?;
+        let action = request.action.trim().to_ascii_lowercase();
+        let (field, value) = match action.as_str() {
+            "update" => {
+                let field = BulkField::parse(&request.field)?;
+                let value = match field {
+                    BulkField::Permission => request.value.trim().to_ascii_lowercase(),
+                    BulkField::Server | BulkField::World => request.value.trim().to_owned(),
+                };
+                if value.is_empty() {
+                    return Err(invalid_bulk(
+                        "bulkupdate value cannot be empty for update action".to_owned(),
+                    ));
+                }
+                (Some(field), value)
+            }
+            "delete" => (None, String::new()),
+            _ => {
+                return Err(invalid_bulk(format!(
+                    "invalid bulkupdate action \"{action}\" (expected update or delete)"
+                )));
+            }
+        };
+        let predicates = request
+            .constraints
+            .iter()
+            .map(BulkPredicate::validate)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            scope,
+            field,
+            value,
+            predicates,
+            dry_run: request.dry_run,
+        })
+    }
+
+    /// Returns the audit description recorded for an applied run.
+    fn audit(&self, summary: &BulkUpdateSummary) -> String {
+        format!(
+            "BulkUpdate {} {} ({} nodes across {} groups, {} users)",
+            self.scope.as_str(),
+            if self.field.is_some() {
+                "update"
+            } else {
+                "delete"
+            },
+            summary.nodes_affected,
+            summary.groups_changed,
+            summary.users_changed
+        )
+    }
+}
+
+/// Applies `plan` to one node list, mirroring `applyBulkToNodeSlice`.
+///
+/// Returns the replacement nodes, how many matched the clauses, and whether the record
+/// actually changed. A matched node counts as affected even when an `update` rewrites it to
+/// the value it already held, but the record is only reported when at least one node differs.
+fn apply_bulk_to_nodes(nodes: &[Node], plan: &BulkPlan) -> (Vec<Node>, usize, bool) {
+    let mut next = Vec::with_capacity(nodes.len());
+    let mut affected = 0;
+    let mut changed = false;
+    for node in nodes {
+        if !node_matches(node, &plan.predicates) {
+            next.push(node.clone());
+            continue;
+        }
+        let Some(field) = plan.field else {
+            affected += 1;
+            changed = true;
+            continue;
+        };
+        let mut rewritten = node.clone();
+        match field {
+            BulkField::Permission => {
+                if rewritten.key != plan.value {
+                    rewritten.key.clone_from(&plan.value);
+                    changed = true;
+                }
+            }
+            BulkField::Server => {
+                if set_context(&mut rewritten.contexts, "server", &plan.value) {
+                    changed = true;
+                }
+            }
+            BulkField::World => {
+                if set_context(&mut rewritten.contexts, "world", &plan.value) {
+                    changed = true;
+                }
+            }
+        }
+        affected += 1;
+        next.push(rewritten);
+    }
+    (next, affected, changed)
+}
+
+/// Writes one context value, reporting whether it differed case-insensitively.
+fn set_context(contexts: &mut BTreeMap<String, String>, key: &str, value: &str) -> bool {
+    if contexts
+        .get(key)
+        .is_some_and(|existing| existing.eq_ignore_ascii_case(value))
+    {
+        return false;
+    }
+    contexts.insert(key.to_owned(), value.to_owned());
+    true
+}
+
+/// Returns true when `value` matches `pattern` as a glob or contains it, mirroring
+/// `wildcardOrContains`.
+///
+/// A pattern holding `*`, `?`, or `[` is matched with [`path_match`] instead of being
+/// searched for, and `%` behaves as `*` in both cases.
+fn wildcard_or_contains(value: &str, pattern: &str) -> bool {
+    let alternative = pattern.replace('%', "*");
+    if pattern.contains(['*', '?', '[']) {
+        return path_match(pattern, value)
+            || (pattern.contains('%') && path_match(&alternative, value));
+    }
+    (pattern.contains('%') && path_match(&alternative, value)) || value.contains(pattern)
+}
+
+/// One element of a Go `path.Match` pattern.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum GlobToken {
+    /// `*`: any run of characters other than `/`.
+    Star,
+    /// `?`: exactly one character other than `/`.
+    Any,
+    /// A literal character, possibly escaped with `\`.
+    Literal(char),
+    /// `[...]`: a character class, optionally negated with `^`.
+    Class {
+        /// Inclusive character ranges the class accepts.
+        ranges: Vec<(char, char)>,
+        /// True when the class accepts everything the ranges exclude.
+        negated: bool,
+    },
+}
+
+/// Matches a whole name against a Go `path.Match` pattern.
+///
+/// `*` spans characters other than `/`, `?` matches one of them, `[...]` is a class with
+/// optional `^` negation and `lo-hi` ranges, and `\` escapes the next character. A malformed
+/// pattern never matches, which is how the Go manager treats a `path.Match` error.
+fn path_match(pattern: &str, name: &str) -> bool {
+    let Some(tokens) = parse_glob(pattern) else {
+        return false;
+    };
+    glob_match(&tokens, &name.chars().collect::<Vec<char>>())
+}
+
+/// Parses a Go `path.Match` pattern, returning `None` when it is malformed.
+fn parse_glob(pattern: &str) -> Option<Vec<GlobToken>> {
+    let mut tokens = Vec::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(character) = chars.next() {
+        tokens.push(match character {
+            '*' => GlobToken::Star,
+            '?' => GlobToken::Any,
+            '\\' => GlobToken::Literal(chars.next()?),
+            '[' => parse_glob_class(&mut chars)?,
+            literal => GlobToken::Literal(literal),
+        });
+    }
+    Some(tokens)
+}
+
+/// Parses one `[...]` class, consuming the closing `]`.
+fn parse_glob_class(chars: &mut Peekable<Chars<'_>>) -> Option<GlobToken> {
+    let mut negated = false;
+    if chars.peek() == Some(&'^') {
+        chars.next();
+        negated = true;
+    }
+    let mut ranges = Vec::new();
+    loop {
+        if chars.peek() == Some(&']') && !ranges.is_empty() {
+            chars.next();
+            break;
+        }
+        let low = parse_glob_member(chars)?;
+        let high = if chars.peek() == Some(&'-') {
+            chars.next();
+            parse_glob_member(chars)?
+        } else {
+            low
+        };
+        ranges.push((low, high));
+    }
+    Some(GlobToken::Class { ranges, negated })
+}
+
+/// Parses one class member, rejecting `-`, `]`, and the end of the pattern like `getEsc`.
+fn parse_glob_member(chars: &mut Peekable<Chars<'_>>) -> Option<char> {
+    match chars.peek() {
+        None | Some('-' | ']') => return None,
+        Some(_) => {}
+    }
+    let escaped = chars.next()?;
+    let member = if escaped == '\\' {
+        chars.next()?
+    } else {
+        escaped
+    };
+    // Go requires another character after a member, so a class cannot be closed here.
+    chars.peek()?;
+    Some(member)
+}
+
+/// Matches parsed tokens against the whole name, backtracking over `*` without crossing `/`.
+fn glob_match(tokens: &[GlobToken], name: &[char]) -> bool {
+    let (mut token, mut index) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while index < name.len() {
+        let matched = match tokens.get(token) {
+            Some(GlobToken::Star) => {
+                star = Some((token, index));
+                token += 1;
+                continue;
+            }
+            Some(GlobToken::Any) => name[index] != '/',
+            Some(GlobToken::Literal(literal)) => *literal == name[index],
+            Some(GlobToken::Class { ranges, negated }) => {
+                let inside = ranges
+                    .iter()
+                    .any(|(low, high)| *low <= name[index] && name[index] <= *high);
+                inside != *negated
+            }
+            None => false,
+        };
+        if matched {
+            token += 1;
+            index += 1;
+            continue;
+        }
+        match star {
+            Some((star_token, star_index))
+                if star_index < name.len() && name[star_index] != '/' =>
+            {
+                star = Some((star_token, star_index + 1));
+                token = star_token + 1;
+                index = star_index + 1;
+            }
+            _ => return false,
+        }
+    }
+    tokens[token..]
+        .iter()
+        .all(|token| matches!(token, GlobToken::Star))
+}
+
 /// Inserts a parent link, applying `mode` to a link with the same group and contexts.
 ///
 /// [`ParentMode::Add`] and [`ParentMode::Set`] give the stored link the requested expiry,
@@ -2705,4 +3229,51 @@ fn offline_player_uuid(username: &str) -> Uuid {
         &Uuid::NAMESPACE_DNS,
         format!("OfflinePlayer:{}", username.trim().to_lowercase()).as_bytes(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{path_match, wildcard_or_contains};
+
+    #[test]
+    fn path_match_follows_the_go_algorithm() {
+        assert!(path_match("vip.*", "vip.fly"));
+        assert!(!path_match("vip.*", "viptrain"));
+        assert!(path_match("*", "anything.at.all"));
+        assert!(!path_match("*", "a/b"), "`*` must not cross a slash");
+        assert!(path_match("a?c", "abc"));
+        assert!(!path_match("a?c", "a/c"), "`?` must not match a slash");
+        assert!(path_match("a*b*c", "axxbyyc"));
+        assert!(!path_match("a*b*c", "axxbyy"));
+        assert!(path_match("[abc]", "b"));
+        assert!(!path_match("[abc]", "d"));
+        assert!(path_match("[a-c]x", "bx"));
+        assert!(path_match("[^a-c]", "d"));
+        assert!(!path_match("[^a-c]", "b"));
+        assert!(
+            path_match("a\\*b", "a*b"),
+            "a backslash escapes a metacharacter"
+        );
+        assert!(!path_match("a\\*b", "axb"));
+        assert!(path_match("", ""));
+        assert!(!path_match("", "a"));
+        assert!(!path_match("[", "a"), "a malformed pattern never matches");
+        assert!(!path_match("a[", "ab"));
+    }
+
+    #[test]
+    fn wildcard_or_contains_falls_back_to_substrings() {
+        assert!(wildcard_or_contains("essentials.home", "essentials"));
+        assert!(wildcard_or_contains("essentials.home", "tials.hom"));
+        assert!(wildcard_or_contains("essentials.home", "*.home"));
+        assert!(!wildcard_or_contains("essentials.home", "*.net"));
+        assert!(
+            wildcard_or_contains("essentials.home", "essentials%"),
+            "`%` behaves as `*`"
+        );
+        assert!(
+            !wildcard_or_contains("essentials.home", "[a-c]"),
+            "a pattern with a metacharacter is never searched for as a substring"
+        );
+    }
 }

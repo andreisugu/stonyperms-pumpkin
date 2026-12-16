@@ -11,6 +11,7 @@ use stonyperms_core::local::backend::{ClearScope, LocalBackend, LogFilters};
 use stonyperms_core::local::engine::{EngineConfig, LocalEngine, now_unix};
 use stonyperms_core::local::model::{Group, Track, User};
 use stonyperms_core::local::storage::JsonStorage;
+use stonyperms_core::model::{BulkConstraint, BulkUpdateRequest};
 use uuid::Uuid;
 
 const USER: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
@@ -55,6 +56,43 @@ fn api_status(error: &Error) -> Option<u16> {
         Error::Api { status, .. } => Some(*status),
         _ => None,
     }
+}
+
+/// Builds one bulk request with no `where` clauses and no dry run.
+fn bulk(scope: &str, action: &str, field: &str, value: &str) -> BulkUpdateRequest {
+    BulkUpdateRequest {
+        scope: scope.to_owned(),
+        action: action.to_owned(),
+        field: field.to_owned(),
+        value: value.to_owned(),
+        ..BulkUpdateRequest::default()
+    }
+}
+
+/// Builds one `where` clause.
+fn clause(field: &str, operator: &str, pattern: &str) -> BulkConstraint {
+    BulkConstraint {
+        field: field.to_owned(),
+        operator: operator.to_owned(),
+        pattern: pattern.to_owned(),
+    }
+}
+
+/// Runs a request expected to be rejected, returning its status, code, and message.
+fn bulk_error(backend: &LocalBackend, request: &BulkUpdateRequest) -> (u16, String, String) {
+    match backend.bulk_update(request).unwrap_err() {
+        Error::Api {
+            status,
+            code,
+            message,
+        } => (status, code, message),
+        other => panic!("expected a bulk validation error, got {other:?}"),
+    }
+}
+
+/// Returns the stored node keys of a user record, in stored order.
+fn node_keys(record: &User) -> Vec<String> {
+    record.nodes.iter().map(|node| node.key.clone()).collect()
 }
 
 #[test]
@@ -1549,4 +1587,394 @@ fn expired_records_are_ignored_by_check_after_a_reload() {
     assert_eq!(reloaded.users_page(10, 0, Some("vip")).total, 0);
     let members = reloaded.group_members("vip").unwrap();
     assert!(members["members"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn bulk_dry_run_reports_counts_without_mutating() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend
+        .set_permission(USER, "kit.old", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_permission(
+            USER,
+            "essentials.home",
+            true,
+            0,
+            &contexts(&[("server", "survival")]),
+            None,
+        )
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+    backend
+        .group_set_permission("vip", "kit.old", true, 0, &contexts(&[]), None)
+        .unwrap();
+    assert_eq!(backend.revision().revision, 6);
+
+    let mut request = bulk("users", "update", "permission", "kit.new");
+    request.constraints = vec![clause("permission", "==", "kit.old")];
+    request.dry_run = true;
+    let summary = backend.bulk_update(&request).unwrap();
+
+    assert!(summary.dry_run);
+    assert_eq!(summary.groups_changed, 0, "the users scope skips groups");
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 1);
+    assert_eq!(summary.revision, 6, "a preview keeps the current revision");
+    assert_eq!(
+        backend.revision().revision,
+        6,
+        "a preview must not bump the revision"
+    );
+
+    assert_eq!(
+        node_keys(&user(&backend, USER)),
+        vec!["kit.old", "essentials.home"]
+    );
+    assert_eq!(group(&backend, "vip").nodes[0].key, "kit.old");
+
+    // The same request without the dry run writes, and reports the new revision.
+    request.dry_run = false;
+    let applied = backend.bulk_update(&request).unwrap();
+    assert!(!applied.dry_run);
+    assert_eq!(applied.users_changed, 1);
+    assert_eq!(applied.nodes_affected, 1);
+    assert_eq!(applied.revision, 7);
+    assert_eq!(backend.revision().revision, 7);
+    assert_eq!(
+        node_keys(&user(&backend, USER)),
+        vec!["kit.new", "essentials.home"]
+    );
+}
+
+#[test]
+fn bulk_update_rewrites_keys_and_contexts() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend
+        .set_permission(USER, "kit.old", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_permission(
+            USER,
+            "essentials.home",
+            true,
+            0,
+            &contexts(&[("server", "survival")]),
+            None,
+        )
+        .unwrap();
+
+    // A permission update drops the old key and installs the new one in place.
+    let mut rename = bulk("users", "update", "permission", "Kit.New");
+    rename.constraints = vec![clause("permission", "==", "KIT.OLD")];
+    let summary = backend.bulk_update(&rename).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 1);
+    assert_eq!(summary.revision, 5);
+    assert_eq!(
+        node_keys(&user(&backend, USER)),
+        vec!["kit.new", "essentials.home"],
+        "a rename keeps the node order"
+    );
+    assert_eq!(backend.check(uuid, "kit.new", &contexts(&[])).value, "true");
+    assert_eq!(
+        backend.check(uuid, "kit.old", &contexts(&[])).value,
+        "undefined"
+    );
+
+    // A `server` update rewrites the context value, keeping the rest of the node.
+    let mut rewrite = bulk("users", "update", "server", "lobby");
+    rewrite.constraints = vec![clause("permission", "==", "essentials.home")];
+    let summary = backend.bulk_update(&rewrite).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 1);
+    assert_eq!(summary.revision, 6);
+    let record = user(&backend, USER);
+    let home = record
+        .nodes
+        .iter()
+        .find(|node| node.key == "essentials.home")
+        .unwrap();
+    assert_eq!(
+        home.contexts.get("server").map(String::as_str),
+        Some("lobby")
+    );
+    assert_eq!(
+        backend
+            .check(uuid, "essentials.home", &contexts(&[("server", "lobby")]))
+            .value,
+        "true"
+    );
+
+    // A node the update would rewrite to the value it already holds is not a change.
+    let mut idle = bulk("users", "update", "permission", "kit.new");
+    idle.constraints = vec![clause("permission", "==", "kit.new")];
+    let summary = backend.bulk_update(&idle).unwrap();
+    assert_eq!(summary.users_changed, 0);
+    assert_eq!(summary.nodes_affected, 0);
+    assert_eq!(summary.revision, 6, "an idle run keeps the revision");
+}
+
+#[test]
+fn bulk_delete_removes_the_targeted_nodes() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "Notch", None, false, None)
+        .unwrap();
+    backend
+        .set_permission(USER, "kit.old", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_permission(USER, "essentials.home", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+    backend
+        .group_set_permission("vip", "kit.old", true, 0, &contexts(&[]), None)
+        .unwrap();
+
+    let mut request = bulk("all", "delete", "", "");
+    request.constraints = vec![clause("permission", "==", "kit.old")];
+    let summary = backend.bulk_update(&request).unwrap();
+    assert_eq!(summary.groups_changed, 1);
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 2);
+    assert_eq!(summary.revision, 7, "one revision bump covers every record");
+
+    assert_eq!(
+        node_keys(&user(&backend, USER)),
+        vec!["essentials.home"],
+        "the unrelated node survives"
+    );
+    assert!(group(&backend, "vip").nodes.is_empty());
+    assert_eq!(
+        group(&backend, "default").nodes.len(),
+        3,
+        "the seeded groups keep their nodes"
+    );
+    assert_eq!(
+        backend.check(uuid, "kit.old", &contexts(&[])).value,
+        "undefined"
+    );
+
+    let logs = backend.logs(&LogFilters::default());
+    let logs = logs["logs"].as_array().unwrap();
+    let last = logs.first().expect("the audit log cannot be empty");
+    assert_eq!(last["targetType"], "general");
+    assert_eq!(last["target"], "bulkupdate");
+    assert_eq!(
+        last["action"],
+        "BulkUpdate all delete (2 nodes across 1 groups, 1 users)"
+    );
+}
+
+#[test]
+fn bulk_constraints_exclude_unmatched_records() {
+    let (_temp, backend) = backend();
+    let lobby = Uuid::from_u64_pair(3, 4);
+    let survival = Uuid::from_u64_pair(5, 6);
+    for (uuid, name) in [(lobby, "Lobby"), (survival, "Survival")] {
+        backend
+            .ensure_user(Some(uuid), name, None, false, None)
+            .unwrap();
+    }
+    backend
+        .set_permission(
+            &lobby.to_string(),
+            "kit.vip",
+            true,
+            0,
+            &contexts(&[("server", "lobby")]),
+            None,
+        )
+        .unwrap();
+    backend
+        .set_permission(
+            &survival.to_string(),
+            "kit.vip",
+            true,
+            0,
+            &contexts(&[("server", "survival")]),
+            None,
+        )
+        .unwrap();
+
+    // Both records hold `kit.vip`, so only the `server` clause separates them.
+    let mut request = bulk("users", "update", "permission", "kit.pro");
+    request.constraints = vec![
+        clause("permission", "==", "kit.vip"),
+        clause("server", "==", "lobby"),
+    ];
+    let summary = backend.bulk_update(&request).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 1);
+    assert_eq!(summary.revision, 6);
+    assert_eq!(
+        node_keys(&user(&backend, &lobby.to_string())),
+        vec!["kit.pro"]
+    );
+    assert_eq!(
+        node_keys(&user(&backend, &survival.to_string())),
+        vec!["kit.vip"]
+    );
+
+    // A clause nothing satisfies leaves every record and the revision alone.
+    let mut nowhere = bulk("users", "update", "permission", "kit.none");
+    nowhere.constraints = vec![clause("server", "==", "creative")];
+    let summary = backend.bulk_update(&nowhere).unwrap();
+    assert_eq!(summary.groups_changed, 0);
+    assert_eq!(summary.users_changed, 0);
+    assert_eq!(summary.nodes_affected, 0);
+    assert_eq!(summary.revision, 6);
+
+    // `value` compares the stored grant, so a true node is not a denial.
+    let mut denied = bulk("users", "update", "permission", "kit.denied");
+    denied.constraints = vec![
+        clause("permission", "==", "kit.pro"),
+        clause("value", "==", "false"),
+    ];
+    let summary = backend.bulk_update(&denied).unwrap();
+    assert_eq!(summary.users_changed, 0);
+    assert_eq!(summary.revision, 6);
+}
+
+#[test]
+fn bulk_where_operators_select_matching_nodes() {
+    let (_temp, backend) = backend();
+    let first = Uuid::from_u64_pair(7, 8);
+    let second = Uuid::from_u64_pair(9, 10);
+    for (uuid, name) in [(first, "First"), (second, "Second")] {
+        backend
+            .ensure_user(Some(uuid), name, None, false, None)
+            .unwrap();
+    }
+    backend
+        .set_permission(&first.to_string(), "kit.vip", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_permission(
+            &second.to_string(),
+            "kit.mvp",
+            true,
+            0,
+            &contexts(&[]),
+            None,
+        )
+        .unwrap();
+
+    // `!=` keeps the nodes whose key differs.
+    let mut not_equal = bulk("users", "update", "permission", "kit.other");
+    not_equal.constraints = vec![clause("permission", "!=", "kit.vip")];
+    let summary = backend.bulk_update(&not_equal).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(summary.nodes_affected, 1);
+    assert_eq!(
+        node_keys(&user(&backend, &first.to_string())),
+        vec!["kit.vip"]
+    );
+    assert_eq!(
+        node_keys(&user(&backend, &second.to_string())),
+        vec!["kit.other"]
+    );
+
+    // `~~` is a glob over the key.
+    let mut matches = bulk("users", "update", "permission", "kit.pro");
+    matches.constraints = vec![clause("permission", "~~", "kit.v*")];
+    let summary = backend.bulk_update(&matches).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(
+        node_keys(&user(&backend, &first.to_string())),
+        vec!["kit.pro"]
+    );
+    assert_eq!(
+        node_keys(&user(&backend, &second.to_string())),
+        vec!["kit.other"]
+    );
+
+    // `!~` is the negation of `~~`, so it selects the other record.
+    let mut not_matches = bulk("users", "update", "permission", "kit.free");
+    not_matches.constraints = vec![clause("permission", "!~", "kit.p*")];
+    let summary = backend.bulk_update(&not_matches).unwrap();
+    assert_eq!(summary.users_changed, 1);
+    assert_eq!(
+        node_keys(&user(&backend, &first.to_string())),
+        vec!["kit.pro"]
+    );
+    assert_eq!(
+        node_keys(&user(&backend, &second.to_string())),
+        vec!["kit.free"]
+    );
+}
+
+#[test]
+fn bulk_rejects_invalid_scope_action_field_and_operator() {
+    let (_temp, backend) = backend();
+
+    let invalid_scope = bulk("worlds", "update", "permission", "kit.vip");
+    let (status, code, message) = bulk_error(&backend, &invalid_scope);
+    assert_eq!((status, code.as_str()), (400, "invalid_bulk_update"));
+    assert_eq!(
+        message,
+        "invalid bulkupdate scope \"worlds\" (expected all, users, or groups)"
+    );
+
+    let invalid_action = bulk("users", "remove", "permission", "kit.vip");
+    assert_eq!(
+        bulk_error(&backend, &invalid_action),
+        (
+            400,
+            "invalid_bulk_update".to_owned(),
+            "invalid bulkupdate action \"remove\" (expected update or delete)".to_owned()
+        )
+    );
+
+    let invalid_field = bulk("users", "update", "context", "kit.vip");
+    assert_eq!(
+        bulk_error(&backend, &invalid_field).2,
+        "invalid bulkupdate field \"context\" (expected permission, server, or world)"
+    );
+
+    let empty_value = bulk("users", "update", "server", "   ");
+    assert_eq!(
+        bulk_error(&backend, &empty_value).2,
+        "bulkupdate value cannot be empty for update action"
+    );
+
+    let mut invalid_clause = bulk("users", "update", "permission", "kit.vip");
+    invalid_clause.constraints = vec![clause("group", "==", "vip")];
+    assert_eq!(
+        bulk_error(&backend, &invalid_clause).2,
+        "invalid constraint field \"group\""
+    );
+
+    let mut invalid_operator = bulk("users", "update", "permission", "kit.vip");
+    invalid_operator.constraints = vec![clause("permission", "=", "kit.vip")];
+    assert_eq!(
+        bulk_error(&backend, &invalid_operator).2,
+        "invalid constraint operator \"=\" (expected ==, !=, ~~, or !~)"
+    );
+
+    // A blank scope means `all`, and a scan that matches nothing writes nothing.
+    let mut blank = bulk("", "delete", "", "");
+    blank.constraints = vec![clause("permission", "==", "missing")];
+    let summary = backend.bulk_update(&blank).unwrap();
+    assert_eq!(summary.nodes_affected, 0);
+    assert_eq!(summary.revision, 1);
+
+    // None of the rejections above wrote anything.
+    assert_eq!(backend.revision().revision, 1);
+    assert_eq!(
+        backend
+            .check(Uuid::parse_str(USER).unwrap(), "kit.vip", &contexts(&[]))
+            .value,
+        "undefined"
+    );
 }

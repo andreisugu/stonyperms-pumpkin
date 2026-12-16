@@ -662,6 +662,28 @@ pub struct BulkUpdateRequest {
     pub dry_run: bool,
 }
 
+/// Summary returned by `POST /v1/bulkupdate`, mirroring `BulkUpdateSummary` in the Go
+/// manager.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkUpdateSummary {
+    /// True when the request only reported what it would change.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Number of groups the operation changed.
+    #[serde(default)]
+    pub groups_changed: usize,
+    /// Number of users the operation changed.
+    #[serde(default)]
+    pub users_changed: usize,
+    /// Number of nodes the operation removed or rewrote.
+    #[serde(default)]
+    pub nodes_affected: usize,
+    /// Revision after the change, or the current one for a dry run.
+    #[serde(default)]
+    pub revision: u64,
+}
+
 /// A generic revision-bearing response used by write endpoints.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

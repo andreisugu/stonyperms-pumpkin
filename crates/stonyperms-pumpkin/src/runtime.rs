@@ -783,7 +783,7 @@ impl Runtime {
         }
     }
 
-    /// Runs a mass update or delete, which needs a Gate instance.
+    /// Runs a mass update or delete across users and groups.
     pub async fn bulk_update(
         &self,
         request: &BulkUpdateRequest,
@@ -791,7 +791,17 @@ impl Runtime {
     ) -> stonyperms_core::Result<WriteResponse> {
         match &self.backend {
             Backend::Bridge(client) => client.bulk_update(request, actor).await,
-            Backend::Standalone(_) => Err(Error::Unsupported(bulk_message())),
+            Backend::Standalone(local) => {
+                let summary = local.bulk_update(request)?;
+                let body = serde_json::to_value(&summary).map_err(|error| {
+                    Error::Storage(format!("failed to encode the bulk summary: {error}"))
+                })?;
+                Ok(WriteResponse {
+                    body,
+                    revision: summary.revision,
+                    replayed: false,
+                })
+            }
         }
     }
 
@@ -1422,11 +1432,6 @@ fn mutation(response: WriteResponse) -> MutationResponse {
     }
 }
 
-/// Message used by the bulk routes, which a local backend cannot serve yet.
-fn bulk_message() -> String {
-    "bulk updates need bridge mode; the local store has no equivalent of bulkupdate".to_owned()
-}
-
 /// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.
 fn web_session_message() -> String {
     "StonyPermsWeb sessions need a Gate instance with the web UI enabled".to_owned()
@@ -1723,6 +1728,64 @@ mod tests {
             group_meta.is_ok(),
             "a group metadata priority must be storable: {:?}",
             group_meta.as_ref().err()
+        );
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn standalone_bulk_update_reports_the_gate_shape() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let mut config = config(false, true);
+        config.mode = Mode::Standalone;
+        let standalone = Runtime::standalone(config, directory.clone());
+        assert!(
+            standalone.is_ok(),
+            "standalone runtime failed: {:?}",
+            standalone.as_ref().err()
+        );
+        let Ok(runtime) = standalone else {
+            return;
+        };
+
+        let uuid = Uuid::from_u64_pair(21, 22);
+        let id = uuid.to_string();
+        let contexts = BTreeMap::new();
+        let set =
+            block_on(runtime.set_permission(&id, "kit.old", true, 0, &contexts, Some("tester")));
+        assert!(
+            set.is_ok(),
+            "seeding a node failed: {:?}",
+            set.as_ref().err()
+        );
+
+        let request = BulkUpdateRequest {
+            scope: "users".to_owned(),
+            action: "update".to_owned(),
+            field: "permission".to_owned(),
+            value: "kit.new".to_owned(),
+            constraints: Vec::new(),
+            dry_run: true,
+        };
+        let preview = block_on(runtime.bulk_update(&request, Some("tester")));
+        assert!(
+            preview.is_ok(),
+            "a standalone bulk preview must be served locally: {:?}",
+            preview.as_ref().err()
+        );
+        let Ok(preview) = preview else {
+            return;
+        };
+        assert_eq!(preview.body["dryRun"], true);
+        assert_eq!(preview.body["groupsChanged"], 0);
+        assert_eq!(preview.body["usersChanged"], 1);
+        assert_eq!(preview.body["nodesAffected"], 1);
+        assert_eq!(preview.revision, preview.body["revision"]);
+        assert!(!preview.replayed);
+        assert_eq!(
+            stored_user(&runtime, &id)["nodes"][0]["key"],
+            "kit.old",
+            "a preview must not write"
         );
 
         std::fs::remove_dir_all(&directory).ok();

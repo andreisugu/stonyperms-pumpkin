@@ -57,7 +57,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
 | Track assignment (`settrack`, `cleartrack`) | Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does | Yes | **Yes** |
 | Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
-| Mass update / delete (`/spb bulkupdate`) | Bridge mode: preview by default, `--confirm` to apply; standalone answers `Unsupported` | `bulkupdate` with a confirmation code | **Partial** — same safety shape, a flag instead of a code |
+| Mass update / delete (`/spb bulkupdate`) | Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing | `bulkupdate` with a confirmation code | **Partial** — same safety shape, a flag instead of a code |
 | Export / import | None | file-based export and import | **Gap** |
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
@@ -85,15 +85,12 @@ implemented here | **N/A** no equivalent on Pumpkin.
    snapshot says `false`, but an undefined node leaves the server-wide gate in
    charge, because a console sender has no player to evaluate. The bridge requires
    the node outright.
-5. **`bulkupdate` needs Gate.** The console command previews and applies through
-   `POST /v1/bulkupdate`; a local store has no equivalent sweep, so standalone
-   answers `Unsupported` and points at StonyPermsWeb.
-6. **`export` and `import` have no API.** Gate exposes them as file operations
+5. **`export` and `import` have no API.** Gate exposes them as file operations
    behind its own console commands, so an adapter has nothing to call.
-7. **`verbose` recording cannot be started remotely.** `StartVerboseRecording` is
+6. **`verbose` recording cannot be started remotely.** `StartVerboseRecording` is
    only reachable from Gate's console command, so a backend can publish a session
    but never make one record anything.
-8. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
+7. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.
 
 ## What is genuinely at parity
