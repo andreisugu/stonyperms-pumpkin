@@ -226,6 +226,12 @@ from `gate-stonyperms` and regenerates `spec/SHA256SUMS`; a `v*` tag runs
 `.github/workflows/release.yml`, which publishes the `.wasm` and a `SHA256SUMS`
 manifest to GitHub Releases.
 
+Every successful `main` build also republishes the rolling
+[`nightly`](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)
+prerelease, carrying both components — the default `stonyperms_pumpkin.wasm` and
+the `sqlite`-enabled `stonyperms_pumpkin-sqlite.wasm`. It is for testing the tip
+of `main`, not for production; see [docs/install.md](docs/install.md#nightly-builds).
+
 ## Layout
 
 | Crate | Purpose |

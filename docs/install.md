@@ -68,6 +68,28 @@ cp target/wasm32-wasip3/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
 The workspace pins Rust `1.100.1` in `rust-toolchain.toml`, so a plain `cargo`
 invocation installs the right toolchain automatically.
 
+## Nightly builds
+
+Every successful CI run on `main` republishes the rolling
+[`nightly` release](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)
+with the component built from that commit. Two assets are attached, so pick the
+one that matches the features you need:
+
+| Asset | Built with | Use it when |
+| :--- | :--- | :--- |
+| `stonyperms_pumpkin.wasm` | default, pure Rust | `storage_type = "json"`, or bridge mode |
+| `stonyperms_pumpkin-sqlite.wasm` | `--features sqlite` | `storage_type = "sqlite"` |
+
+Both are `wasm32-wasip3` components. The release body carries the commit short
+SHA and subject, the UTC build date, a link to the workflow run, and the SHA-256
+of each asset; a `SHA256SUMS` manifest is attached for `sha256sum -c`.
+
+`nightly` is a **prerelease** and never the repository's latest release, and it
+is not meant for production. The assets and the body are replaced in place on
+every `main` build, so a commit that passes CI but is broken in the field can
+show up there before any `v*` release exists. Pin a versioned release for
+anything you depend on.
+
 ## Config location
 
 | Item | Path |

@@ -128,6 +128,27 @@ jobs:
           cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET" --features sqlite
           test -s "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
 
+      # Same artifact contract as the `wasm` job, under an explicit `-sqlite`
+      # name so the nightly release can tell the two components apart.
+      - name: Collect component
+        run: |
+          set -euo pipefail
+          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+          test -s "$artifact"
+          mkdir -p dist
+          cp "$artifact" dist/stonyperms_pumpkin-sqlite.wasm
+          sha256sum dist/stonyperms_pumpkin-sqlite.wasm | tee dist/SHA256SUMS
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stonyperms-pumpkin-wasm-sqlite
+          path: |
+            dist/stonyperms_pumpkin-sqlite.wasm
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
   wasm:
     name: Build wasm32-wasip3 component
     runs-on: ubuntu-latest
@@ -163,3 +184,124 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  # A rolling prerelease of both components, refreshed from every green `main`
+  # build. `needs` is the whole gate: the job only starts once both builds have
+  # succeeded, and it publishes their artifacts instead of building again. The
+  # versioned `v*` release stays the production channel — see release.yml.
+  nightly:
+    name: Publish nightly release
+    needs: [wasm, sqlite]
+    # Push or manual dispatch on main only. A pull request runs on
+    # refs/pull/<n>/merge, so it never matches this condition.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The workflow default is `contents: read`; publishing a release needs write
+    # and nothing else in this job does, so the override stays this narrow.
+    permissions:
+      contents: write
+    env:
+      TAG: nightly
+      TITLE: StonyPerms Pumpkin nightly
+    steps:
+      - name: Download default component
+        uses: actions/download-artifact@v4
+        with:
+          name: stonyperms-pumpkin-wasm
+          path: artifacts/default
+
+      - name: Download sqlite component
+        uses: actions/download-artifact@v4
+        with:
+          name: stonyperms-pumpkin-wasm-sqlite
+          path: artifacts/sqlite
+
+      - name: Assemble release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0644 artifacts/default/stonyperms_pumpkin.wasm dist/stonyperms_pumpkin.wasm
+          install -m 0644 artifacts/sqlite/stonyperms_pumpkin-sqlite.wasm dist/stonyperms_pumpkin-sqlite.wasm
+          test -s dist/stonyperms_pumpkin.wasm
+          test -s dist/stonyperms_pumpkin-sqlite.wasm
+          (cd dist && sha256sum -- *.wasm | LC_ALL=C sort -k2 > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Write release body
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          short_sha="${GITHUB_SHA:0:7}"
+          built_at=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # Read the subject out of JSON rather than interpolating it into this
+          # script, so a commit message containing backticks or $( ) cannot
+          # execute. Only push events carry head_commit; a dispatch falls back
+          # to the API. `split` returns [] for an empty string, so index with a
+          # null-to-empty fallback instead of trusting [0].
+          subject=$(jq -r '(.head_commit.message // "") | split("\n")[0] // ""' "$GITHUB_EVENT_PATH")
+          if [[ -z "$subject" ]]; then
+            subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '(.commit.message // "") | split("\n")[0] // ""')
+          fi
+          [[ -n "$subject" ]] || subject='(no commit subject available)'
+          # A pipe would end the table cell early.
+          subject=${subject//|/\\|}
+
+          default_sum=$(awk '$2 == "stonyperms_pumpkin.wasm" { print $1 }' dist/SHA256SUMS)
+          sqlite_sum=$(awk '$2 == "stonyperms_pumpkin-sqlite.wasm" { print $1 }' dist/SHA256SUMS)
+          [[ -n "$default_sum" && -n "$sqlite_sum" ]]
+
+          # The body is markdown, so its backticks are code spans: they are
+          # escaped here to stay literal.
+          {
+            printf "Rolling \`nightly\` build of the StonyPerms Pumpkin component, from the tip of \`main\`.\n\n"
+            printf '| Field | Value |\n'
+            printf '| :--- | :--- |\n'
+            printf "| Commit | \`%s\` |\n" "$short_sha"
+            printf '| Subject | %s |\n' "$subject"
+            printf '| Built | %s |\n' "$built_at"
+            printf '| Workflow run | [%s](%s) |\n' "$GITHUB_RUN_ID" "$run_url"
+            printf "| Trigger | \`%s\` |\n" "$GITHUB_EVENT_NAME"
+            printf '\n| Asset | SHA-256 |\n'
+            printf '| :--- | :--- |\n'
+            printf "| \`stonyperms_pumpkin.wasm\` | \`%s\` |\n" "$default_sum"
+            printf "| \`stonyperms_pumpkin-sqlite.wasm\` | \`%s\` |\n" "$sqlite_sum"
+            printf "\nThis is a prerelease rebuilt by CI on every successful \`main\` build: the assets\n"
+            printf 'and this body are replaced on every run. It is not for production use.\n'
+          } > body.md
+          cat body.md
+
+      - name: Publish nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          assets=(dist/stonyperms_pumpkin.wasm dist/stonyperms_pumpkin-sqlite.wasm dist/SHA256SUMS)
+
+          # Idempotent by construction: the first green `main` build creates the
+          # rolling release, every later one replaces its assets (`--clobber`)
+          # and rewrites the body. A re-run therefore never trips over the
+          # existing tag or release. `--prerelease --latest=false` keeps the
+          # release out of the "Latest release" slot, which the versioned `v*`
+          # workflow owns.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Assets before the body: if an upload fails, the body still
+            # describes the bytes that are actually attached.
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file body.md --prerelease --latest=false
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file body.md \
+              --prerelease \
+              --latest=false
+          fi
+
+          gh release view "$TAG" --json tagName,isPrerelease,url,assets \
+            --jq '"\(.tagName) prerelease=\(.isPrerelease) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
