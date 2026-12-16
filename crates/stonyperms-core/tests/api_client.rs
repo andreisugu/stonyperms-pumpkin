@@ -715,3 +715,88 @@ fn apply_edits_posts_the_portable_code() {
     assert_eq!(request.url, format!("{BASE_URL}/v1/editor/applyedits"));
     assert_eq!(body_json(&request)["code"], "sp1_abc");
 }
+
+#[test]
+fn catalog_uses_the_read_tier_and_posts_the_vocabulary() {
+    let (transport, client) = client(vec![response(
+        200,
+        r#"{"ok":true,"server":"pumpkin-test","permissions":2,"contexts":{"server":["pumpkin-test"]}}"#,
+    )]);
+    let mut contexts = BTreeMap::new();
+    contexts.insert("server".to_owned(), vec!["pumpkin-test".to_owned()]);
+
+    let result = block_on(client.report_catalog(
+        "pumpkin-test",
+        &["stonyperms-pumpkin:admin".to_owned()],
+        &contexts,
+    ))
+    .expect("catalog must decode");
+
+    assert_eq!(result["permissions"], 2);
+
+    let request = transport.only_request();
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url, format!("{BASE_URL}/v1/backends/catalog"));
+    assert_eq!(
+        request.headers.get("authorization"),
+        Some(&format!("Bearer {READ_TOKEN}")),
+        "the catalog push is read tier, so no write token is needed"
+    );
+    let body = body_json(&request);
+    assert_eq!(body["server"], "pumpkin-test");
+    assert_eq!(body["permissions"][0], "stonyperms-pumpkin:admin");
+    assert_eq!(body["contexts"]["server"][0], "pumpkin-test");
+}
+
+#[test]
+fn track_assignment_posts_and_clears_both_subjects() {
+    let transport = MockTransport::new(vec![
+        response_with(200, r#"{"revision":9}"#, &[("x-stonyperms-revision", "9")]),
+        response_with(
+            200,
+            r#"{"revision":10,"removed":true}"#,
+            &[("x-stonyperms-revision", "10")],
+        ),
+        response_with(
+            200,
+            r#"{"revision":11}"#,
+            &[("x-stonyperms-revision", "11")],
+        ),
+    ]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    block_on(client.set_user_track(
+        UUID,
+        "staff",
+        "mod",
+        &contexts(&[("server", "lobby")]),
+        Some("Console"),
+    ))
+    .expect("set track must decode");
+    block_on(client.clear_user_track(UUID, "staff", Some("Console")))
+        .expect("clear track must decode");
+    block_on(client.set_group_track("vip", "staff", "mod", &contexts(&[]), Some("Console")))
+        .expect("group track must decode");
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3);
+
+    assert_eq!(requests[0].method.as_str(), "POST");
+    assert_eq!(
+        requests[0].url,
+        format!("{BASE_URL}/v1/users/{UUID}/tracks/staff")
+    );
+    assert_eq!(body_json(&requests[0])["group"], "mod");
+    assert_eq!(body_json(&requests[0])["contexts"]["server"], "lobby");
+
+    assert_eq!(requests[1].method.as_str(), "DELETE");
+    assert_eq!(
+        requests[1].url,
+        format!("{BASE_URL}/v1/users/{UUID}/tracks/staff")
+    );
+
+    assert_eq!(
+        requests[2].url,
+        format!("{BASE_URL}/v1/groups/vip/tracks/staff")
+    );
+}

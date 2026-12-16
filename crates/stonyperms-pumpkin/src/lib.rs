@@ -28,7 +28,7 @@ use pumpkin_plugin_api::{
     permission::{Permission, PermissionDefault},
     register_plugin, scheduler,
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::runtime::Runtime;
 
@@ -152,6 +152,20 @@ impl Plugin for StonyPermsPlugin {
                 }
             }
         });
+
+        // One non-authoritative push widens StonyPermsWeb's autocomplete and tree viewer with the
+        // nodes and contexts this backend answers. It is deliberately not on the refresh path.
+        if !runtime.is_standalone() {
+            let catalog = runtime.clone();
+            scheduler::schedule_delayed_task(TICKS_PER_SECOND, move |_server| {
+                let catalog = catalog.clone();
+                async move {
+                    if let Err(error) = catalog.report_catalog().await {
+                        warn!(%error, "stonyperms catalog report failed");
+                    }
+                }
+            });
+        }
 
         let config = runtime.config();
         info!(

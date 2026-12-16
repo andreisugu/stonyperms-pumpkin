@@ -121,6 +121,7 @@ fallback when `apply_to_ops = true`:
 /spb user <target> ...                             info|groups|parents|perms|permission|
                                                    parent|meta|prefix|suffix|add|remove|
                                                    setprimary|promote|demote|clear
+                                                   (parent also takes settrack|cleartrack)
 /spb group <list|name> ...                         info|members|create|delete|setweight|
                                                    displayname|permission|parent|meta|
                                                    prefix|suffix

@@ -765,6 +765,31 @@ async fn route_parent(
     match path {
         // Users take `[duration] [contexts...]`; groups take `[contexts...]` directly.
         [] | ["info"] => parent_info(context, is_user, target).await,
+        ["settrack", "track", "group"] => {
+            track_set(
+                context,
+                is_user,
+                target,
+                &args::word(args, "track"),
+                &args::word(args, "group"),
+                "",
+            )
+            .await;
+        }
+        ["settrack", "track", "group", "rest"] => {
+            track_set(
+                context,
+                is_user,
+                target,
+                &args::word(args, "track"),
+                &args::word(args, "group"),
+                &args::greedy(args, "rest"),
+            )
+            .await;
+        }
+        ["cleartrack", "track"] => {
+            track_clear(context, is_user, target, &args::word(args, "track")).await;
+        }
         [action, "group"] => parent_verb(context, is_user, target, action, args, "").await,
         // `duration` is its own argument node, but the token may also be the first context, so
         // both are forwarded as the tail the shared parser already understands.
@@ -785,7 +810,7 @@ async fn route_parent(
             parent_verb(context, is_user, target, action, args, &tail).await;
         }
         _ => context.send(format_args!(
-            "{}Expected info|add|addtemp|accumulate|set|remove|removetemp",
+            "{}Expected info|add|addtemp|accumulate|set|remove|removetemp|settrack|cleartrack",
             format::ERROR
         )),
     }
@@ -825,6 +850,69 @@ async fn parent_verb(
             "{}Unknown group parent action '{other}'. Expected add|remove",
             format::ERROR
         )),
+    }
+}
+
+/// `/spb user|group <target> parent settrack <track> <group> [contexts...]`
+async fn track_set(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    track: &str,
+    group: &str,
+    rest: &str,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    let summary = if is_user {
+        format!("Moved to '{group}' on track '{track}'")
+    } else {
+        format!("Moved '{target}' to '{group}' on track '{track}'")
+    };
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context
+            .runtime
+            .set_track(&id, track, group, &contexts, Some(&actor))
+            .await;
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .set_group_track(target, track, group, &contexts, Some(&actor))
+        .await;
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb user|group <target> parent cleartrack <track>`
+async fn track_clear(context: &Ctx<'_>, is_user: bool, target: &str, track: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let actor = context.actor();
+    let summary = format!("Cleared track '{track}' for '{target}'");
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context.runtime.clear_track(&id, track, Some(&actor)).await;
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .clear_group_track(target, track, Some(&actor))
+        .await;
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
     }
 }
 

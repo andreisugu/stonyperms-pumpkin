@@ -54,6 +54,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Meta priority in standalone | Refused with an explicit message | Stored | **Gap** |
 | Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
 | Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
+| Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
+| Track assignment (`settrack`, `cleartrack`) | Bridge mode; a local backend answers `Unsupported` | Yes | **Partial** |
 | Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
 | Bulk update / export-import | None | `bulkupdate`, `export`/`import`, `networksync` | **Gap** |
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
@@ -86,7 +88,11 @@ implemented here | **N/A** no equivalent on Pumpkin.
    token guard mutations. The bridge also checks a `stonyperms.bridge.write` node
    per sender; a Pumpkin console may have no player behind it, so the adapter
    keeps the config-level gate and documents it.
-6. **No `bulkupdate`, `export`, or `import`.** Gate exposes `POST /v1/bulkupdate`
+6. **Track assignment needs Gate.** `parent settrack` and `parent cleartrack` call
+   the `/v1/{users,groups}/{id}/tracks/{track}` routes; the local backend has no
+   track-assignment model, so standalone answers `Unsupported` and points at
+   `promote`, `demote`, and a plain parent write instead.
+7. **No `bulkupdate`, `export`, or `import`.** Gate exposes `POST /v1/bulkupdate`
    and file-based export/import; neither is wired to the command tree yet.
 7. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.

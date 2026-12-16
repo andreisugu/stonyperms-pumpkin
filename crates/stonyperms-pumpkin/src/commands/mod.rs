@@ -226,7 +226,17 @@ fn user_parent_actions() -> Vec<Spec> {
         parent_verb("removetemp"),
         lit_with("setprimary", vec![word("group")]),
         lit_with("switchprimarygroup", vec![word("group")]),
+        track_verb("settrack"),
+        lit_with("cleartrack", vec![word("track")]),
     ]
+}
+
+/// `settrack <track> <group> [contexts...]`, shared by users and groups.
+fn track_verb(name: &'static str) -> Spec {
+    lit_with(
+        name,
+        vec![word("track").with_child(word("group").with_child(greedy("rest")))],
+    )
 }
 
 fn group_parent_actions() -> Vec<Spec> {
@@ -234,6 +244,8 @@ fn group_parent_actions() -> Vec<Spec> {
         lit("info"),
         verb("add", word("group")),
         verb("remove", word("group")),
+        track_verb("settrack"),
+        lit_with("cleartrack", vec![word("track")]),
     ]
 }
 

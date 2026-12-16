@@ -1013,6 +1013,127 @@ impl StonyPermsClient {
         decode_response(response, false)
     }
 
+    /// Reports this backend's node and context vocabulary: `POST /v1/backends/catalog`.
+    ///
+    /// The push is non-authoritative: Gate only uses it to widen autocomplete and the tree
+    /// viewer, so a failure here must never block startup.
+    pub async fn report_catalog(
+        &self,
+        server: &str,
+        permissions: &[String],
+        contexts: &BTreeMap<String, Vec<String>>,
+    ) -> Result<serde_json::Value> {
+        let body = json!({
+            "server": server,
+            "permissions": permissions,
+            "contexts": contexts,
+        });
+        let response = self
+            .request(
+                Method::POST,
+                "/v1/backends/catalog",
+                Some(body),
+                false,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Assigns a user to a group through a track: `POST /v1/users/{id}/tracks/{track}`.
+    pub async fn set_user_track(
+        &self,
+        id: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let body = json!({ "group": group, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!(
+                "/v1/users/{}/tracks/{}",
+                context::percent_encode(id.trim()),
+                context::percent_encode(track.trim())
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a user's track assignment: `DELETE /v1/users/{id}/tracks/{track}`.
+    pub async fn clear_user_track(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/users/{}/tracks/{}",
+                context::percent_encode(id.trim()),
+                context::percent_encode(track.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Assigns a group to a group through a track: `POST /v1/groups/{name}/tracks/{track}`.
+    pub async fn set_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let body = json!({ "group": group, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!(
+                "/v1/groups/{}/tracks/{}",
+                context::percent_encode(name.trim()),
+                context::percent_encode(track.trim())
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a group's track assignment: `DELETE /v1/groups/{name}/tracks/{track}`.
+    pub async fn clear_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/groups/{}/tracks/{}",
+                context::percent_encode(name.trim()),
+                context::percent_encode(track.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
     /// Opens a StonyPermsWeb editor session: `POST /v1/editor/sessions`.
     pub async fn create_editor_session(
         &self,

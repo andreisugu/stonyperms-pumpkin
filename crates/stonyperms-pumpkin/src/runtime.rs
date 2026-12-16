@@ -686,6 +686,99 @@ impl Runtime {
         }
     }
 
+    /// Reports this adapter's node and context vocabulary so Gate can suggest it.
+    ///
+    /// The push only widens autocomplete and the tree viewer, so a local backend skips it and a
+    /// failure is logged rather than fatal.
+    pub async fn report_catalog(&self) -> stonyperms_core::Result<serde_json::Value> {
+        let Backend::Bridge(client) = &self.backend else {
+            return Ok(serde_json::Value::Null);
+        };
+        let permissions = vec![
+            crate::ADMIN_PERMISSION.to_owned(),
+            crate::LEGACY_ADMIN_PERMISSION.to_owned(),
+        ];
+        let mut contexts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let server_name = self.config.server_name.trim();
+        if !server_name.is_empty() {
+            contexts.insert("server".to_owned(), vec![server_name.to_owned()]);
+        }
+        for (key, value) in &self.config.chat.contexts {
+            contexts.entry(key.clone()).or_default().push(value.clone());
+        }
+        client
+            .report_catalog(&self.config.server_name, &permissions, &contexts)
+            .await
+    }
+
+    /// Moves a user onto `group` through `track`.
+    pub async fn set_track(
+        &self,
+        id: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_user_track(id, track, group, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+        }
+    }
+
+    /// Removes a user's track assignment.
+    pub async fn clear_track(
+        &self,
+        id: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .clear_user_track(id, track, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+        }
+    }
+
+    /// Moves a group onto `group` through `track`.
+    pub async fn set_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_group_track(name, track, group, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+        }
+    }
+
+    /// Removes a group's track assignment.
+    pub async fn clear_group_track(
+        &self,
+        name: &str,
+        track: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .clear_group_track(name, track, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(_) => Err(Error::Unsupported(track_message())),
+        }
+    }
+
     /// Opens a StonyPermsWeb editor session, which needs a Gate instance.
     pub async fn create_editor_session(
         &self,
@@ -1282,6 +1375,11 @@ fn temporary_write_message() -> String {
 /// Message used when a metadata priority reaches a backend that cannot store one.
 fn priority_message() -> String {
     "standalone mode does not model meta priority; queue the write through Gate instead".to_owned()
+}
+
+/// Message used by the track-assignment routes, which a local backend cannot serve yet.
+fn track_message() -> String {
+    "track assignment needs bridge mode; use promote, demote, or a parent write instead".to_owned()
 }
 
 /// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.
