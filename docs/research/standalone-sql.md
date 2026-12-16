@@ -428,8 +428,30 @@ wasmtime 51.0.1). On load it created a **155,648-byte `stonyperms.db`** inside i
 - the default groups seeded (`admin` weight 100, `default` weight 0).
 
 So the whole chain is measured end to end: C toolchain, build, link, runtime
-file I/O and locking, and now the actual plugin host. Nothing about
-`storage_type = "sqlite"` remains speculative.
+file I/O and locking, and now the actual plugin host.
+
+**And Gate's own code reads the file (2026-12-16).** With Go 1.26.9 installed,
+`gate-stonyperms`'s own `storage.NewSQLStorage` plus `manager.New` were pointed at
+the database the plugin had written, using `TablePrefix: "stonyperms_"`:
+
+```
+revision=2 groups=2
+  group admin      weight=100  display="&cAdmin"
+  group default    weight=0    display="&7Member"
+users=0 total=0
+```
+
+Gate then wrote `gatevip` (weight 42, `&6Gate VIP`) and a user `GateMadeUser`
+through that same handle, proving the file is interchangeable in both directions
+rather than merely readable. This closes the "no real Gate round trip" gap.
+
+**One interoperability trap, found this way, now handled.** Gate's Go backend
+leaves SQLite in **WAL** mode. A WAL database cannot be opened in a WASI guest at
+all — SQLite reaches the `-shm` index through `mmap` — and the failure surfaced as
+`unable to open database file`, which reads like a permissions problem. The store
+now reads header bytes 18 and 19 when the pragmas fail and names WAL and the
+remedy. An existing Gate file needs one `PRAGMA journal_mode=DELETE` before the
+plugin can use it.
 
 **Q6 and Q8 answered locally, and the answers are structural.** Probes built for
 `wasm32-wasip3` show that `std::net::TcpStream::connect` and
