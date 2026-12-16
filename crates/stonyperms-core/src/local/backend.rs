@@ -708,6 +708,109 @@ impl LocalBackend {
         })
     }
 
+    /// Serializes the whole store as one bundle, for `/spb export`.
+    ///
+    /// The shape mirrors the canonical files: groups, tracks, users, and logs as arrays, with a
+    /// schema version so a future format can refuse an old bundle instead of misreading it.
+    pub fn export_bundle(&self) -> Result<Value> {
+        let engine = self.engine();
+        let data = engine.data();
+        Ok(json!({
+            "schemaVersion": 1,
+            "revision": self.current_revision(),
+            "groups": data.groups.values().collect::<Vec<_>>(),
+            "tracks": data.tracks.values().collect::<Vec<_>>(),
+            "users": data.users.values().collect::<Vec<_>>(),
+            "logs": data.logs,
+        }))
+    }
+
+    /// Replaces groups, tracks, and users from a bundle, for `/spb import`.
+    ///
+    /// Records missing from the bundle are deleted, so an import is a restore rather than a merge.
+    /// The audit log is left alone: it records what happened on this server, and a restore should
+    /// not erase its own history.
+    pub fn import_bundle(&self, bundle: &Value, actor: Option<&str>) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let schema = bundle
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if schema != 1 {
+            return Err(Error::api(
+                400,
+                "invalid_bundle",
+                "bundle must carry schemaVersion 1",
+            ));
+        }
+        let record = |key: &str| -> Result<Vec<Value>> {
+            bundle
+                .get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::api(400, "invalid_bundle", format!("bundle is missing '{key}'"))
+                })
+        };
+        let groups: Vec<Group> = decode_records(&record("groups")?, "group")?;
+        let tracks: Vec<Track> = decode_records(&record("tracks")?, "track")?;
+        let users: Vec<User> = decode_records(&record("users")?, "user")?;
+
+        let _gate = self.write_gate();
+        let existing_groups: Vec<String> = self.engine().data().groups.keys().cloned().collect();
+        let existing_tracks: Vec<String> = self.engine().data().tracks.keys().cloned().collect();
+        let existing_users: Vec<Uuid> = self.engine().data().users.keys().copied().collect();
+
+        for name in existing_groups {
+            if !groups
+                .iter()
+                .any(|group| group.name.eq_ignore_ascii_case(&name))
+            {
+                self.storage.delete_group(&name)?;
+            }
+        }
+        for name in existing_tracks {
+            if !tracks
+                .iter()
+                .any(|track| track.name.eq_ignore_ascii_case(&name))
+            {
+                self.storage.delete_track(&name)?;
+            }
+        }
+        for uuid in existing_users {
+            if !users.iter().any(|user| user.uuid == uuid) {
+                self.storage.delete_user(uuid)?;
+            }
+        }
+        for group in &groups {
+            self.storage.save_group(group)?;
+        }
+        for track in &tracks {
+            self.storage.save_track(track)?;
+        }
+        for user in &users {
+            self.storage.save_user(user)?;
+        }
+
+        let revision = self.bump_revision();
+        self.reload_engine()?;
+        self.append_entry(
+            &actor,
+            "general",
+            "system",
+            &format!(
+                "Imported {} groups, {} tracks, {} users",
+                groups.len(),
+                tracks.len(),
+                users.len()
+            ),
+        )?;
+        Ok(MutationResponse {
+            revision,
+            replayed: false,
+        })
+    }
+
     /// Mirrors `POST /v1/users/{id}/tracks/{track}`.
     ///
     /// Every parent link that belongs to the track and carries the same contexts is replaced by
@@ -2404,6 +2507,22 @@ fn push_node(nodes: &mut Vec<Node>, node: Node) {
 }
 
 /// Removes the node with `key` and `contexts`, reporting whether one was removed.
+/// Decodes a bundle array into records, naming the record kind when one fails.
+fn decode_records<T: serde::de::DeserializeOwned>(values: &[Value], kind: &str) -> Result<Vec<T>> {
+    values
+        .iter()
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|error| {
+                Error::api(
+                    400,
+                    "invalid_bundle",
+                    format!("bundle carries a malformed {kind}: {error}"),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Groups belonging to `track`, lowercased for membership tests.
 fn track_group_set(track: &Track) -> std::collections::BTreeSet<String> {
     track

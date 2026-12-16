@@ -58,7 +58,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Track assignment (`settrack`, `cleartrack`) | Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does | Yes | **Yes** |
 | Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
 | Mass update / delete (`/spb bulkupdate`) | Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing | `bulkupdate` with a confirmation code | **Partial** — same safety shape, a flag instead of a code |
-| Export / import | None | file-based export and import | **Gap** |
+| Export / import | Standalone: `/spb export [name]` and `/spb import <name>` bundle the local store under `exports/`; bridge mode has no API to call | file-based export and import | **Partial** — a self-contained bundle, not Gate's file format |
+| Verbose (`/spb verbose`) | A local ring buffer of resolved decisions: `record`, `stop`, `show [n]`, `clear`, rendered with source and contexts | Gate-side recording plus the web viewer | **Partial** — no web viewer, no upload to Gate |
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
@@ -73,11 +74,13 @@ implemented here | **N/A** no equivalent on Pumpkin.
    `SseSubscription` and `WasiTransport` streams the `wasi:http` body, but a task
    that opens `GET /v1/events` never completes, and a never-completing scheduled
    task stops the host's tick loop: command dispatch dies while the stream is
-   open. Propagation therefore stays at one polling cycle (`refresh_seconds`)
-   until the host can await such a task cooperatively.
+   open. Re-tested with a single connection held open and heartbeats arriving:
+   still zero commands answered. Propagation stays at one polling cycle until a
+   bounded read can be validated.
 2. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
    no sockets and cannot link a C SQLite, so `storage_type` other than `json` is
-   rejected in both modes.
+   rejected in both modes. A pure-Rust engine would mean a different SQL dialect,
+   so it would not be a drop-in either.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
@@ -85,12 +88,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
    snapshot says `false`, but an undefined node leaves the server-wide gate in
    charge, because a console sender has no player to evaluate. The bridge requires
    the node outright.
-5. **`export` and `import` have no API.** Gate exposes them as file operations
-   behind its own console commands, so an adapter has nothing to call.
-6. **`verbose` recording cannot be started remotely.** `StartVerboseRecording` is
-   only reachable from Gate's console command, so a backend can publish a session
-   but never make one record anything.
-7. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
+5. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.
 
 ## What is genuinely at parity

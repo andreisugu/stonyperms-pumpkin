@@ -9,8 +9,9 @@
 //! first: the Wasm component may interleave callbacks, so holding a guard across an `.await`
 //! would risk a deadlock against the scheduler tick.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -75,6 +76,26 @@ impl Status {
     }
 }
 
+/// One recorded permission decision, shown by `/spb verbose`.
+#[derive(Clone, Debug)]
+pub struct VerboseEntry {
+    /// Unix timestamp of the check.
+    pub at: i64,
+    /// Player the check was evaluated for.
+    pub uuid: Uuid,
+    /// Permission that was asked for.
+    pub permission: String,
+    /// Resolved value.
+    pub value: Tri,
+    /// Source label the value came from.
+    pub source: String,
+    /// Contexts the check ran with.
+    pub contexts: BTreeMap<String, String>,
+}
+
+/// Most recent decisions kept for `/spb verbose`.
+const VERBOSE_LIMIT: usize = 200;
+
 /// Shared adapter state.
 pub struct Runtime {
     config: Config,
@@ -82,6 +103,8 @@ pub struct Runtime {
     backend: Backend,
     cache: Mutex<SnapshotCache>,
     status: Mutex<Status>,
+    verbose_recording: AtomicBool,
+    verbose: Mutex<VecDeque<VerboseEntry>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -125,6 +148,8 @@ impl Runtime {
             backend: Backend::Bridge(client),
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
+            verbose_recording: AtomicBool::new(false),
+            verbose: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -140,6 +165,8 @@ impl Runtime {
             backend: Backend::Standalone(backend),
             cache: Mutex::new(SnapshotCache::new()),
             status: Mutex::new(Status::default()),
+            verbose_recording: AtomicBool::new(false),
+            verbose: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -252,11 +279,13 @@ impl Runtime {
     ) -> Decision {
         if let Backend::Standalone(local) = &self.backend {
             let result = local.check(uuid, permission, contexts);
-            return Decision {
+            let decision = Decision {
                 value: Tri::parse(&result.value),
                 source: result.source,
                 node: None,
             };
+            self.record_verbose(uuid, permission, &decision, contexts);
+            return decision;
         }
         let entry = {
             let cache = self
@@ -269,7 +298,7 @@ impl Runtime {
                 _ => None,
             }
         };
-        match entry {
+        let decision = match entry {
             Some(entry) => decision_for(&entry, permission, contexts),
             None => Decision {
                 value: if self.config.bridge.fail_closed {
@@ -280,7 +309,9 @@ impl Runtime {
                 source: UNAVAILABLE_SOURCE.to_owned(),
                 node: None,
             },
-        }
+        };
+        self.record_verbose(uuid, permission, &decision, contexts);
+        decision
     }
 
     /// Returns the prefix and suffix for a player.
@@ -485,6 +516,74 @@ impl Runtime {
         Ok(())
     }
 
+    /// Starts recording permission decisions for `/spb verbose`.
+    pub fn start_verbose(&self) {
+        self.verbose_recording.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops recording and returns how many decisions are held.
+    pub fn stop_verbose(&self) -> usize {
+        self.verbose_recording.store(false, Ordering::Relaxed);
+        self.verbose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// True while decisions are being recorded.
+    #[must_use]
+    pub fn is_verbose(&self) -> bool {
+        self.verbose_recording.load(Ordering::Relaxed)
+    }
+
+    /// Drops every recorded decision.
+    pub fn clear_verbose(&self) {
+        self.verbose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Most recent decisions, oldest first, capped at `limit`.
+    #[must_use]
+    pub fn verbose_entries(&self, limit: usize) -> Vec<VerboseEntry> {
+        let log = self
+            .verbose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let skip = log.len().saturating_sub(limit);
+        log.iter().skip(skip).cloned().collect()
+    }
+
+    /// Records one decision when recording is on. The flag is checked before taking the lock, so
+    /// an idle server pays one relaxed load per check.
+    fn record_verbose(
+        &self,
+        uuid: Uuid,
+        permission: &str,
+        decision: &Decision,
+        contexts: &BTreeMap<String, String>,
+    ) {
+        if !self.is_verbose() {
+            return;
+        }
+        let mut log = self
+            .verbose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if log.len() == VERBOSE_LIMIT {
+            log.pop_front();
+        }
+        log.push_back(VerboseEntry {
+            at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            uuid,
+            permission: permission.to_owned(),
+            value: decision.value,
+            source: decision.source.clone(),
+            contexts: contexts.clone(),
+        });
+    }
+
     /// Invalidates one user's cache, used after a user write.
     pub fn invalidate_user(&self, uuid: Uuid) {
         if self.is_standalone() {
@@ -669,10 +768,18 @@ impl Runtime {
         permission: &str,
         contexts: &BTreeMap<String, String>,
     ) -> stonyperms_core::Result<CheckResponse> {
-        match &self.backend {
-            Backend::Bridge(client) => client.check(uuid, permission, contexts).await,
-            Backend::Standalone(local) => Ok(local.check(uuid, permission, contexts)),
-        }
+        let response = match &self.backend {
+            Backend::Bridge(client) => client.check(uuid, permission, contexts).await?,
+            Backend::Standalone(local) => local.check(uuid, permission, contexts),
+        };
+        // A diagnostic check is a check, so it belongs in the verbose buffer too.
+        let decision = Decision {
+            value: Tri::parse(&response.value),
+            source: response.source.clone(),
+            node: None,
+        };
+        self.record_verbose(uuid, permission, &decision, contexts);
+        Ok(response)
     }
 
     /// Reloads the backend. A local backend reloads storage; Gate reloads its own state.
@@ -780,6 +887,26 @@ impl Runtime {
             Backend::Standalone(local) => {
                 local.clear_group_track(name, track, &BTreeMap::new(), actor)
             }
+        }
+    }
+
+    /// Serializes the local store for `/spb export`.
+    pub fn export_bundle(&self) -> stonyperms_core::Result<serde_json::Value> {
+        match &self.backend {
+            Backend::Standalone(local) => local.export_bundle(),
+            Backend::Bridge(_) => Err(Error::Unsupported(bundle_message())),
+        }
+    }
+
+    /// Restores the local store from an export bundle.
+    pub fn import_bundle(
+        &self,
+        bundle: &serde_json::Value,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Standalone(local) => local.import_bundle(bundle, actor),
+            Backend::Bridge(_) => Err(Error::Unsupported(bundle_message())),
         }
     }
 
@@ -1433,6 +1560,12 @@ fn mutation(response: WriteResponse) -> MutationResponse {
 }
 
 /// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.
+/// Message used by the export/import routes, which only a local store can serve.
+fn bundle_message() -> String {
+    "export and import need a local store; Gate exposes them as file operations on its own host"
+        .to_owned()
+}
+
 fn web_session_message() -> String {
     "StonyPermsWeb sessions need a Gate instance with the web UI enabled".to_owned()
 }
