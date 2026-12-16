@@ -1,0 +1,271 @@
+//! Executes every case in `spec/conformance/eval.json` against the standalone engine.
+//!
+//! Mirrors `gate-stonyperms/manager/conformance_test.go::TestSpecConformanceEval`: the same
+//! checks, group checks, primary group, affixes, metadata map, and metadata queries are
+//! asserted for every case, and every failure is reported in one pass.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use stonyperms_core::local::engine::{EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig};
+use stonyperms_core::local::model::{Group, User};
+use stonyperms_core::local::storage::DataBundle;
+use stonyperms_core::model::Tri;
+
+#[derive(Debug, Deserialize)]
+struct EvalFile {
+    groups: Vec<Group>,
+    cases: Vec<EvalCase>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct EvalCase {
+    name: String,
+    user: Option<User>,
+    contexts: BTreeMap<String, String>,
+    now: i64,
+    primary_group_calculation: Option<String>,
+    stack: Option<StackConfig>,
+    checks: Vec<CheckSpec>,
+    group_checks: Vec<GroupCheckSpec>,
+    expected_primary_group: Option<String>,
+    expected_prefix: Option<String>,
+    expected_suffix: Option<String>,
+    expected_meta: Option<BTreeMap<String, String>>,
+    meta_queries: Vec<MetaQuerySpec>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckSpec {
+    permission: String,
+    expected: String,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupCheckSpec {
+    group: String,
+    permission: String,
+    expected: String,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetaQuerySpec {
+    key: String,
+    found: bool,
+    value: String,
+}
+
+fn conformance_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/conformance")
+}
+
+fn expect_result(
+    failures: &mut Vec<String>,
+    assertions: &mut usize,
+    label: &str,
+    expected: &str,
+    source: &str,
+    value: Tri,
+    actual_source: &str,
+) {
+    *assertions += 1;
+    if value.wire() != expected || actual_source != source {
+        failures.push(format!(
+            "{label}: got ({}, {actual_source:?}), want ({expected}, {source:?})",
+            value.wire()
+        ));
+    }
+}
+
+#[test]
+fn every_eval_case_matches_the_canonical_engine() {
+    let path = conformance_dir().join("eval.json");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let spec: EvalFile = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+
+    let groups: BTreeMap<String, Group> = spec
+        .groups
+        .iter()
+        .map(|group| (group.name.to_ascii_lowercase(), group.clone()))
+        .collect();
+    assert!(
+        !spec.cases.is_empty(),
+        "eval.json must contain at least one case"
+    );
+
+    let mut failures = Vec::new();
+    let mut assertions = 0_usize;
+    let mut executed = 0_usize;
+
+    for case in &spec.cases {
+        executed += 1;
+        let mut config = EngineConfig::default();
+        if let Some(mode) = &case.primary_group_calculation {
+            config.primary_group_calculation = PrimaryGroupMode::parse(mode);
+        }
+        if let Some(stack) = &case.stack {
+            config.stack = stack.clone();
+        }
+        let engine = LocalEngine::new(
+            DataBundle {
+                groups: groups.clone(),
+                ..DataBundle::default()
+            },
+            config,
+        );
+        let label = |what: &str| {
+            if what.is_empty() {
+                format!("case {:?}", case.name)
+            } else {
+                format!("case {:?} {what}", case.name)
+            }
+        };
+
+        for check in &case.checks {
+            let result = engine.evaluate_at(
+                case.user.as_ref(),
+                &check.permission,
+                &case.contexts,
+                case.now,
+            );
+            expect_result(
+                &mut failures,
+                &mut assertions,
+                &label(&format!("perm {:?}", check.permission)),
+                &check.expected,
+                &check.source,
+                result.value,
+                &result.source,
+            );
+        }
+
+        for group_check in &case.group_checks {
+            let group = groups.get(&group_check.group.to_ascii_lowercase());
+            assert!(
+                group.is_some(),
+                "case {:?} group check references unknown group {:?}",
+                case.name,
+                group_check.group
+            );
+            let result = engine.group_permission_value_at(
+                group,
+                &group_check.permission,
+                &case.contexts,
+                case.now,
+            );
+            expect_result(
+                &mut failures,
+                &mut assertions,
+                &label(&format!(
+                    "group {:?} perm {:?}",
+                    group_check.group, group_check.permission
+                )),
+                &group_check.expected,
+                &group_check.source,
+                result.value,
+                &result.source,
+            );
+        }
+
+        if let Some(expected) = &case.expected_primary_group {
+            assertions += 1;
+            let actual =
+                engine.resolve_primary_group_at(case.user.as_ref(), &case.contexts, case.now);
+            if &actual != expected {
+                failures.push(format!(
+                    "{} primaryGroup: got {actual:?}, want {expected:?}",
+                    label("")
+                ));
+            }
+        }
+
+        if let Some(expected) = &case.expected_prefix {
+            assertions += 1;
+            let actual = engine.prefix_at(case.user.as_ref(), &case.contexts, case.now);
+            if &actual != expected {
+                failures.push(format!(
+                    "{} prefix: got {actual:?}, want {expected:?}",
+                    label("")
+                ));
+            }
+        }
+
+        if let Some(expected) = &case.expected_suffix {
+            assertions += 1;
+            let actual = engine.suffix_at(case.user.as_ref(), &case.contexts, case.now);
+            if &actual != expected {
+                failures.push(format!(
+                    "{} suffix: got {actual:?}, want {expected:?}",
+                    label("")
+                ));
+            }
+        }
+
+        if let Some(expected) = &case.expected_meta {
+            assertions += 1;
+            let actual = engine.resolve_all_meta_at(case.user.as_ref(), &case.contexts, case.now);
+            if actual.len() != expected.len() {
+                failures.push(format!(
+                    "{} meta: got {actual:?}, want {expected:?}",
+                    label("")
+                ));
+            } else {
+                for (key, value) in expected {
+                    if actual.get(key) != Some(value) {
+                        failures.push(format!(
+                            "{} meta[{key:?}]: got {:?}, want {value:?}",
+                            label(""),
+                            actual.get(key)
+                        ));
+                    }
+                }
+            }
+        }
+
+        for query in &case.meta_queries {
+            assertions += 1;
+            let actual = engine.meta_with_context_at(
+                case.user.as_ref(),
+                &query.key,
+                &case.contexts,
+                case.now,
+            );
+            let matches = match (&actual, query.found) {
+                (Some(value), true) => value == &query.value,
+                (None, false) => true,
+                _ => false,
+            };
+            if !matches {
+                failures.push(format!(
+                    "{} metaQuery({:?}): got {actual:?}, want (found={}, {:?})",
+                    label(""),
+                    query.key,
+                    query.found,
+                    query.value
+                ));
+            }
+        }
+    }
+
+    assert_eq!(
+        executed,
+        spec.cases.len(),
+        "every case in eval.json must be executed"
+    );
+    assert!(
+        assertions >= 40,
+        "the harness must execute every assertion in eval.json, saw {assertions}"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} conformance assertion(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
