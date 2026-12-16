@@ -1,44 +1,53 @@
 //! StonyPerms adapter for PumpkinMC.
 //!
-//! The adapter has two jobs:
+//! The adapter has three jobs:
 //!
 //! 1. Answer Pumpkin permission checks from a cached Gate snapshot.
-//! 2. Expose a `/spb` command tree for diagnostics and opt-in writes.
+//! 2. Keep that cache fresh from `bridge.refresh_seconds` and Gate's revision counter.
+//! 3. Expose the `/spb` and `/stonyperms` command trees for diagnostics and opt-in writes.
 //!
-//! Gate remains the single writer in bridge mode. Standalone mode loads the
-//! canonical JSON storage format through `stonyperms-core`.
+//! Gate remains the single writer in bridge mode. Standalone mode loads the canonical JSON
+//! storage format through `stonyperms-core`.
 
 #![deny(missing_docs)]
+#![deny(clippy::panic)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
 
+mod chat;
 mod commands;
 mod events;
 mod runtime;
 mod wasi_http;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pumpkin_plugin_api::{
-    Context, Plugin, PluginMetadata, Result, register_plugin,
+    Context, Plugin, PluginMetadata, Result,
     permission::{Permission, PermissionDefault},
-    scheduler,
+    register_plugin, scheduler,
 };
 use tracing::{error, info};
 
 use crate::runtime::Runtime;
 
+/// Node that gates the whole command tree.
 const ADMIN_PERMISSION: &str = "stonyperms.bridge.admin";
+/// Names the command tree answers to.
 const COMMAND_NAMES: [&str; 2] = ["spb", "stonyperms"];
+/// Server ticks per second, used to convert the configured interval.
+const TICKS_PER_SECOND: u64 = 20;
 
 /// Pumpkin plugin entry point.
 struct StonyPermsPlugin {
-    runtime: std::sync::OnceLock<Arc<Runtime>>,
+    runtime: OnceLock<Arc<Runtime>>,
 }
 
 impl Plugin for StonyPermsPlugin {
     fn new() -> Self {
         Self {
-            runtime: std::sync::OnceLock::new(),
+            runtime: OnceLock::new(),
         }
     }
 
@@ -47,7 +56,8 @@ impl Plugin for StonyPermsPlugin {
             name: "stonyperms-pumpkin".to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             authors: vec!["ChaoniusMC".to_owned()],
-            description: "StonyPerms bridge and standalone permission adapter for PumpkinMC".to_owned(),
+            description: "StonyPerms bridge and standalone permission adapter for PumpkinMC"
+                .to_owned(),
             dependencies: Vec::new(),
             permissions: vec![
                 "http.outbound".to_owned(),
@@ -60,20 +70,39 @@ impl Plugin for StonyPermsPlugin {
     async fn on_load(&self, context: Context) -> Result<()> {
         let data_folder = PathBuf::from(context.get_data_folder());
         let config_path = data_folder.join("config.toml");
-        let config = stonyperms_core::Config::ensure_file(&config_path)
-            .map_err(|error| format!("{}: {error}", config_path.display()))?;
+        // A missing or unreadable token, an unparsable file, or an invalid `base_url` must surface
+        // as a load error with a clear message: the plugin never panics on bad credentials.
+        let config = match stonyperms_core::Config::ensure_file(&config_path) {
+            Ok(config) => config,
+            Err(error) => {
+                error!(
+                    path = %config_path.display(),
+                    %error,
+                    "stonyperms adapter could not load its configuration or credentials"
+                );
+                return Err(format!("{}: {error}", config_path.display()));
+            }
+        };
 
-        let runtime = Arc::new(
-            Runtime::new(context.get_server(), config, data_folder)
-                .map_err(|error| error.to_string())?,
-        );
-        let _ = self.runtime.set(runtime.clone());
+        let runtime = match Runtime::new(context.get_server(), config, data_folder) {
+            Ok(runtime) => Arc::new(runtime),
+            Err(error) => {
+                error!(%error, "stonyperms adapter could not start");
+                return Err(error.to_string());
+            }
+        };
+        if self.runtime.set(runtime.clone()).is_err() {
+            error!("stonyperms adapter was loaded twice; keeping the first runtime");
+            return Err("stonyperms-pumpkin is already loaded".to_owned());
+        }
 
         context
             .register_permission(&Permission {
                 node: ADMIN_PERMISSION.to_owned(),
                 description: "Administrative access to /spb".to_owned(),
-                default: PermissionDefault::Op(pumpkin_plugin_api::permission::PermissionLevel::Three),
+                default: PermissionDefault::Op(
+                    pumpkin_plugin_api::permission::PermissionLevel::Three,
+                ),
                 children: Vec::new(),
             })
             .map_err(|error| error.to_string())?;
@@ -83,13 +112,14 @@ impl Plugin for StonyPermsPlugin {
             .register_command(command, ADMIN_PERMISSION.to_owned())
             .await;
 
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerPermissionCheckEvent, _>(
-            events::PermissionCheck {
-                runtime: runtime.clone(),
-            },
-            pumpkin_plugin_api::events::EventPriority::High,
-            true,
-        );
+        context
+            .register_event_handler::<pumpkin_plugin_api::events::PlayerPermissionCheckEvent, _>(
+                events::PermissionCheck {
+                    runtime: runtime.clone(),
+                },
+                pumpkin_plugin_api::events::EventPriority::High,
+                true,
+            );
 
         context.register_event_handler::<pumpkin_plugin_api::events::PlayerJoinEvent, _>(
             events::PlayerJoin {
@@ -99,10 +129,21 @@ impl Plugin for StonyPermsPlugin {
             false,
         );
 
-        // A short repeating task keeps the snapshot cache warm without holding
-        // the component store across an await.
+        // Chat rewriting needs a blocking handler: a notification handler cannot call `set`.
+        context.register_event_handler::<pumpkin_plugin_api::events::PlayerChatEvent, _>(
+            events::ChatFormat {
+                runtime: runtime.clone(),
+            },
+            pumpkin_plugin_api::events::EventPriority::Normal,
+            true,
+        );
+
+        // One scheduled task keeps the cache warm. Its period is the configured refresh interval,
+        // not a hard-coded 30s, and every call inside it is asynchronous so a slow Gate never
+        // blocks the server tick.
+        let period = runtime.config().bridge.refresh_seconds.max(5) * TICKS_PER_SECOND;
         let refresh = runtime.clone();
-        scheduler::schedule_repeating_task(20 * 5, 20 * 30, move |server| {
+        scheduler::schedule_repeating_task(1, period, move |server| {
             let refresh = refresh.clone();
             async move {
                 if let Err(error) = refresh.periodic_refresh(&server).await {
@@ -111,9 +152,15 @@ impl Plugin for StonyPermsPlugin {
             }
         });
 
+        let config = runtime.config();
         info!(
-            server = %runtime.config().server_name,
-            mode = ?runtime.config().mode,
+            server = %config.server_name,
+            mode = ?config.mode,
+            refresh_seconds = config.bridge.refresh_seconds,
+            write_enabled = config.api.write_enabled,
+            apply_to_ops = config.bridge.apply_to_ops,
+            chat = config.chat.enabled,
+            display = config.chat.display,
             "StonyPerms Pumpkin adapter loaded"
         );
         Ok(())

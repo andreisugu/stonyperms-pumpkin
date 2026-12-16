@@ -27,9 +27,7 @@ impl WasiTransport {
 impl Transport for WasiTransport {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>> {
         Box::pin(async move {
-            let mut builder = Request::builder()
-                .method(request.method)
-                .uri(request.url);
+            let mut builder = Request::builder().method(request.method).uri(request.url);
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);
             }

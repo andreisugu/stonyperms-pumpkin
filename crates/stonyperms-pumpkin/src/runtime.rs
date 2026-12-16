@@ -1,4 +1,8 @@
 //! Shared runtime state for the Pumpkin adapter.
+//!
+//! Cache and status live behind `std::sync::Mutex`. Every method that awaits releases its lock
+//! first: the Wasm component may interleave callbacks, so holding a guard across an `.await`
+//! would risk a deadlock against the scheduler tick.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -7,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::{
-    CachedSnapshot, Config, Error, Lookup, SnapshotCache, SnapshotFetch, StonyPermsClient, Transport,
-    Tri,
+    CachedSnapshot, Config, Error, Lookup, SnapshotCache, SnapshotFetch, StonyPermsClient,
+    Transport, Tri,
 };
 use uuid::Uuid;
 
@@ -19,12 +23,32 @@ use crate::wasi_http::WasiTransport;
 pub struct Status {
     /// When the last successful refresh completed.
     pub last_refresh: Option<Instant>,
-    /// Last refresh error, if any.
+    /// When the last revision poll completed.
+    pub last_poll: Option<Instant>,
+    /// Last refresh or poll error, if any.
     pub last_error: Option<String>,
-    /// Last revision observed from Gate.
+    /// Highest revision observed from Gate.
     pub revision: u64,
+    /// Revision reported by the last poll.
+    pub polled_revision: u64,
     /// Number of players refreshed by the last cycle.
     pub last_player_count: usize,
+    /// Number of cached snapshots at the time the status was read.
+    pub cache_entries: usize,
+}
+
+impl Status {
+    /// Age of the last successful refresh, used by `/spb status`.
+    #[must_use]
+    pub fn refresh_age(&self) -> Option<Duration> {
+        self.last_refresh.map(|at| at.elapsed())
+    }
+
+    /// Age of the last revision poll.
+    #[must_use]
+    pub fn poll_age(&self) -> Option<Duration> {
+        self.last_poll.map(|at| at.elapsed())
+    }
 }
 
 /// Shared adapter state.
@@ -90,26 +114,49 @@ impl Runtime {
         &self.data_folder
     }
 
-    /// Returns a snapshot of connection status.
+    /// Returns a snapshot of connection status, including the current cache size.
     #[must_use]
     pub fn status(&self) -> Status {
-        self.status
+        let mut status = self
+            .status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .clone();
+        status.cache_entries = self.cache_len();
+        status
     }
 
-    /// Builds the context map for an online player.
+    /// Number of cached snapshots. The lock is released before returning.
+    #[must_use]
+    pub fn cache_len(&self) -> usize {
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.len()
+    }
+
+    /// Builds the context map for an online player, including its world.
     #[must_use]
     pub fn contexts_for(&self, player: &Player) -> BTreeMap<String, String> {
+        let mut contexts = self.operator_contexts();
+        let world = player.get_world().get_name();
+        if !world.trim().is_empty() {
+            contexts.insert("world".to_owned(), world);
+        }
+        contexts
+    }
+
+    /// Builds the context map used when no online player is involved, e.g. console writes.
+    ///
+    /// This mirrors the Paper/Fabric bridge, which sends only the configured defaults plus the
+    /// `server` context for operator-issued writes.
+    #[must_use]
+    pub fn operator_contexts(&self) -> BTreeMap<String, String> {
         let mut contexts = self.config.chat.contexts.clone();
         let server_name = self.config.server_name.trim();
         if !server_name.is_empty() {
             contexts.insert("server".to_owned(), server_name.to_owned());
-        }
-        let world = player.get_world().get_name();
-        if !world.trim().is_empty() {
-            contexts.insert("world".to_owned(), world);
         }
         contexts
     }
@@ -131,25 +178,34 @@ impl Runtime {
             Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => {
                 Some(decision_for(&entry, permission, contexts))
             }
+            // Nothing usable. A bridge-managed node stays undefined here, which leaves Pumpkin's
+            // own defaults in place instead of guessing a value.
             _ => None,
         }
     }
 
-    /// Returns true when the cache has a fresh or usable snapshot for the player.
+    /// Returns the cached stacked prefix and suffix for a player.
+    ///
+    /// Chat and display-name formatting only ever read the cache: a formatting event must not
+    /// issue HTTP requests, because it runs inside the chat broadcast path.
     #[must_use]
-    pub fn has_snapshot(&self, uuid: Uuid, contexts: &BTreeMap<String, String>) -> bool {
+    pub fn cached_affixes(
+        &self,
+        uuid: Uuid,
+        contexts: &BTreeMap<String, String>,
+    ) -> Option<(String, String)> {
         let cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.lookup_any(uuid, contexts).is_some()
+        let entry = cache.lookup_any(uuid, contexts)?;
+        Some((entry.snapshot.user.prefix, entry.snapshot.user.suffix))
     }
 
     /// Refreshes one player's snapshots, using `If-None-Match`.
     pub async fn refresh_player(&self, player: &Player) -> stonyperms_core::Result<()> {
-        let wit_uuid = player.get_id();
-        let uuid = Uuid::from_u64_pair(wit_uuid.high, wit_uuid.low);
-        self.refresh_uuid(uuid, &self.contexts_for(player)).await
+        let contexts = self.contexts_for(player);
+        self.refresh_uuid(uuid_of(player), &contexts).await
     }
 
     /// Refreshes one UUID for a known context set.
@@ -165,27 +221,38 @@ impl Runtime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.etag(uuid, contexts)
         };
-        match self.client.snapshot(uuid, contexts, etag.as_deref()).await? {
-            SnapshotFetch::NotModified { etag } => {
-                let mut cache = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache.touch(
-                    uuid,
-                    contexts,
-                    Duration::from_secs(self.config.bridge.refresh_seconds.max(5)),
-                    self.config.stale_grace(),
-                    etag,
-                );
+        let fetch = self.client.snapshot(uuid, contexts, etag.as_deref()).await;
+        match fetch {
+            Ok(SnapshotFetch::NotModified { etag }) => {
+                // The guard is scoped so `record_success` cannot take the cache lock twice.
+                let revision = {
+                    let mut cache = self
+                        .cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    cache.touch(
+                        uuid,
+                        contexts,
+                        self.refresh_ttl(),
+                        self.config.stale_grace(),
+                        etag,
+                    );
+                    cache.revision()
+                };
+                self.record_success(0, revision);
             }
-            SnapshotFetch::Modified { snapshot, etag } => {
+            Ok(SnapshotFetch::Modified { snapshot, etag }) => {
                 self.store_snapshot(uuid, contexts, snapshot, etag);
+            }
+            Err(error) => {
+                self.record_error(&error);
+                return Err(error);
             }
         }
         Ok(())
     }
 
+    /// Stores one snapshot and folds its revision into the status record.
     fn store_snapshot(
         &self,
         uuid: Uuid,
@@ -193,24 +260,22 @@ impl Runtime {
         snapshot: stonyperms_core::Snapshot,
         etag: Option<String>,
     ) {
-        let ttl = Duration::from_secs(
-            u64::try_from(snapshot.ttl_seconds)
-                .unwrap_or(self.config.bridge.refresh_seconds)
-                .max(5),
-        );
+        let ttl = self.snapshot_ttl(snapshot.ttl_seconds);
         let revision = snapshot.revision;
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.put(
-            uuid,
-            contexts,
-            snapshot,
-            ttl,
-            self.config.stale_grace(),
-            etag,
-        );
+        {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.put(
+                uuid,
+                contexts,
+                snapshot,
+                ttl,
+                self.config.stale_grace(),
+                etag,
+            );
+        }
         let mut status = self
             .status
             .lock()
@@ -224,24 +289,24 @@ impl Runtime {
     pub async fn refresh_all(&self, server: &Server) -> stonyperms_core::Result<usize> {
         let mut groups: BTreeMap<String, (BTreeMap<String, String>, Vec<Uuid>)> = BTreeMap::new();
         for player in server.get_all_players() {
-            let wit_uuid = player.get_id();
-            let uuid = Uuid::from_u64_pair(wit_uuid.high, wit_uuid.low);
             let contexts = self.contexts_for(&player);
             let key = stonyperms_core::context::cache_key(&contexts);
             groups
                 .entry(key)
                 .or_insert_with(|| (contexts, Vec::new()))
                 .1
-                .push(uuid);
+                .push(uuid_of(&player));
         }
 
         let mut count = 0;
+        let mut revision = self.current_revision();
         for (_, (contexts, uuids)) in groups {
             for chunk in uuids.chunks(100) {
                 match self.client.batch_snapshots(chunk, &contexts).await {
                     Ok(batch) => {
-                        for (uuid, snapshot) in batch.players {
-                            let Ok(uuid) = Uuid::parse_str(&uuid) else {
+                        revision = revision.max(batch.revision);
+                        for (id, snapshot) in batch.players {
+                            let Ok(uuid) = Uuid::parse_str(&id) else {
                                 continue;
                             };
                             self.store_snapshot(uuid, &contexts, snapshot, None);
@@ -249,28 +314,60 @@ impl Runtime {
                         }
                     }
                     Err(error) => {
-                        let mut status = self
-                            .status
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        status.last_error = Some(error.to_string());
+                        self.record_error(&error);
                         return Err(error);
                     }
                 }
             }
         }
-        let mut status = self
-            .status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        status.last_player_count = count;
-        status.last_refresh = Some(Instant::now());
+        self.record_success(count, revision);
+        // Refresh the player-list display names from the snapshots that were just stored, so a
+        // prefix change reaches the tab list at the same cadence as permission checks.
+        for player in server.get_all_players() {
+            self.update_display_name(&player);
+        }
         Ok(count)
     }
 
     /// Periodic refresh invoked by the scheduler.
+    ///
+    /// The revision poll decides whether Gate moved since the last cycle; the cadence check keeps
+    /// snapshot TTLs from lapsing while Gate is idle. Neither step holds a cache lock across the
+    /// awaits, and the whole body is one short request pair, so the server tick is never blocked:
+    /// the task is scheduled by the host and every call it makes is asynchronous.
+    ///
+    /// An SSE subscription is not possible with this transport: `WasiTransport` collects the whole
+    /// `wasi:http` response body before returning, so `GET /v1/events` would never yield a frame.
+    /// `stonyperms-core`'s `sse` module is likewise reserved for the core API workstream. Polling
+    /// `/v1/revision` plus the batch snapshot refresh covers the same invalidation need at the
+    /// configured `bridge.refresh_seconds` cadence.
     pub async fn periodic_refresh(&self, server: &Server) -> stonyperms_core::Result<()> {
-        self.refresh_all(server).await.map(|_| ())
+        let interval = self.config.refresh_interval();
+        let due = self
+            .status()
+            .last_refresh
+            .is_none_or(|at| at.elapsed() >= interval / 2);
+
+        let polled = match self.client.revision().await {
+            Ok(revision) => {
+                let mut status = self
+                    .status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                status.last_poll = Some(Instant::now());
+                status.polled_revision = revision.revision;
+                Some(revision.revision)
+            }
+            Err(error) => {
+                self.record_error(&error);
+                None
+            }
+        };
+        let moved = polled.is_some_and(|revision| revision > self.current_revision());
+        if due || moved {
+            self.refresh_all(server).await?;
+        }
+        Ok(())
     }
 
     /// Fetches an authoritative check for `/spb check`.
@@ -283,7 +380,7 @@ impl Runtime {
         self.client.check(uuid, permission, contexts).await
     }
 
-    /// Invalidates one user's cache.
+    /// Invalidates one user's cache, used after a user write.
     pub fn invalidate_user(&self, uuid: Uuid) {
         let mut cache = self
             .cache
@@ -292,7 +389,7 @@ impl Runtime {
         cache.invalidate_user(uuid);
     }
 
-    /// Invalidates the whole cache.
+    /// Invalidates the whole cache, used after a group or track write.
     pub fn invalidate_all(&self) {
         let mut cache = self
             .cache
@@ -300,6 +397,76 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.clear();
     }
+
+    /// Refreshes the display name of one online player when `chat.display` is enabled.
+    pub fn update_display_name(&self, player: &Player) {
+        if !self.config.chat.display {
+            return;
+        }
+        let contexts = self.contexts_for(player);
+        let Some((prefix, suffix)) = self.cached_affixes(uuid_of(player), &contexts) else {
+            return;
+        };
+        let name = player.get_name();
+        let display = crate::chat::format_display_name(&self.config, &prefix, &name, &suffix);
+        player.set_display_name(pumpkin_plugin_api::TextComponent::from_legacy_string(
+            &display,
+        ));
+    }
+
+    /// Highest revision the cache has accepted.
+    fn current_revision(&self) -> u64 {
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.revision()
+    }
+
+    /// TTL applied when a snapshot does not carry its own, or carries a non-positive one.
+    fn refresh_ttl(&self) -> Duration {
+        self.config.refresh_interval()
+    }
+
+    /// Honours the TTL Gate recommends, falling back to the configured refresh interval.
+    ///
+    /// Gate's `ttlSeconds` is authoritative when present, because it already reflects
+    /// `api_snapshot_ttl_seconds`; the local interval only covers a snapshot without one.
+    fn snapshot_ttl(&self, ttl_seconds: i64) -> Duration {
+        if ttl_seconds <= 0 {
+            return self.refresh_ttl();
+        }
+        let seconds = u64::try_from(ttl_seconds).unwrap_or(0).max(5);
+        Duration::from_secs(seconds)
+    }
+
+    fn record_success(&self, refreshed: usize, revision: u64) {
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        status.last_refresh = Some(Instant::now());
+        status.last_error = None;
+        status.revision = status.revision.max(revision);
+        if refreshed > 0 {
+            status.last_player_count = refreshed;
+        }
+    }
+
+    fn record_error(&self, error: &Error) {
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        status.last_error = Some(error.to_string());
+    }
+}
+
+/// Converts a Pumpkin player handle into the UUID used by the Gate API.
+#[must_use]
+pub(crate) fn uuid_of(player: &Player) -> Uuid {
+    let id = player.get_id();
+    Uuid::from_u64_pair(id.high, id.low)
 }
 
 fn decision_for(

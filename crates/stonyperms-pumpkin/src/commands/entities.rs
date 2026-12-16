@@ -1,0 +1,1030 @@
+//! Shared `permission`, `parent`, `meta`, `prefix`, and `suffix` handling.
+//!
+//! Users and groups expose the same verb groups in the Paper/Fabric bridge, so the logic lives
+//! here once and each entity tree only routes to it.
+//!
+//! # Write capability
+//!
+//! `StonyPermsClient` sends what the Gate write routes accept. A few bridge verbs carry a duration
+//! or a modifier the typed client methods cannot express (`settemp`, `settempprefix`, and the
+//! `replace`/`deny` modifiers). Those verbs answer with an explicit refusal instead of silently
+//! dropping the duration, so an operator never believes a temporary grant was applied.
+
+use std::collections::BTreeMap;
+
+use pumpkin_plugin_api::command::ConsumedArgs;
+use stonyperms_core::Error;
+use stonyperms_core::api::{ParentMode, WriteResponse};
+
+use super::args::{self, parse_duration_seconds};
+use super::format;
+use super::{Ctx, records};
+
+/// Explicit refusal for verbs the write client cannot express yet.
+const UNSUPPORTED_TEMPORARY: &str =
+    "This adapter cannot set expiring values yet; apply the duration on Gate instead.";
+
+/// Reports a user mutation and returns whether it succeeded.
+fn report_user(
+    context: &Ctx<'_>,
+    target: &str,
+    summary: &str,
+    result: Result<WriteResponse, Error>,
+) -> bool {
+    match result {
+        Ok(response) => {
+            context.send(format_args!(
+                "{}{summary} for {target} (rev {})",
+                format::OK,
+                response.revision
+            ));
+            true
+        }
+        Err(error) => {
+            context.send(format_args!(
+                "{}Operation failed for {target}: {error}",
+                format::ERROR
+            ));
+            false
+        }
+    }
+}
+
+/// Reports a group mutation and returns whether it succeeded.
+fn report_group(context: &Ctx<'_>, summary: &str, result: Result<WriteResponse, Error>) -> bool {
+    match result {
+        Ok(response) => {
+            context.send(format_args!(
+                "{}{summary} (rev {})",
+                format::OK,
+                response.revision
+            ));
+            true
+        }
+        Err(error) => {
+            context.send(format_args!("{}Operation failed: {error}", format::ERROR));
+            false
+        }
+    }
+}
+
+/// Drops or refreshes the cache entries a user write affected.
+///
+/// An online target is refreshed immediately, which also updates `{prefix}`/`{suffix}` derived
+/// display names. An offline target is invalidated by UUID when the operator named one; a username
+/// cannot be mapped to a cache key without another request, and the periodic refresh covers it.
+pub(crate) async fn after_user_write(context: &Ctx<'_>, target: &str) {
+    if let Some(player) = context.online_player(target) {
+        if let Err(error) = context.runtime.refresh_player(&player).await {
+            tracing::warn!(%error, %target, "stonyperms refresh after write failed");
+            return;
+        }
+        context.runtime.update_display_name(&player);
+        return;
+    }
+    if let Ok(uuid) = uuid::Uuid::parse_str(target.trim()) {
+        context.runtime.invalidate_user(uuid);
+    }
+}
+
+/// Drops the whole cache after a group or track write and rebuilds it for online players.
+///
+/// Group and track changes reach an unbounded set of users, so there is no targeted invalidation
+/// to perform; the rebuild keeps `check` answering from a warm cache instead of failing closed
+/// until the next scheduler tick.
+pub(crate) async fn after_global_write(context: &Ctx<'_>) {
+    context.runtime.invalidate_all();
+    if let Err(error) = context.runtime.refresh_all(context.server).await {
+        context.send(format_args!(
+            "{}Cache rebuild after write failed: {error}",
+            format::ERROR
+        ));
+    }
+}
+
+/// Resolves the identifier a user route should use for writes.
+///
+/// When the name belongs to an online player, the record is ensured first so a write cannot fail
+/// because the player has no Gate record yet; the bridge reaches the same state by retrying after
+/// `user_not_found`. Otherwise the target is passed through, because Gate accepts a UUID or a
+/// username in the same position.
+pub(crate) async fn resolve_user_id(context: &Ctx<'_>, target: &str) -> String {
+    let Some(player) = context.online_player(target) else {
+        return target.to_owned();
+    };
+    let uuid = crate::runtime::uuid_of(&player);
+    let actor = context.actor();
+    if let Err(error) = context
+        .runtime
+        .client()
+        .ensure_user(Some(uuid), &player.get_name(), false, Some(&actor))
+        .await
+    {
+        // Not fatal: the write still succeeds when the record already exists.
+        tracing::debug!(%error, "stonyperms ensure_user failed");
+    }
+    uuid.to_string()
+}
+
+/// `/spb <user|group> <target> permission info [page]`
+pub(crate) async fn permission_info(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    requested_page: &str,
+) {
+    let page = args::parse_page(requested_page);
+    if is_user {
+        match context.runtime.client().user(target).await {
+            Ok(response) => context.send_record(&records::permission_lines(
+                &format!("User '{}'", records::text(&response.user, "username")),
+                records::array(&response.user, "nodes"),
+                page,
+            )),
+            Err(error) => {
+                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            }
+        }
+        return;
+    }
+    match context.runtime.client().group(target).await {
+        Ok(response) => context.send_record(&records::permission_lines(
+            &format!("Group '{}'", records::text(&response.group, "name")),
+            records::array(&response.group, "nodes"),
+            page,
+        )),
+        Err(error) => {
+            context.send(format_args!(
+                "{}Group lookup failed: {error}",
+                format::ERROR
+            ));
+        }
+    }
+}
+
+/// Parsed `[true|false] [duration]` tail of a `permission set` route.
+struct PermissionArgs {
+    /// Node value.
+    value: bool,
+    /// Expiry in seconds, `0` for permanent.
+    duration: i64,
+}
+
+fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String>) {
+    let (positional, contexts) = args::split_contexts(rest);
+    let mut parsed = PermissionArgs {
+        value: true,
+        duration: 0,
+    };
+    let mut index = 0;
+    if let Some(token) = positional.first() {
+        match token.to_ascii_lowercase().as_str() {
+            "true" => {
+                index = 1;
+            }
+            "false" => {
+                parsed.value = false;
+                index = 1;
+            }
+            _ => {}
+        }
+    }
+    if let Some(token) = positional.get(index) {
+        let modifier = matches!(
+            token.to_ascii_lowercase().as_str(),
+            "accumulate" | "replace" | "deny"
+        );
+        if !modifier && let Ok(duration) = parse_duration_seconds(token) {
+            parsed.duration = duration;
+        }
+    }
+    (parsed, contexts)
+}
+
+/// `/spb <user|group> <target> permission set|settemp <node> [true|false] [duration] [contexts...]`
+pub(crate) async fn permission_set(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    node: &str,
+    rest: &str,
+    temporary: bool,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    let (parsed, contexts) = parse_permission_args(rest);
+    if temporary && parsed.duration <= 0 {
+        context.send(format_args!(
+            "{}A positive duration is required (e.g. 30d, 1h)",
+            format::ERROR
+        ));
+        return;
+    }
+    if parsed.duration > 0 {
+        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
+        return;
+    }
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context
+            .runtime
+            .client()
+            .set_permission(&id, node, parsed.value, &contexts, Some(&actor))
+            .await;
+        let summary = format!("Set permission '{node}' = {}", parsed.value);
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .client()
+        .group_set_permission(target, node, parsed.value, &contexts, Some(&actor))
+        .await;
+    let summary = format!(
+        "Set group '{target}' permission '{node}' = {}",
+        parsed.value
+    );
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> permission unset <node> [contexts...]`
+pub(crate) async fn permission_unset(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    node: &str,
+    rest: &str,
+    temporary: bool,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    if temporary {
+        context.send(format_args!(
+            "{}`unsettemp` is not supported; unset the node itself.",
+            format::ERROR
+        ));
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context
+            .runtime
+            .client()
+            .unset_permission(&id, node, &contexts, Some(&actor))
+            .await;
+        let summary = format!("Unset permission '{node}'");
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .client()
+        .group_unset_permission(target, node, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Unset group '{target}' permission '{node}'");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> parent info`
+pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) {
+    if is_user {
+        match context.runtime.client().user(target).await {
+            Ok(response) => context.send_record(&records::parent_lines(
+                &format!(
+                    "User '{}' (primaryGroup={})",
+                    records::text(&response.user, "username"),
+                    records::text(&response.user, "primaryGroup")
+                ),
+                records::array(&response.user, "parents"),
+            )),
+            Err(error) => {
+                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            }
+        }
+        return;
+    }
+    match context.runtime.client().group(target).await {
+        Ok(response) => context.send_record(&records::parent_lines(
+            &format!("Group '{}'", records::text(&response.group, "name")),
+            records::array(&response.group, "parents"),
+        )),
+        Err(error) => {
+            context.send(format_args!(
+                "{}Group lookup failed: {error}",
+                format::ERROR
+            ));
+        }
+    }
+}
+
+/// Parsed `[duration] [accumulate|set]` tail of a parent route.
+struct ParentArgs {
+    /// Association mode.
+    mode: ParentMode,
+    /// Expiry in seconds, `0` for permanent.
+    duration: i64,
+}
+
+fn parse_parent_args(action: &str, rest: &str) -> (ParentArgs, BTreeMap<String, String>) {
+    let (positional, contexts) = args::split_contexts(rest);
+    let mut parsed = ParentArgs {
+        mode: match action {
+            "accumulate" => ParentMode::Accumulate,
+            "set" => ParentMode::Set,
+            _ => ParentMode::Add,
+        },
+        duration: 0,
+    };
+    let mut index = 0;
+    if let Some(token) = positional.first()
+        && let Ok(duration) = parse_duration_seconds(token)
+    {
+        parsed.duration = duration;
+        index = 1;
+    }
+    if let Some(token) = positional.get(index) {
+        match token.to_ascii_lowercase().as_str() {
+            "accumulate" | "accum" => parsed.mode = ParentMode::Accumulate,
+            "set" => parsed.mode = ParentMode::Set,
+            _ => {}
+        }
+    }
+    (parsed, contexts)
+}
+
+/// `/spb user <target> parent add|addtemp|accumulate|set <group> [duration] [mode] [contexts...]`
+pub(crate) async fn user_parent_add(
+    context: &Ctx<'_>,
+    target: &str,
+    action: &str,
+    group: &str,
+    rest: &str,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    let (parsed, contexts) = parse_parent_args(action, rest);
+    if action == "addtemp" && parsed.duration <= 0 {
+        context.send(format_args!(
+            "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
+            format::ERROR
+        ));
+        return;
+    }
+    let actor = context.actor();
+    let id = resolve_user_id(context, target).await;
+    let result = context
+        .runtime
+        .client()
+        .add_parent(
+            &id,
+            group,
+            parsed.mode,
+            parsed.duration,
+            &contexts,
+            parsed.mode == ParentMode::Set,
+            Some(&actor),
+            None,
+        )
+        .await;
+    let summary = if parsed.duration > 0 {
+        format!(
+            "Set parent '{group}' for {}",
+            args::format_duration(parsed.duration)
+        )
+    } else {
+        format!("Set parent '{group}'")
+    };
+    if report_user(context, target, &summary, result) {
+        after_user_write(context, target).await;
+    }
+}
+
+/// `/spb user <target> parent remove|removetemp <group> [contexts...]`
+pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &str, rest: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    let id = resolve_user_id(context, target).await;
+    let result = context
+        .runtime
+        .client()
+        .remove_parent(&id, group, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Removed parent '{group}'");
+    if report_user(context, target, &summary, result) {
+        after_user_write(context, target).await;
+    }
+}
+
+/// `/spb user <target> setprimary|primarygroup <group>`
+pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let actor = context.actor();
+    let id = resolve_user_id(context, target).await;
+    let result = context
+        .runtime
+        .client()
+        .set_primary_group(&id, group, Some(&actor))
+        .await;
+    let summary = format!("Set primary group to '{group}'");
+    if report_user(context, target, &summary, result) {
+        after_user_write(context, target).await;
+    }
+}
+
+/// `/spb group <name> parent add <group> [contexts...]`
+pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    let result = context
+        .runtime
+        .client()
+        .group_add_parent(name, parent, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Added parent '{parent}' to group '{name}'");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb group <name> parent remove <group> [contexts...]`
+pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    let result = context
+        .runtime
+        .client()
+        .group_remove_parent(name, parent, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Removed parent '{parent}' from group '{name}'");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> meta set|settemp <key> <value> [contexts...]`
+pub(crate) async fn meta_set(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    key: &str,
+    value_and_contexts: &str,
+    temporary: bool,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    if temporary {
+        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
+        return;
+    }
+    let (value, contexts) = split_value_contexts(value_and_contexts);
+    if value.is_empty() {
+        context.send(format_args!("{}A meta value is required", format::ERROR));
+        return;
+    }
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context
+            .runtime
+            .client()
+            .set_meta(&id, key, &value, None, &contexts, Some(&actor))
+            .await;
+        let summary = format!("Set meta '{key}'");
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .client()
+        .group_set_meta(target, key, &value, None, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Set group '{target}' meta '{key}'");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> meta unset <key> [contexts...]`
+pub(crate) async fn meta_unset(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    key: &str,
+    rest: &str,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    let (_, contexts) = args::split_contexts(rest);
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let result = context
+            .runtime
+            .client()
+            .unset_meta(&id, key, &contexts, Some(&actor))
+            .await;
+        let summary = format!("Unset meta '{key}'");
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let result = context
+        .runtime
+        .client()
+        .group_unset_meta(target, key, &contexts, Some(&actor))
+        .await;
+    let summary = format!("Unset group '{target}' meta '{key}'");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> prefix|suffix set|add <priority> <value> [contexts...]`
+pub(crate) async fn affix_set(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    is_prefix: bool,
+    priority: &str,
+    rest: &str,
+    temporary: bool,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    if temporary {
+        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
+        return;
+    }
+    let Ok(priority) = args::parse_i32(priority) else {
+        context.send(format_args!("{}Priority must be an integer", format::ERROR));
+        return;
+    };
+    // An affix value may contain spaces, so only the trailing `key=value` run is split off.
+    let (value, contexts) = split_value_contexts(rest);
+    if value.is_empty() {
+        context.send(format_args!(
+            "{}A prefix or suffix value is required",
+            format::ERROR
+        ));
+        return;
+    }
+    let noun = if is_prefix { "prefix" } else { "suffix" };
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let client = context.runtime.client();
+        let result = if is_prefix {
+            client
+                .add_prefix(&id, &value, priority, &contexts, Some(&actor))
+                .await
+        } else {
+            client
+                .add_suffix(&id, &value, priority, &contexts, Some(&actor))
+                .await
+        };
+        let summary = format!("Set {noun} (priority {priority})");
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let client = context.runtime.client();
+    let result = if is_prefix {
+        client
+            .group_add_prefix(target, &value, priority, &contexts, Some(&actor))
+            .await
+    } else {
+        client
+            .group_add_suffix(target, &value, priority, &contexts, Some(&actor))
+            .await
+    };
+    let summary = format!("Set group '{target}' {noun} (priority {priority})");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// `/spb <user|group> <target> prefix|suffix remove <priority> [contexts...]`
+pub(crate) async fn affix_remove(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    is_prefix: bool,
+    priority: &str,
+    rest: &str,
+) {
+    if !context.allow_write() {
+        return;
+    }
+    let Ok(priority) = args::parse_i32(priority) else {
+        context.send(format_args!("{}Priority must be an integer", format::ERROR));
+        return;
+    };
+    let (_, contexts) = args::split_contexts(rest);
+    if !contexts.is_empty() {
+        context.send(format_args!(
+            "{}Removal selects the entry by priority; the contexts are ignored.",
+            format::WARNING
+        ));
+    }
+    let noun = if is_prefix { "prefix" } else { "suffix" };
+    let actor = context.actor();
+    if is_user {
+        let id = resolve_user_id(context, target).await;
+        let client = context.runtime.client();
+        let result = if is_prefix {
+            client.remove_prefix(&id, priority, Some(&actor)).await
+        } else {
+            client.remove_suffix(&id, priority, Some(&actor)).await
+        };
+        let summary = format!("Removed {noun} (priority {priority})");
+        if report_user(context, target, &summary, result) {
+            after_user_write(context, target).await;
+        }
+        return;
+    }
+    let client = context.runtime.client();
+    let result = if is_prefix {
+        client
+            .group_remove_prefix(target, priority, Some(&actor))
+            .await
+    } else {
+        client
+            .group_remove_suffix(target, priority, Some(&actor))
+            .await
+    };
+    let summary = format!("Removed group '{target}' {noun} (priority {priority})");
+    if report_group(context, &summary, result) {
+        after_global_write(context).await;
+    }
+}
+
+/// Splits a free-form value from its trailing `key=value` contexts.
+fn split_value_contexts(rest: &str) -> (String, BTreeMap<String, String>) {
+    let (positional, contexts) = args::split_contexts(rest);
+    (positional.join(" "), contexts)
+}
+
+/// Routes the verbs both entity kinds share.
+///
+/// Returns false when `path` is not one of them, so the caller can answer with its own usage.
+pub(crate) async fn route(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    path: &[&'static str],
+    args: &ConsumedArgs,
+) -> bool {
+    let Some((group, tail)) = path.split_first() else {
+        return false;
+    };
+    match *group {
+        "permission" | "perm" | "permissions" => {
+            route_permission(context, is_user, target, tail, args).await;
+        }
+        "parent" | "parents" => {
+            route_parent(context, is_user, target, tail, args).await;
+        }
+        "meta" => route_meta(context, is_user, target, tail, args).await,
+        "prefix" => route_affix(context, is_user, target, true, tail, args).await,
+        "suffix" => route_affix(context, is_user, target, false, tail, args).await,
+        _ => return false,
+    }
+    true
+}
+
+async fn route_permission(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    path: &[&'static str],
+    args: &ConsumedArgs,
+) {
+    match path {
+        [] | ["info"] => permission_info(context, is_user, target, "").await,
+        ["info", "page"] => {
+            permission_info(context, is_user, target, &args::word(args, "page")).await;
+        }
+        [action, "node"] => permission_verb(context, is_user, target, action, args, "").await,
+        [action, "node", "rest"] => {
+            let rest = args::greedy(args, "rest");
+            permission_verb(context, is_user, target, action, args, &rest).await;
+        }
+        _ => context.send(format_args!(
+            "{}Expected info|set|settemp|unset|unsettemp",
+            format::ERROR
+        )),
+    }
+}
+
+async fn permission_verb(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    action: &str,
+    args: &ConsumedArgs,
+    rest: &str,
+) {
+    let node = args::word(args, "node");
+    match action {
+        "set" => permission_set(context, is_user, target, &node, rest, false).await,
+        "settemp" => permission_set(context, is_user, target, &node, rest, true).await,
+        "unset" => permission_unset(context, is_user, target, &node, rest, false).await,
+        "unsettemp" => permission_unset(context, is_user, target, &node, rest, true).await,
+        other => context.send(format_args!(
+            "{}Unknown permission action '{other}'. Expected info|set|settemp|unset|unsettemp",
+            format::ERROR
+        )),
+    }
+}
+
+async fn route_parent(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    path: &[&'static str],
+    args: &ConsumedArgs,
+) {
+    match path {
+        // Users take `[duration] [contexts...]`; groups take `[contexts...]` directly.
+        [] | ["info"] => parent_info(context, is_user, target).await,
+        [action, "group"] | [action, "group", "duration"] => {
+            parent_verb(context, is_user, target, action, args, "").await;
+        }
+        [action, "group", "rest"] | [action, "group", "duration", "rest"] => {
+            let rest = args::greedy(args, "rest");
+            parent_verb(context, is_user, target, action, args, &rest).await;
+        }
+        _ => context.send(format_args!(
+            "{}Expected info|add|addtemp|accumulate|set|remove|removetemp",
+            format::ERROR
+        )),
+    }
+}
+
+async fn parent_verb(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    action: &str,
+    args: &ConsumedArgs,
+    rest: &str,
+) {
+    let group = args::word(args, "group");
+    if is_user {
+        match action {
+            "add" | "addtemp" | "accumulate" | "set" => {
+                user_parent_add(context, target, action, &group, rest).await;
+            }
+            "remove" | "removetemp" => {
+                user_parent_remove(context, target, &group, rest).await;
+            }
+            "setprimary" | "switchprimarygroup" => {
+                user_set_primary(context, target, &group).await;
+            }
+            other => context.send(format_args!(
+                "{}Unknown parent action '{other}'",
+                format::ERROR
+            )),
+        }
+        return;
+    }
+    match action {
+        "add" => group_parent_add(context, target, &group, rest).await,
+        "remove" => group_parent_remove(context, target, &group, rest).await,
+        other => context.send(format_args!(
+            "{}Unknown group parent action '{other}'. Expected add|remove",
+            format::ERROR
+        )),
+    }
+}
+
+async fn route_meta(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    path: &[&'static str],
+    args: &ConsumedArgs,
+) {
+    match path {
+        [action, "key"] => {
+            let key = args::word(args, "key");
+            meta_verb(context, is_user, target, action, &key, "").await;
+        }
+        [action, "key", "value"] => {
+            let key = args::word(args, "key");
+            let value = args::greedy(args, "value");
+            meta_verb(context, is_user, target, action, &key, &value).await;
+        }
+        [action, "key", "rest"] => {
+            let key = args::word(args, "key");
+            let rest = args::greedy(args, "rest");
+            meta_verb(context, is_user, target, action, &key, &rest).await;
+        }
+        [action, "priority"] => {
+            let priority = args::word(args, "priority");
+            match meta_noun(action) {
+                Some((is_prefix, verb)) => {
+                    let edit = AffixEdit {
+                        is_prefix,
+                        action: verb,
+                        priority: &priority,
+                        value: "",
+                        has_value: false,
+                    };
+                    affix_by_name(context, is_user, target, edit).await;
+                }
+                None => context.send(format_args!(
+                    "{}Unknown meta action '{action}'",
+                    format::ERROR
+                )),
+            }
+        }
+        [action, "priority", "value"] => {
+            let priority = args::word(args, "priority");
+            let value = args::greedy(args, "value");
+            match meta_noun(action) {
+                Some((is_prefix, verb)) => {
+                    let edit = AffixEdit {
+                        is_prefix,
+                        action: verb,
+                        priority: &priority,
+                        value: &value,
+                        has_value: true,
+                    };
+                    affix_by_name(context, is_user, target, edit).await;
+                }
+                None => context.send(format_args!(
+                    "{}Unknown meta action '{action}'",
+                    format::ERROR
+                )),
+            }
+        }
+        _ => context.send(format_args!(
+            "{}Expected set|settemp|unset|setprefix|addprefix|setsuffix|addsuffix|...",
+            format::ERROR
+        )),
+    }
+}
+
+async fn meta_verb(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    action: &str,
+    key: &str,
+    tail: &str,
+) {
+    match action {
+        "set" => meta_set(context, is_user, target, key, tail, false).await,
+        "settemp" => meta_set(context, is_user, target, key, tail, true).await,
+        "unset" => meta_unset(context, is_user, target, key, tail).await,
+        "unsettemp" => context.send(format_args!(
+            "{}`unsettemp` is not supported; unset the key itself.",
+            format::ERROR
+        )),
+        other => context.send(format_args!(
+            "{}Unknown meta action '{other}'",
+            format::ERROR
+        )),
+    }
+}
+
+/// Maps a `meta` affix action to its prefix flag and the matching affix verb.
+fn meta_noun(action: &str) -> Option<(bool, &'static str)> {
+    let is_prefix = action.contains("prefix");
+    let verb = if action.starts_with("addtemp") {
+        "addtemp"
+    } else if action.starts_with("add") {
+        "add"
+    } else if action.starts_with("settem") {
+        "settemp"
+    } else if action.starts_with("set") {
+        "set"
+    } else if action.starts_with("removetemp") {
+        "removetemp"
+    } else if action.starts_with("remove") {
+        "remove"
+    } else {
+        return None;
+    };
+    Some((is_prefix, verb))
+}
+
+async fn route_affix(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    is_prefix: bool,
+    path: &[&'static str],
+    args: &ConsumedArgs,
+) {
+    match path {
+        [action, "priority"] => {
+            let priority = args::word(args, "priority");
+            let edit = AffixEdit {
+                is_prefix,
+                action,
+                priority: &priority,
+                value: "",
+                has_value: false,
+            };
+            affix_by_name(context, is_user, target, edit).await;
+        }
+        [action, "priority", "rest"] => {
+            let priority = args::word(args, "priority");
+            let rest = args::greedy(args, "rest");
+            let edit = AffixEdit {
+                is_prefix,
+                action,
+                priority: &priority,
+                value: &rest,
+                has_value: true,
+            };
+            affix_by_name(context, is_user, target, edit).await;
+        }
+        _ => context.send(format_args!(
+            "{}Expected set|add|settemp|addtemp|remove|removetemp",
+            format::ERROR
+        )),
+    }
+}
+
+/// One `prefix`/`suffix` edit parsed out of a route.
+struct AffixEdit<'a> {
+    /// True for `prefix`, false for `suffix`.
+    is_prefix: bool,
+    /// `set`, `add`, `settemp`, `addtemp`, `remove`, or `removetemp`.
+    action: &'a str,
+    /// Affix priority.
+    priority: &'a str,
+    /// Affix value, empty for a removal.
+    value: &'a str,
+    /// Whether a value was supplied at all.
+    has_value: bool,
+}
+
+async fn affix_by_name(context: &Ctx<'_>, is_user: bool, target: &str, edit: AffixEdit<'_>) {
+    let AffixEdit {
+        is_prefix,
+        action,
+        priority,
+        value,
+        has_value,
+    } = edit;
+    let temporary = action.contains("temp");
+    if matches!(action, "set" | "add" | "settemp" | "addtemp") {
+        if !has_value {
+            context.send(format_args!(
+                "{}A prefix or suffix value is required",
+                format::ERROR
+            ));
+            return;
+        }
+        affix_set(
+            context, is_user, target, is_prefix, priority, value, temporary,
+        )
+        .await;
+        return;
+    }
+    if temporary {
+        // `removetemp` has no equivalent write route; refuse rather than removing a permanent entry.
+        context.send(format_args!(
+            "{}`removetemp` is not supported; remove the entry by priority.",
+            format::ERROR
+        ));
+        return;
+    }
+    affix_remove(context, is_user, target, is_prefix, priority, "").await;
+}
