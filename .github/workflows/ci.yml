@@ -204,6 +204,9 @@ jobs:
     env:
       TAG: nightly
       TITLE: StonyPerms Pumpkin nightly
+      # This job has no checkout, so there is no git remote for `gh` to infer the
+      # repository from; without this every call dies with "not a git repository".
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download default component
         uses: actions/download-artifact@v4
@@ -289,7 +292,22 @@ jobs:
           # existing tag or release. `--prerelease --latest=false` keeps the
           # release out of the "Latest release" slot, which the versioned `v*`
           # workflow owns.
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          # Any failing `gh release view` used to be read as "no release yet", which
+          # turned an unrelated failure (a missing repo context, a bad token) into a
+          # confusing error from `create`. Only "not found" means absent; anything
+          # else is reported as itself.
+          release_exists=true
+          if ! view_error=$(gh release view "$TAG" 2>&1 >/dev/null); then
+            case "$view_error" in
+              *"release not found"*|*"Not Found"*) release_exists=false ;;
+              *)
+                echo "::error::gh release view $TAG failed: $view_error"
+                exit 1
+                ;;
+            esac
+          fi
+
+          if [[ "$release_exists" == true ]]; then
             # Assets before the body: if an upload fails, the body still
             # describes the bytes that are actually attached.
             gh release upload "$TAG" "${assets[@]}" --clobber
