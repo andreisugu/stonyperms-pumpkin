@@ -50,7 +50,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
-| Temporary records in standalone | Parent links stored with expiry; permission, metadata, and affix durations refused with an explicit message | Stored with expiry | **Partial** — the local store models expiry, the write client does not expose every duration |
+| Temporary records in standalone | Parent links and permission nodes stored with expiry, including `unsettemp`; metadata and affix durations still refused | Stored with expiry | **Partial** — the metadata and affix temp verbs have no duration in the command grammar yet |
 | Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
 | Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
 | Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |

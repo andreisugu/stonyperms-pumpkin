@@ -813,6 +813,55 @@ impl LocalBackend {
         })
     }
 
+    /// Mirrors `DELETE /v1/users/{id}/permissions` with `tempOnly`.
+    ///
+    /// With `temp_only` a permanent node is left in place and only a temporary one is removed;
+    /// without it the matching node goes regardless of expiry.
+    pub fn unset_permission_if(
+        &self,
+        id: &str,
+        key: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_user(id, actor, |user| {
+            if !remove_node_if(&mut user.nodes, &key, contexts, temp_only) {
+                return Err(Error::api(
+                    404,
+                    "node_not_found",
+                    "permission node does not exist",
+                ));
+            }
+            Ok(Some(format!("Unset permission '{key}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/permissions` with `tempOnly`.
+    pub fn group_unset_permission_if(
+        &self,
+        name: &str,
+        key: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        let key = permission_key(key)?;
+        self.mutate_group(name, actor, |group| {
+            if !remove_node_if(&mut group.nodes, &key, contexts, temp_only) {
+                return Err(Error::api(
+                    404,
+                    "node_not_found",
+                    "permission node does not exist",
+                ));
+            }
+            Ok(Some(format!("Unset permission '{key}'")))
+        })
+    }
+
     /// Mirrors `DELETE /v1/users/{id}/meta/{key}`.
     ///
     /// Without contexts every entry for the key is dropped; with contexts only matching
@@ -2047,6 +2096,26 @@ fn push_node(nodes: &mut Vec<Node>, node: Node) {
 }
 
 /// Removes the node with `key` and `contexts`, reporting whether one was removed.
+/// Removes the matching node, honouring `tempOnly` by requiring a stored expiry.
+fn remove_node_if(
+    nodes: &mut Vec<Node>,
+    key: &str,
+    contexts: &BTreeMap<String, String>,
+    temp_only: bool,
+) -> bool {
+    match nodes.iter().position(|node| {
+        node.key == key
+            && same_contexts(&node.contexts, contexts)
+            && (!temp_only || node.expiry > 0)
+    }) {
+        Some(index) => {
+            nodes.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
 fn remove_node(nodes: &mut Vec<Node>, key: &str, contexts: &BTreeMap<String, String>) -> bool {
     match nodes
         .iter()

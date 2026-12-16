@@ -461,10 +461,16 @@ impl StonyPermsClient {
         id: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "key": key, "value": value, "contexts": contexts });
+        let body = json!({
+            "key": key,
+            "value": value,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/users/{}/permissions", percent_encode(id.trim())),
@@ -480,10 +486,15 @@ impl StonyPermsClient {
         &self,
         id: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "key": key, "contexts": contexts });
+        let body = json!({
+            "key": key,
+            "tempOnly": temp_only,
+            "contexts": contexts,
+        });
         self.write(
             Method::DELETE,
             &format!("/v1/users/{}/permissions", percent_encode(id.trim())),
@@ -750,10 +761,16 @@ impl StonyPermsClient {
         name: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "key": key, "value": value, "contexts": contexts });
+        let body = json!({
+            "key": key,
+            "value": value,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/groups/{}/permissions", percent_encode(name.trim())),
@@ -769,10 +786,15 @@ impl StonyPermsClient {
         &self,
         name: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "key": key, "contexts": contexts });
+        let body = json!({
+            "key": key,
+            "tempOnly": temp_only,
+            "contexts": contexts,
+        });
         self.write(
             Method::DELETE,
             &format!("/v1/groups/{}/permissions", percent_encode(name.trim())),

@@ -21,10 +21,6 @@ use super::args::{self, parse_duration_seconds};
 use super::format;
 use super::{Ctx, records};
 
-/// Explicit refusal for verbs the write client cannot express yet.
-const UNSUPPORTED_TEMPORARY: &str =
-    "This adapter cannot set expiring values yet; apply the duration on Gate instead.";
-
 /// Reports a user mutation and returns whether it succeeded.
 fn report_user(
     context: &Ctx<'_>,
@@ -202,6 +198,21 @@ fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String
 }
 
 /// `/spb <user|group> <target> permission set|settemp <node> [true|false] [duration] [contexts...]`
+/// Scoped refusal for the temp verbs whose grammar carries no duration yet.
+const UNSUPPORTED_TEMPORARY: &str = "Temporary metadata and affix values are not supported yet; set an expiring value on Gate instead.";
+
+/// `'node' = value`, with the expiry appended when the write is temporary.
+fn permission_summary(node: &str, value: bool, duration_seconds: i64) -> String {
+    if duration_seconds > 0 {
+        format!(
+            "'{node}' = {value} for {}",
+            args::format_duration(duration_seconds)
+        )
+    } else {
+        format!("'{node}' = {value}")
+    }
+}
+
 pub(crate) async fn permission_set(
     context: &Ctx<'_>,
     is_user: bool,
@@ -221,18 +232,21 @@ pub(crate) async fn permission_set(
         ));
         return;
     }
-    if parsed.duration > 0 {
-        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
-        return;
-    }
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .set_permission(&id, node, parsed.value, &contexts, Some(&actor))
+            .set_permission(
+                &id,
+                node,
+                parsed.value,
+                parsed.duration,
+                &contexts,
+                Some(&actor),
+            )
             .await;
-        let summary = format!("Set permission '{node}' = {}", parsed.value);
+        let summary = permission_summary(node, parsed.value, parsed.duration);
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
@@ -240,11 +254,18 @@ pub(crate) async fn permission_set(
     }
     let result = context
         .runtime
-        .group_set_permission(target, node, parsed.value, &contexts, Some(&actor))
+        .group_set_permission(
+            target,
+            node,
+            parsed.value,
+            parsed.duration,
+            &contexts,
+            Some(&actor),
+        )
         .await;
     let summary = format!(
-        "Set group '{target}' permission '{node}' = {}",
-        parsed.value
+        "Set group '{target}' permission {}",
+        permission_summary(node, parsed.value, parsed.duration)
     );
     if report_group(context, &summary, result) {
         after_global_write(context).await;
@@ -263,20 +284,13 @@ pub(crate) async fn permission_unset(
     if !context.allow_write() {
         return;
     }
-    if temporary {
-        context.send(format_args!(
-            "{}`unsettemp` is not supported; unset the node itself.",
-            format::ERROR
-        ));
-        return;
-    }
     let (_, contexts) = args::split_contexts(rest);
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .unset_permission(&id, node, &contexts, Some(&actor))
+            .unset_permission(&id, node, temporary, &contexts, Some(&actor))
             .await;
         let summary = format!("Unset permission '{node}'");
         if report_user(context, target, &summary, result) {
@@ -286,7 +300,7 @@ pub(crate) async fn permission_unset(
     }
     let result = context
         .runtime
-        .group_unset_permission(target, node, &contexts, Some(&actor))
+        .group_unset_permission(target, node, temporary, &contexts, Some(&actor))
         .await;
     let summary = format!("Unset group '{target}' permission '{node}'");
     if report_group(context, &summary, result) {

@@ -800,3 +800,36 @@ fn track_assignment_posts_and_clears_both_subjects() {
         format!("{BASE_URL}/v1/groups/vip/tracks/staff")
     );
 }
+
+#[test]
+fn temporary_permission_writes_send_the_duration_and_temp_flag() {
+    let transport = MockTransport::new(vec![
+        response_with(200, r#"{"revision":9}"#, &[("x-stonyperms-revision", "9")]),
+        response_with(
+            200,
+            r#"{"revision":10}"#,
+            &[("x-stonyperms-revision", "10")],
+        ),
+    ]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    block_on(client.set_permission(
+        UUID,
+        "vip.fly",
+        true,
+        2_592_000,
+        &contexts(&[]),
+        Some("Console"),
+    ))
+    .expect("temporary set must decode");
+    block_on(client.unset_permission(UUID, "vip.fly", true, &contexts(&[]), Some("Console")))
+        .expect("temp-only unset must decode");
+
+    let requests = transport.requests();
+    assert_eq!(requests[0].method.as_str(), "POST");
+    assert_eq!(body_json(&requests[0])["durationSeconds"], 2_592_000);
+    assert_eq!(body_json(&requests[0])["value"], true);
+
+    assert_eq!(requests[1].method.as_str(), "DELETE");
+    assert_eq!(body_json(&requests[1])["tempOnly"], true);
+}

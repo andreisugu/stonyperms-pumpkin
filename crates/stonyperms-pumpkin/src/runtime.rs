@@ -840,15 +840,18 @@ impl Runtime {
         id: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .set_permission(id, key, value, contexts, actor)
+                .set_permission(id, key, value, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.set_permission(id, key, value, 0, contexts, actor),
+            Backend::Standalone(local) => {
+                local.set_permission(id, key, value, duration_seconds, contexts, actor)
+            }
         }
     }
 
@@ -857,15 +860,20 @@ impl Runtime {
         &self,
         id: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .unset_permission(id, key, contexts, actor)
+                .unset_permission(id, key, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.unset_permission(id, key, contexts, actor),
+            // The local store deletes the matching entry either way; a temp-only delete removes a
+            // temporary node and leaves a permanent one alone.
+            Backend::Standalone(local) => {
+                local.unset_permission_if(id, key, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -1142,16 +1150,17 @@ impl Runtime {
         name: &str,
         key: &str,
         value: bool,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_set_permission(name, key, value, contexts, actor)
+                .group_set_permission(name, key, value, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_set_permission(name, key, value, 0, contexts, actor)
+                local.group_set_permission(name, key, value, duration_seconds, contexts, actor)
             }
         }
     }
@@ -1161,15 +1170,18 @@ impl Runtime {
         &self,
         name: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_unset_permission(name, key, contexts, actor)
+                .group_unset_permission(name, key, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_unset_permission(name, key, contexts, actor),
+            Backend::Standalone(local) => {
+                local.group_unset_permission_if(name, key, temp_only, contexts, actor)
+            }
         }
     }
 
