@@ -79,6 +79,55 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace --locked
 
+  # The default build is pure Rust and needs no C toolchain, which the `test` and
+  # `wasm` jobs already prove by never installing one. The optional `sqlite`
+  # feature compiles SQLite's C sources through wasi-sdk, so it gets its own job
+  # rather than burdening the others with a 190 MB download.
+  sqlite:
+    name: SQLite feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WASI_SDK_VERSION: "35.0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: Install wasi-sdk ${{ env.WASI_SDK_VERSION }}
+        run: |
+          set -euo pipefail
+          root="wasi-sdk-$WASI_SDK_VERSION-x86_64-linux"
+          curl -fsSL -o wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+          tar xf wasi-sdk.tar.gz
+          test -x "$root/bin/clang"
+          echo "WASI_SDK_PATH=$PWD/$root" >> "$GITHUB_ENV"
+
+      # Native tests exercise a real SQLite database on disk, so this covers the
+      # store's behaviour without needing the wasm target.
+      - name: cargo test --features sqlite
+        run: cargo test --workspace --features sqlite --locked
+
+      - name: cargo clippy --features sqlite
+        run: cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --features sqlite --locked -- -D warnings
+
+      # The real gate: the C sources have to compile for wasip3, which is the
+      # part that only works with wasi-sdk >= 35 and these three variables.
+      - name: cargo build --features sqlite --target ${{ env.WASM_TARGET }}
+        run: |
+          set -euo pipefail
+          export CC_wasm32_wasip3="$WASI_SDK_PATH/bin/clang"
+          export AR_wasm32_wasip3="$WASI_SDK_PATH/bin/llvm-ar"
+          export CFLAGS_wasm32_wasip3="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot"
+          cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET" --features sqlite
+          test -s "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+
   wasm:
     name: Build wasm32-wasip3 component
     runs-on: ubuntu-latest
