@@ -1,0 +1,1158 @@
+//! Scoped HTTP client for the Gate StonyPerms API.
+//!
+//! The client is transport-agnostic: the Pumpkin adapter supplies a
+//! `wasi:http` implementation, while tests use an in-memory transport.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use http::Method;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::context::{self, validate_contexts};
+use crate::model::{
+    BatchSnapshots, CheckResponse, GroupRecordResponse, Health, Revision, Snapshot, TrackRecordResponse,
+    UserRecordResponse, UsersPage,
+};
+use crate::{Error, Result};
+
+/// A boxed, non-`Send` future used by the WASI transport.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// An HTTP request produced by [`StonyPermsClient`].
+#[derive(Clone, Debug)]
+pub struct HttpRequest {
+    /// Request method.
+    pub method: Method,
+    /// Absolute URL.
+    pub url: String,
+    /// Request headers.
+    pub headers: BTreeMap<String, String>,
+    /// Optional request body.
+    pub body: Option<Vec<u8>>,
+}
+
+/// An HTTP response returned by a [`Transport`].
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    /// Status code.
+    pub status: u16,
+    /// Response headers, keyed by lowercase name.
+    pub headers: BTreeMap<String, String>,
+    /// Response body.
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// Returns a header value by case-insensitive name.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+}
+
+/// Platform HTTP transport.
+pub trait Transport: Send + Sync {
+    /// Sends one request and returns the complete response.
+    fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>>;
+}
+
+/// A fetch result that distinguishes `304 Not Modified`.
+#[derive(Clone, Debug)]
+pub enum SnapshotFetch {
+    /// The cached snapshot is still current.
+    NotModified {
+        /// ETag supplied by the server, if any.
+        etag: Option<String>,
+    },
+    /// A new snapshot and its ETag.
+    Modified {
+        /// Effective snapshot.
+        snapshot: Snapshot,
+        /// ETag for conditional requests.
+        etag: Option<String>,
+    },
+}
+
+/// A write response with revision and replay metadata.
+#[derive(Clone, Debug, Default)]
+pub struct WriteResponse {
+    /// Response body.
+    pub body: serde_json::Value,
+    /// Manager revision from the body or `X-StonyPerms-Revision`.
+    pub revision: u64,
+    /// True when the server replayed an idempotent request.
+    pub replayed: bool,
+}
+
+/// StonyPerms HTTP API client.
+#[derive(Clone)]
+pub struct StonyPermsClient {
+    transport: Arc<dyn Transport>,
+    config: Config,
+}
+
+impl std::fmt::Debug for StonyPermsClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StonyPermsClient")
+            .field("base_url", &self.config.api.base_url)
+            .field("write_enabled", &self.config.api.write_enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StonyPermsClient {
+    /// Creates a client from a configuration and transport.
+    #[must_use]
+    pub fn new(transport: Arc<dyn Transport>, config: Config) -> Self {
+        Self { transport, config }
+    }
+
+    /// Returns the active configuration.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Returns true when writes are enabled and a token is present.
+    #[must_use]
+    pub fn write_enabled(&self) -> bool {
+        self.config.api.write_enabled && self.config.api.write_token.trim().len() >= 16
+    }
+
+    /// Returns the configured base URL.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.config.api.base_url
+    }
+
+    /// Fetches `GET /v1/health`.
+    pub async fn health(&self) -> Result<Health> {
+        let response = self
+            .request(Method::GET, "/v1/health", None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches `GET /v1/revision`.
+    pub async fn revision(&self) -> Result<Revision> {
+        let response = self
+            .request(Method::GET, "/v1/revision", None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches an evaluated snapshot, using `If-None-Match` when an ETag is supplied.
+    pub async fn snapshot(
+        &self,
+        uuid: Uuid,
+        contexts: &BTreeMap<String, String>,
+        etag: Option<&str>,
+    ) -> Result<SnapshotFetch> {
+        validate_contexts(contexts)?;
+        let mut path = format!("/v1/players/{uuid}");
+        if !contexts.is_empty() {
+            path.push('?');
+            path.push_str(&context::query_string(contexts));
+        }
+        let response = self
+            .request(Method::GET, &path, None, false, None, etag, None)
+            .await?;
+        if response.status == 304 {
+            return Ok(SnapshotFetch::NotModified {
+                etag: response.header("etag").map(str::to_owned),
+            });
+        }
+        let etag = response.header("etag").map(str::to_owned);
+        let mut snapshot: Snapshot = decode_response(response, false)?;
+        snapshot.normalize(uuid)?;
+        Ok(SnapshotFetch::Modified { snapshot, etag })
+    }
+
+    /// Fetches up to 100 snapshots in one `POST /v1/players/batch` request.
+    pub async fn batch_snapshots(
+        &self,
+        uuids: &[Uuid],
+        contexts: &BTreeMap<String, String>,
+    ) -> Result<BatchSnapshots> {
+        if uuids.is_empty() || uuids.len() > 100 {
+            return Err(Error::Config(
+                "batch snapshots require 1..100 UUIDs".to_owned(),
+            ));
+        }
+        validate_contexts(contexts)?;
+        let body = json!({
+            "uuids": uuids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "contexts": contexts,
+        });
+        let mut response = self
+            .request(
+                Method::POST,
+                "/v1/players/batch",
+                Some(body),
+                false,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        if response.status != 200 {
+            return Err(api_error(response));
+        }
+        if let Some(header) = response.header("x-stonyperms-revision") {
+            let revision = header.parse::<u64>().unwrap_or_default();
+            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+                value["revision"] = json!(revision);
+                response.body = serde_json::to_vec(&value).unwrap_or(response.body);
+            }
+        }
+        decode_response(response, false)
+    }
+
+    /// Performs `POST /v1/check`.
+    pub async fn check(
+        &self,
+        uuid: Uuid,
+        permission: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> Result<CheckResponse> {
+        let body = json!({
+            "uuid": uuid.to_string(),
+            "permission": permission,
+            "contexts": contexts,
+        });
+        let response = self
+            .request(Method::POST, "/v1/check", Some(body), false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Lists stored users, optionally filtered by group.
+    pub async fn list_users(
+        &self,
+        group: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<UsersPage> {
+        let mut query = Vec::new();
+        if let Some(group) = group.filter(|group| !group.trim().is_empty()) {
+            query.push(format!("group={}", percent_encode(group.trim())));
+        }
+        query.push(format!("limit={}", limit.clamp(1, 200)));
+        query.push(format!("offset={offset}"));
+        let path = format!("/v1/users?{}", query.join("&"));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Looks up a stored user by username.
+    pub async fn user_by_name(&self, username: &str) -> Result<UserRecordResponse> {
+        let path = format!("/v1/users/by-name/{}", percent_encode(username.trim()));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Looks up a stored user by UUID or username.
+    pub async fn user(&self, id: &str) -> Result<UserRecordResponse> {
+        let path = format!("/v1/users/{}", percent_encode(id.trim()));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches all group records.
+    pub async fn groups(&self) -> Result<serde_json::Value> {
+        let response = self
+            .request(Method::GET, "/v1/groups", None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches one group record.
+    pub async fn group(&self, name: &str) -> Result<GroupRecordResponse> {
+        let path = format!("/v1/groups/{}", percent_encode(name.trim()));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches one group's direct members.
+    pub async fn group_members(&self, name: &str) -> Result<serde_json::Value> {
+        let path = format!(
+            "/v1/groups/{}/members",
+            percent_encode(name.trim())
+        );
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches all tracks.
+    pub async fn tracks(&self) -> Result<serde_json::Value> {
+        let response = self
+            .request(Method::GET, "/v1/tracks", None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Fetches one track.
+    pub async fn track(&self, name: &str) -> Result<TrackRecordResponse> {
+        let path = format!("/v1/tracks/{}", percent_encode(name.trim()));
+        let response = self
+            .request(Method::GET, &path, None, false, None, None, None)
+            .await?;
+        decode_response(response, false)
+    }
+
+    /// Ensures a user record exists.
+    pub async fn ensure_user(
+        &self,
+        uuid: Option<Uuid>,
+        username: &str,
+        create_offline: bool,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = json!({
+            "username": username,
+            "createOffline": create_offline,
+        });
+        if let Some(uuid) = uuid {
+            body["uuid"] = json!(uuid.to_string());
+        }
+        self.write(Method::POST, "/v1/users", Some(body), actor, None)
+            .await
+    }
+
+    /// Deletes a user record.
+    pub async fn delete_user(&self, id: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!("/v1/users/{}", percent_encode(id.trim())),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Adds or stacks a parent group.
+    pub async fn add_parent(
+        &self,
+        id: &str,
+        group: &str,
+        mode: ParentMode,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        set_primary: bool,
+        actor: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let body = json!({
+            "group": group,
+            "mode": mode.as_str(),
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+            "setPrimary": set_primary,
+        });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/parents", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// Removes a direct parent group.
+    pub async fn remove_parent(
+        &self,
+        id: &str,
+        group: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let mut path = format!(
+            "/v1/users/{}/parents/{}",
+            percent_encode(id.trim()),
+            percent_encode(group.trim())
+        );
+        if !contexts.is_empty() {
+            path.push('?');
+            path.push_str(&context::query_string(contexts));
+        }
+        self.write(Method::DELETE, &path, None, actor, None).await
+    }
+
+    /// Sets the stored primary group.
+    pub async fn set_primary_group(
+        &self,
+        id: &str,
+        group: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "group": group });
+        self.write(
+            Method::PUT,
+            &format!("/v1/users/{}/primary-group", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Sets a direct permission node.
+    pub async fn set_permission(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "key": key, "value": value, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/permissions", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a direct permission node.
+    pub async fn unset_permission(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "key": key, "contexts": contexts });
+        self.write(
+            Method::DELETE,
+            &format!("/v1/users/{}/permissions", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Sets a user metadata value.
+    pub async fn set_meta(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = json!({ "value": value, "contexts": contexts });
+        if let Some(priority) = priority {
+            body["priority"] = json!(priority);
+        }
+        self.write(
+            Method::PUT,
+            &format!(
+                "/v1/users/{}/meta/{}",
+                percent_encode(id.trim()),
+                percent_encode(key)
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a user metadata value.
+    pub async fn unset_meta(
+        &self,
+        id: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut path = format!(
+            "/v1/users/{}/meta/{}",
+            percent_encode(id.trim()),
+            percent_encode(key)
+        );
+        if !contexts.is_empty() {
+            path.push('?');
+            path.push_str(&context::query_string(contexts));
+        }
+        self.write(Method::DELETE, &path, None, actor, None).await
+    }
+
+    /// Adds a user prefix.
+    pub async fn add_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/prefixes", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a user prefix by priority.
+    pub async fn remove_prefix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/users/{}/prefixes/{priority}",
+                percent_encode(id.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Adds a user suffix.
+    pub async fn add_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/suffixes", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a user suffix by priority.
+    pub async fn remove_suffix(
+        &self,
+        id: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/users/{}/suffixes/{priority}",
+                percent_encode(id.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Promotes a user along a track.
+    pub async fn promote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        let body = json!({ "track": track });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/promote", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Demotes a user along a track.
+    pub async fn demote(&self, id: &str, track: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        let body = json!({ "track": track });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/demote", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Clears parts of a user record.
+    pub async fn clear_user(
+        &self,
+        id: &str,
+        scope: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "scope": scope });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/clear", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Executes a batch of user operations.
+    pub async fn batch_user(
+        &self,
+        id: &str,
+        operations: serde_json::Value,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "operations": operations });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/batch", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a group.
+    pub async fn create_group(
+        &self,
+        name: &str,
+        weight: i32,
+        display_name: &str,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "name": name, "weight": weight, "displayName": display_name });
+        self.write(Method::POST, "/v1/groups", Some(body), actor, None)
+            .await
+    }
+
+    /// Patches group weight and/or display name.
+    pub async fn patch_group(
+        &self,
+        name: &str,
+        weight: Option<i32>,
+        display_name: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = serde_json::Map::new();
+        if let Some(weight) = weight {
+            body.insert("weight".to_owned(), json!(weight));
+        }
+        if let Some(display_name) = display_name {
+            body.insert("displayName".to_owned(), json!(display_name));
+        }
+        self.write(
+            Method::PATCH,
+            &format!("/v1/groups/{}", percent_encode(name.trim())),
+            Some(serde_json::Value::Object(body)),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Deletes a group.
+    pub async fn delete_group(&self, name: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!("/v1/groups/{}", percent_encode(name.trim())),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Adds a group permission node.
+    pub async fn group_set_permission(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "key": key, "value": value, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/permissions", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a group permission node.
+    pub async fn group_unset_permission(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "key": key, "contexts": contexts });
+        self.write(
+            Method::DELETE,
+            &format!("/v1/groups/{}/permissions", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Adds a group parent.
+    pub async fn group_add_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "group": parent, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/parents", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a group parent.
+    pub async fn group_remove_parent(
+        &self,
+        name: &str,
+        parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "group": parent, "contexts": contexts });
+        self.write(
+            Method::DELETE,
+            &format!("/v1/groups/{}/parents", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Sets group metadata.
+    pub async fn group_set_meta(
+        &self,
+        name: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = json!({ "value": value, "contexts": contexts });
+        if let Some(priority) = priority {
+            body["priority"] = json!(priority);
+        }
+        self.write(
+            Method::PUT,
+            &format!(
+                "/v1/groups/{}/meta/{}",
+                percent_encode(name.trim()),
+                percent_encode(key)
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes group metadata.
+    pub async fn group_unset_meta(
+        &self,
+        name: &str,
+        key: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut path = format!(
+            "/v1/groups/{}/meta/{}",
+            percent_encode(name.trim()),
+            percent_encode(key)
+        );
+        if !contexts.is_empty() {
+            path.push('?');
+            path.push_str(&context::query_string(contexts));
+        }
+        self.write(Method::DELETE, &path, None, actor, None).await
+    }
+
+    /// Adds a group prefix.
+    pub async fn group_add_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/prefixes", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a group prefix.
+    pub async fn group_remove_prefix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/groups/{}/prefixes/{priority}",
+                percent_encode(name.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Adds a group suffix.
+    pub async fn group_add_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/suffixes", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Removes a group suffix.
+    pub async fn group_remove_suffix(
+        &self,
+        name: &str,
+        priority: i32,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/groups/{}/suffixes/{priority}",
+                percent_encode(name.trim())
+            ),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a track.
+    pub async fn create_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "name": name, "groups": groups });
+        self.write(Method::POST, "/v1/tracks", Some(body), actor, None)
+            .await
+    }
+
+    /// Replaces a track definition.
+    pub async fn put_track(
+        &self,
+        name: &str,
+        groups: &[String],
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({ "groups": groups });
+        self.write(
+            Method::PUT,
+            &format!("/v1/tracks/{}", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Deletes a track.
+    pub async fn delete_track(&self, name: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        self.write(
+            Method::DELETE,
+            &format!("/v1/tracks/{}", percent_encode(name.trim())),
+            None,
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Fetches audit logs.
+    pub async fn logs(&self, query: &str) -> Result<serde_json::Value> {
+        let path = if query.trim().is_empty() {
+            "/v1/logs".to_owned()
+        } else {
+            format!("/v1/logs?{}", query.trim_start_matches('?'))
+        };
+        let response = self
+            .request(Method::GET, &path, None, true, None, None, None)
+            .await?;
+        decode_response(response, true)
+    }
+
+    /// Triggers a remote manager reload.
+    pub async fn reload(&self, actor: Option<&str>) -> Result<WriteResponse> {
+        self.write(Method::POST, "/v1/reload", None, actor, None)
+            .await
+    }
+
+    async fn write(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+        actor: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> Result<WriteResponse> {
+        if !self.write_enabled() {
+            return Err(Error::WriteDisabled);
+        }
+        let actor = actor
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .unwrap_or(self.config.bridge.default_actor.as_str());
+        let response = self
+            .request(
+                method,
+                path,
+                body,
+                true,
+                Some(actor),
+                None,
+                idempotency_key,
+            )
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(api_error(response));
+        }
+        let replayed = response
+            .header("x-idempotency-replayed")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        let revision = response
+            .header("x-stonyperms-revision")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default();
+        let body = if response.body.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&response.body)
+                .map_err(|error| Error::Decode(error.to_string()))?
+        };
+        let revision = body
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(revision);
+        Ok(WriteResponse {
+            body,
+            revision,
+            replayed,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+        write: bool,
+        actor: Option<&str>,
+        if_none_match: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> Result<HttpResponse> {
+        let token = if write {
+            self.config.api.write_token.trim()
+        } else {
+            self.config.api.token.trim()
+        };
+        if token.is_empty() {
+            return Err(if write {
+                Error::WriteDisabled
+            } else {
+                Error::Config("missing StonyPerms read token".to_owned())
+            });
+        }
+        let url = format!("{}{}", self.config.api.base_url, path);
+        let mut headers = BTreeMap::new();
+        headers.insert("authorization".to_owned(), format!("Bearer {token}"));
+        headers.insert("accept".to_owned(), "application/json".to_owned());
+        headers.insert("user-agent".to_owned(), "stonyperms-pumpkin".to_owned());
+        if body.is_some() {
+            headers.insert("content-type".to_owned(), "application/json".to_owned());
+        }
+        if let Some(actor) = actor.filter(|actor| !actor.trim().is_empty()) {
+            headers.insert("x-stonyperms-actor".to_owned(), actor.trim().to_owned());
+        }
+        if let Some(etag) = if_none_match.filter(|etag| !etag.trim().is_empty()) {
+            headers.insert("if-none-match".to_owned(), etag.to_owned());
+        }
+        if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
+            headers.insert("idempotency-key".to_owned(), key.trim().to_owned());
+        }
+        let request = HttpRequest {
+            method,
+            url,
+            headers,
+            body: body
+                .map(|value| serde_json::to_vec(&value))
+                .transpose()
+                .map_err(|error| Error::Decode(error.to_string()))?,
+        };
+        self.transport.send(request).await
+    }
+}
+
+/// Parent association mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParentMode {
+    /// Add without stacking (replace timer).
+    #[default]
+    Add,
+    /// Replace an existing association.
+    Set,
+    /// Stack duration onto an existing association.
+    Accumulate,
+}
+
+impl ParentMode {
+    /// Returns the wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Set => "set",
+            Self::Accumulate => "accumulate",
+        }
+    }
+
+    /// Parses a mode, defaulting to add.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "set" => Self::Set,
+            "accumulate" | "accum" => Self::Accumulate,
+            _ => Self::Add,
+        }
+    }
+}
+
+fn decode_response<T: DeserializeOwned>(response: HttpResponse, write: bool) -> Result<T> {
+    if !(200..300).contains(&response.status) {
+        return Err(api_error(response));
+    }
+    let _ = write;
+    serde_json::from_slice(&response.body).map_err(|error| Error::Decode(error.to_string()))
+}
+
+fn api_error(response: HttpResponse) -> Error {
+    let status = response.status;
+    if status == 404 {
+        return Error::NotFound("object not found".to_owned());
+    }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+        let code = value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("api_error")
+            .to_owned();
+        let message = value
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("request failed")
+            .to_owned();
+        return Error::Api {
+            status,
+            code,
+            message,
+        };
+    }
+    Error::Api {
+        status,
+        code: "api_error".to_owned(),
+        message: String::from_utf8_lossy(&response.body)
+            .chars()
+            .take(256)
+            .collect(),
+    }
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}

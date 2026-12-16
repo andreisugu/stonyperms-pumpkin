@@ -1,0 +1,572 @@
+//! Wire models for the StonyPerms HTTP API and the standalone storage format.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Maximum number of shorthand expansions for one permission pattern.
+pub const MAX_SHORTHAND_EXPANSIONS: usize = 128;
+
+/// Three-valued permission result, matching the Gate engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tri {
+    /// Explicitly granted.
+    True,
+    /// Explicitly denied.
+    False,
+    /// No matching node was found.
+    Undefined,
+}
+
+impl Tri {
+    /// Returns the wire name used by the HTTP API.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::True => "true",
+            Self::False => "false",
+            Self::Undefined => "undefined",
+        }
+    }
+
+    /// Parses a wire value, defaulting to [`Tri::Undefined`] for unknown input.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "true" => Self::True,
+            "false" => Self::False,
+            _ => Self::Undefined,
+        }
+    }
+
+    /// Returns the boolean value for defined results.
+    #[must_use]
+    pub const fn as_bool(self) -> Option<bool> {
+        match self {
+            Self::True => Some(true),
+            Self::False => Some(false),
+            Self::Undefined => None,
+        }
+    }
+}
+
+/// A health response from `GET /v1/health`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    /// `"ok"` when the API is serving requests.
+    pub status: String,
+    /// Schema version, always `1` for this client.
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Current manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Whether the write tier is enabled on Gate.
+    #[serde(default)]
+    pub write_enabled: bool,
+    /// Whether SSE is enabled on Gate.
+    #[serde(default)]
+    pub sse_enabled: bool,
+}
+
+/// A revision response from `GET /v1/revision`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Revision {
+    /// Current manager revision.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+/// The effective user object embedded in a snapshot.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInfo {
+    /// Player UUID.
+    #[serde(default)]
+    pub uuid: Option<Uuid>,
+    /// Last known username.
+    #[serde(default)]
+    pub username: String,
+    /// Stored primary group key.
+    #[serde(default)]
+    pub primary_group: String,
+    /// True when the user is synthesized from the default group.
+    #[serde(default)]
+    pub synthetic: bool,
+    /// Resolved metadata for the active contexts.
+    #[serde(default)]
+    pub meta: BTreeMap<String, String>,
+    /// Active stacked prefix.
+    #[serde(default)]
+    pub prefix: String,
+    /// Active stacked suffix.
+    #[serde(default)]
+    pub suffix: String,
+}
+
+/// A group reference embedded in a snapshot, ordered by descending weight.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRef {
+    /// Lowercase group key.
+    #[serde(default)]
+    pub name: String,
+    /// Human-readable display name.
+    #[serde(default)]
+    pub display_name: String,
+    /// Sorting weight; higher wins.
+    #[serde(default)]
+    pub weight: i32,
+}
+
+/// A resolved permission node embedded in a snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    /// Permission key, wildcard, shorthand, or `r=` regex.
+    #[serde(default)]
+    pub key: String,
+    /// true for a grant, false for a denial.
+    #[serde(default)]
+    pub value: bool,
+    /// Context constraints that were satisfied when the snapshot was built.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contexts: BTreeMap<String, String>,
+    /// Unix expiry seconds, or 0 for permanent.
+    #[serde(default)]
+    pub expiry: i64,
+    /// Source label, e.g. `user`, `group:vip`, or `group:vip:wildcard(vip.*)`.
+    #[serde(default)]
+    pub source: String,
+    /// Weight of the source group, or 0 for direct user nodes.
+    #[serde(default)]
+    pub weight: i32,
+    /// True when the node belongs to the direct user record.
+    #[serde(default)]
+    pub user: bool,
+}
+
+/// Result of matching one node against a requested permission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchResult {
+    /// Whether the node matches at all.
+    pub matched: bool,
+    /// Whether the match was an exact key.
+    pub exact: bool,
+    /// Higher values are more specific wildcards.
+    pub specificity: usize,
+}
+
+impl Node {
+    /// Returns true when the node has an expiry that has passed.
+    #[must_use]
+    pub const fn is_expired(&self, now_epoch_seconds: i64) -> bool {
+        self.expiry > 0 && now_epoch_seconds >= self.expiry
+    }
+
+    /// Returns true when every node context is present in the query with a case-insensitive value match.
+    #[must_use]
+    pub fn matches_context(&self, query: &BTreeMap<String, String>) -> bool {
+        if self.contexts.is_empty() {
+            return true;
+        }
+        if query.is_empty() {
+            return false;
+        }
+        self.contexts.iter().all(|(key, value)| {
+            query
+                .get(key)
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(value))
+        })
+    }
+
+    /// Returns true when the node is active for the supplied time and contexts.
+    #[must_use]
+    pub fn active(&self, now_epoch_seconds: i64, contexts: &BTreeMap<String, String>) -> bool {
+        !self.is_expired(now_epoch_seconds) && self.matches_context(contexts)
+    }
+
+    /// Evaluates whether this node matches a normalized lowercase permission.
+    #[must_use]
+    pub fn evaluate_match(&self, permission: &str) -> MatchResult {
+        let target = permission.trim().to_ascii_lowercase();
+        if target.is_empty() || self.key.trim().is_empty() {
+            return MatchResult::default();
+        }
+        let raw_key = self.key.trim();
+        if raw_key.len() > 2 && raw_key[..2].eq_ignore_ascii_case("r=") {
+            let pattern = raw_key[2..].trim();
+            if pattern.is_empty() {
+                return MatchResult::default();
+            }
+            return match compile_regex(pattern) {
+                Some(regex) if regex.is_match(&target) => MatchResult {
+                    matched: true,
+                    exact: false,
+                    specificity: pattern.len(),
+                },
+                _ => MatchResult::default(),
+            };
+        }
+
+        let key = raw_key.to_ascii_lowercase();
+        if !key.contains(['{', '(']) {
+            if key == target {
+                return MatchResult {
+                    matched: true,
+                    exact: true,
+                    specificity: target.len() + 1,
+                };
+            }
+            if key == "*" {
+                return MatchResult {
+                    matched: true,
+                    exact: false,
+                    specificity: 1,
+                };
+            }
+            if let Some(prefix) = key.strip_suffix(".*")
+                && target.starts_with(prefix)
+            {
+                return MatchResult {
+                    matched: true,
+                    exact: false,
+                    specificity: prefix.len(),
+                };
+            }
+            return MatchResult::default();
+        }
+
+        let mut matched = false;
+        let mut specificity = 0;
+        for candidate in expand_shorthand(&key) {
+            if candidate == target {
+                return MatchResult {
+                    matched: true,
+                    exact: true,
+                    specificity: target.len(),
+                };
+            }
+            if candidate == "*" && specificity < 1 {
+                matched = true;
+                specificity = 1;
+            } else if let Some(prefix) = candidate.strip_suffix(".*")
+                && target.starts_with(prefix)
+                && prefix.len() > specificity
+            {
+                matched = true;
+                specificity = prefix.len();
+            }
+        }
+        MatchResult {
+            matched,
+            exact: false,
+            specificity,
+        }
+    }
+
+    /// Returns true when this node matches the permission.
+    #[must_use]
+    pub fn matches_permission(&self, permission: &str) -> bool {
+        self.evaluate_match(permission).matched
+    }
+
+    /// Returns true for `*` or `prefix.*` keys.
+    #[must_use]
+    pub fn is_wildcard(&self) -> bool {
+        let key = self.key.to_ascii_lowercase();
+        key == "*" || key.ends_with(".*")
+    }
+
+    /// Returns true for wildcard, regex, or shorthand keys.
+    #[must_use]
+    pub fn is_pattern(&self) -> bool {
+        let key = self.key.to_ascii_lowercase();
+        self.is_wildcard() || key.starts_with("r=") || key.contains(['{', '('])
+    }
+}
+
+fn regex_cache() -> &'static Mutex<BTreeMap<String, Option<Regex>>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Option<Regex>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn compile_regex(pattern: &str) -> Option<Regex> {
+    let mut cache = regex_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = cache.get(pattern) {
+        return cached.clone();
+    }
+    let compiled = RegexBuilder::new(&format!("^(?:{pattern})$"))
+        .case_insensitive(true)
+        .build()
+        .ok();
+    cache.insert(pattern.to_owned(), compiled.clone());
+    compiled
+}
+
+/// Expands `{a,b}`, `(a|b)`, and `{1-5}` shorthand patterns.
+#[must_use]
+pub fn expand_shorthand(pattern: &str) -> Vec<String> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.len() > 2 && trimmed[..2].eq_ignore_ascii_case("r=") {
+        return vec![trimmed.to_owned()];
+    }
+    let mut current = vec![trimmed.to_ascii_lowercase()];
+    for _ in 0..8 {
+        let mut changed = false;
+        let mut next = Vec::new();
+        for item in &current {
+            let Some((start, end)) = find_first_group(item) else {
+                next.push(item.clone());
+                continue;
+            };
+            let variants = expand_segment(&item[start + 1..end]);
+            if variants.is_empty() {
+                next.push(item.clone());
+                continue;
+            }
+            changed = true;
+            let prefix = &item[..start];
+            let suffix = &item[end + 1..];
+            for variant in variants {
+                next.push(format!("{prefix}{variant}{suffix}"));
+                if next.len() >= MAX_SHORTHAND_EXPANSIONS {
+                    break;
+                }
+            }
+            if next.len() >= MAX_SHORTHAND_EXPANSIONS {
+                break;
+            }
+        }
+        current = next;
+        if !changed || current.len() >= MAX_SHORTHAND_EXPANSIONS {
+            break;
+        }
+    }
+    current
+}
+
+fn find_first_group(value: &str) -> Option<(usize, usize)> {
+    let chars: Vec<char> = value.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        let close = match ch {
+            '{' => '}',
+            '(' => ')',
+            _ => continue,
+        };
+        for (offset, candidate) in chars[index + 1..].iter().enumerate() {
+            if *candidate == close {
+                return Some((index, index + 1 + offset));
+            }
+        }
+    }
+    None
+}
+
+fn expand_segment(inner: &str) -> Vec<String> {
+    let separator = if inner.contains('|') {
+        '|'
+    } else if !inner.contains(',') {
+        if let Some((start, end)) = inner.split_once('-') {
+            if let (Ok(start), Ok(end)) = (start.trim().parse::<i64>(), end.trim().parse::<i64>())
+                && start >= 0
+                && end >= 0
+            {
+                let step = if end >= start { 1 } else { -1 };
+                let mut values = Vec::new();
+                let mut value = start;
+                loop {
+                    values.push(value.to_string());
+                    if value == end || values.len() >= MAX_SHORTHAND_EXPANSIONS {
+                        break;
+                    }
+                    value += step;
+                }
+                return values;
+            }
+        }
+        return Vec::new();
+    } else {
+        ','
+    };
+    let parts: Vec<String> = inner
+        .split(separator)
+        .map(|part| part.trim().to_owned())
+        .collect();
+    if parts.len() <= 1 {
+        Vec::new()
+    } else {
+        parts
+    }
+}
+
+/// An evaluation-ordered snapshot returned by `/v1/players/{uuid}`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// Schema version, always `1`.
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Manager revision that produced the snapshot.
+    #[serde(default)]
+    pub revision: u64,
+    /// RFC 3339 generation timestamp.
+    #[serde(default)]
+    pub generated_at: String,
+    /// Recommended cache TTL in seconds.
+    #[serde(default)]
+    pub ttl_seconds: i64,
+    /// Effective user details.
+    #[serde(default)]
+    pub user: UserInfo,
+    /// Inherited groups in descending weight order.
+    #[serde(default)]
+    pub groups: Vec<GroupRef>,
+    /// Evaluation-ordered nodes.
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+}
+
+impl Snapshot {
+    /// Validates the schema version and fills the user UUID when the API omitted it.
+    pub fn normalize(&mut self, uuid: Uuid) -> crate::Result<()> {
+        if self.schema_version != 0 && self.schema_version != 1 {
+            return Err(crate::Error::Schema(self.schema_version));
+        }
+        self.schema_version = 1;
+        if self.user.uuid.is_none() {
+            self.user.uuid = Some(uuid);
+        }
+        Ok(())
+    }
+}
+
+/// Response from `POST /v1/players/batch`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchSnapshots {
+    /// Schema version.
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Snapshots keyed by UUID string.
+    #[serde(default)]
+    pub players: BTreeMap<String, Snapshot>,
+}
+
+/// Response from `POST /v1/check`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResponse {
+    /// Tri-state value.
+    #[serde(default)]
+    pub value: String,
+    /// Human-readable source.
+    #[serde(default)]
+    pub source: String,
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+/// A stored user summary from `GET /v1/users`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSummary {
+    /// Player UUID.
+    #[serde(default)]
+    pub uuid: Option<Uuid>,
+    /// Username.
+    #[serde(default)]
+    pub username: String,
+    /// Primary group key.
+    #[serde(default)]
+    pub primary_group: String,
+    /// Direct parent count or entries, platform-dependent.
+    #[serde(default)]
+    pub parents: serde_json::Value,
+    /// Number of direct nodes.
+    #[serde(default)]
+    pub node_count: usize,
+}
+
+/// Paginated users response.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsersPage {
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Total matching users.
+    #[serde(default)]
+    pub total: usize,
+    /// Page size.
+    #[serde(default)]
+    pub limit: usize,
+    /// Page offset.
+    #[serde(default)]
+    pub offset: usize,
+    /// User summaries.
+    #[serde(default)]
+    pub users: Vec<UserSummary>,
+}
+
+/// A raw user record returned by `GET /v1/users/{id}`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRecordResponse {
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Raw stored user.
+    #[serde(default)]
+    pub user: serde_json::Value,
+}
+
+/// A group record returned by `GET /v1/groups/{name}`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRecordResponse {
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Raw stored group.
+    #[serde(default)]
+    pub group: serde_json::Value,
+}
+
+/// A track record returned by `GET /v1/tracks/{name}`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackRecordResponse {
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Raw stored track.
+    #[serde(default)]
+    pub track: serde_json::Value,
+}
+
+/// A generic revision-bearing response used by write endpoints.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationResponse {
+    /// Manager revision.
+    #[serde(default)]
+    pub revision: u64,
+    /// Whether the response came from the idempotency replay cache.
+    #[serde(default)]
+    pub replayed: bool,
+}
