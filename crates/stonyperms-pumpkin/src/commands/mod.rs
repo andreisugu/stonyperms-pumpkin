@@ -79,9 +79,12 @@ impl Ctx<'_> {
             ));
             return false;
         }
-        // An explicit denial of the write node vetoes this sender; an undefined node leaves the
-        // server-wide gate in charge, because a console sender has no player to evaluate and an
-        // install that never set the node must keep working.
+        // A player sender must hold the write node, exactly as both Java siblings require
+        // `stonyperms.bridge.write` with no toggle. `bridge.require_write_node = false`
+        // restores the older veto-only behaviour, where only an explicit denial stops a
+        // player. A console sender has no player to evaluate, so it is gated by
+        // `api.write_enabled` alone, which is how Bukkit's console also bypasses
+        // `hasPermission`.
         let name = self.sender.get_name();
         if let Some(player) = self.online_player(&name) {
             let contexts = self.runtime.contexts_for(&player);

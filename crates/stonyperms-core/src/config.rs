@@ -84,8 +84,11 @@ pub struct BridgeSettings {
     pub apply_to_ops: bool,
     /// Require `stonyperms-pumpkin:write` to be granted before a player may write.
     ///
-    /// Off by default: an explicit denial still vetoes, but an undefined node leaves the
-    /// server-wide gate in charge, which is what an existing install expects.
+    /// On by default, matching both Java siblings, which enforce `stonyperms.bridge.write`
+    /// unconditionally and with no toggle (`BridgeCommandHandler.java` gates every mutating
+    /// command on `hasAdminPermission || hasWritePermission`). An undefined node therefore
+    /// denies a player write, the same as the siblings; set this to `false` for the older
+    /// veto-only behaviour, where only an explicit denial stops a player.
     pub require_write_node: bool,
     /// Default `X-StonyPerms-Actor` for programmatic writes.
     pub default_actor: String,
@@ -99,7 +102,7 @@ impl Default for BridgeSettings {
             refresh_seconds: 30,
             stale_grace_seconds: 300,
             apply_to_ops: true,
-            require_write_node: false,
+            require_write_node: true,
             default_actor: "pumpkin".to_owned(),
         }
     }

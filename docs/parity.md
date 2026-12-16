@@ -46,7 +46,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
 | Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
-| Write tier | Full; `api.write_enabled` plus a distinct write token, `stonyperms-pumpkin:write` vetoes a sender, and `bridge.require_write_node` makes it a requirement | `stonyperms.bridge.write` node plus `write.enabled` | **Yes** — opt-in requirement, console exempt |
+| Write tier | Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default | `stonyperms.bridge.write` plus `write.enabled` | **Yes** — a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`BridgeCommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite) | `storage_type = "sqlite"` on Gate's exact 16-table schema, behind the optional `sqlite` feature | Via HikariCP | **Done** — the database file is interchangeable with Gate's in both directions: Gate's own `NewSQLStorage`/`manager.New` reads and writes a file this plugin created, and this plugin runs in the Pumpkin host against its own. Same DDL, columns and context encoding. Needs wasi-sdk at build time, and a file Gate left in WAL mode needs one `PRAGMA journal_mode=DELETE` first |
 | Standalone SQL (MariaDB/MySQL, PostgreSQL) | Rejected with an explicit error | Both via HikariCP | **Gap, closed as impossible** — the component imports no `wasi:sockets` interface, so no TCP connection can exist on any host |
@@ -108,10 +108,6 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-4. **The write node is opt-in.** Setting `bridge.require_write_node = true` requires
-   `stonyperms-pumpkin:write` for a player sender; the default keeps the veto-only
-   behaviour so an existing install does not lose its operators. A console sender
-   has no player to evaluate, so it stays gated by `api.write_enabled`.
 5. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.
 

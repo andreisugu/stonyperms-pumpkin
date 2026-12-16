@@ -52,10 +52,16 @@ and `user-agent: stonyperms-pumpkin`.
 | `refresh_seconds` | integer | `30` | Period of the full refresh task and the TTL granted on a `304 Not Modified` reply. Clamped to a minimum of `5`. |
 | `stale_grace_seconds` | integer | `300` | Extra window after the TTL during which a snapshot may still be served when `use_stale_on_error` is on. |
 | `apply_to_ops` | bool | `true` | Break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) even without a snapshot value. |
+| `require_write_node` | bool | `true` | A player sender must hold `stonyperms-pumpkin:write` before any `/spb` write is accepted. Matches both Java siblings, which gate every mutating command on `hasWritePermission` with no toggle. Set to `false` for the older veto-only behaviour, where only an explicit denial stops a player. A console sender has no player to evaluate and stays gated by `api.write_enabled`. |
 | `default_actor` | string | `"pumpkin"` | `x-stonyperms-actor` value used for programmatic writes that do not pass an actor. |
 
 Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus
 `stale_grace_seconds` before the entry is discarded.
+
+**Upgrading:** `require_write_node` defaulted to `false` before this. An install
+where players write through `/spb` will now deny them until they are granted
+`stonyperms-pumpkin:write`, which is the behaviour the siblings already had. Either
+grant the node or set the key to `false` to keep the old behaviour.
 
 ## `[standalone]`
 
