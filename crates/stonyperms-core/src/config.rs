@@ -77,6 +77,11 @@ pub struct BridgeSettings {
     pub stale_grace_seconds: u64,
     /// Allow operators to pass bridge checks even when the snapshot has no node.
     pub apply_to_ops: bool,
+    /// Require `stonyperms-pumpkin:write` to be granted before a player may write.
+    ///
+    /// Off by default: an explicit denial still vetoes, but an undefined node leaves the
+    /// server-wide gate in charge, which is what an existing install expects.
+    pub require_write_node: bool,
     /// Default `X-StonyPerms-Actor` for programmatic writes.
     pub default_actor: String,
 }
@@ -89,6 +94,7 @@ impl Default for BridgeSettings {
             refresh_seconds: 30,
             stale_grace_seconds: 300,
             apply_to_ops: true,
+            require_write_node: false,
             default_actor: "pumpkin".to_owned(),
         }
     }

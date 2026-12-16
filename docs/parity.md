@@ -46,7 +46,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
 | Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
-| Write tier | Full; gated on `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` can veto one sender | `stonyperms.bridge.write` node plus `write.enabled` | **Partial** — the node vetoes, it does not have to be granted |
+| Write tier | Full; `api.write_enabled` plus a distinct write token, `stonyperms-pumpkin:write` vetoes a sender, and `bridge.require_write_node` makes it a requirement | `stonyperms.bridge.write` node plus `write.enabled` | **Yes** — opt-in requirement, console exempt |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
@@ -84,10 +84,10 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-4. **The write node only vetoes.** `stonyperms-pumpkin:write` denies a sender whose
-   snapshot says `false`, but an undefined node leaves the server-wide gate in
-   charge, because a console sender has no player to evaluate. The bridge requires
-   the node outright.
+4. **The write node is opt-in.** Setting `bridge.require_write_node = true` requires
+   `stonyperms-pumpkin:write` for a player sender; the default keeps the veto-only
+   behaviour so an existing install does not lose its operators. A console sender
+   has no player to evaluate, so it stays gated by `api.write_enabled`.
 5. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
    and the plugin does not publish a service other plugins can consume.
 

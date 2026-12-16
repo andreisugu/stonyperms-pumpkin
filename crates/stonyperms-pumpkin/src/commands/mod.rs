@@ -90,7 +90,10 @@ impl Ctx<'_> {
                 crate::WRITE_PERMISSION,
                 &contexts,
             );
-            if decision.value == stonyperms_core::Tri::False {
+            let required = self.runtime.config().bridge.require_write_node;
+            let denied = decision.value == stonyperms_core::Tri::False
+                || (required && decision.value != stonyperms_core::Tri::True);
+            if denied {
                 self.send(format_args!(
                     "{}You do not have permission (requires {}).",
                     format::ERROR,
