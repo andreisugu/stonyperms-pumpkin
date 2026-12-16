@@ -97,3 +97,47 @@ ticks, which is a sharp edge for anyone writing an HTTP client.
 Poll on a timer. The plugin this was reported from falls back to a periodic
 snapshot refresh (`refresh_seconds`, minimum 5 s) and works correctly, just with
 propagation latency.
+
+## Follow-up measurement: a bounded read avoids the stall, a held body does not
+
+Re-run in the same harness (`0.3.0+26.4-26.70`, host binary `../pumpkin`, mock
+Gate on `127.0.0.1:8737`) after the plugin switched from one subscription to one
+bounded request per tick: open `GET /v1/events`, take whatever frames arrive,
+drop the body, repeat. Four console commands per round, five seconds each, a
+second round after the poll had been running for 10-40 s.
+
+| Variant | Read budget | Commands answered | Propagation |
+| :--- | :--- | :--- | :--- |
+| body held open, never dropped | none | **0 of 4** | n/a |
+| one bounded read per second, body dropped | 1 s | 4 of 4, then 4 of 4 | 1.0 s |
+| one bounded read per 5 s, body dropped | 2.5 s | 4 of 4, then 4 of 4 | 3.95 s |
+| one bounded read per second, body dropped | 250 ms | 4 of 4, then 4 of 4 | 0.55 s and 1.1 s |
+| one bounded read per 5 s, body dropped | 250 ms | 4 of 4, then 4 of 4 | 2.41 s and 2.92 s |
+| one bounded read per second, Gate sent no bytes at all | 250 ms | 4 of 4, then 4 of 4 | falls back to a 30 s poll: 27.50 s |
+
+So the trigger is narrower than "a task that never completes": a sleeping task is
+harmless, a *held response body* is not, and a body that is dropped within one
+tick is harmless however often the request is repeated (34 consecutive requests
+that all timed out at their deadline, and dispatch stayed alive). What a plugin
+must not do is keep the body alive between ticks. That also means the fix
+direction worth taking first is the one above: make body reads yield, or say
+plainly that bodies may not live across ticks.
+
+One detail of the reported symptom needs checking before this is filed: in this
+harness, with the body already held open, a `/list` command issued *first*
+answered in 19 ms, while `/spb status` hung for its full 5 s timeout and the
+console never read the next command afterwards. That points at plugin-level
+command and permission dispatch being blocked, with the server's own tick still
+running, rather than at the server tick loop itself. If the original 0-of-4
+result used `/list` commands, the two measurements disagree and the reproduction
+steps should be re-run before filing. What is not in doubt is that while the body
+is held, the plugin's command dispatch and the permission checks it would answer
+are dead, and a plugin command that hangs also starves every console command
+queued behind it.
+
+A second consequence worth stating for plugin authors: the blocking window is the
+read's duration. A read with a 2.5 s budget delayed `/spb status` by 2.07-2.49 s;
+the same read with a 250 ms budget delayed it by at most 0.20 s. Server commands
+(`/list`) were unaffected either way in these runs. So a bounded read buys
+propagation latency at the price of holding plugin dispatch for its own budget,
+and the budget has to be chosen with that in mind.

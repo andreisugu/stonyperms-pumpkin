@@ -38,7 +38,8 @@ Behaviour worth knowing before reading the tables:
 | `write_token_file` | string | `""` | Path to a single-line write-token file, resolved like `token_file`. |
 | `connect_timeout_ms` | integer | `1500` | TCP/TLS connect timeout. Values below `250` are clamped to `250` by the transport. |
 | `request_timeout_ms` | integer | `2500` | First-byte and between-bytes timeout for a request. Values below `250` are clamped to `250`. |
-| `sse_enabled` | bool | `true` | Reserved for the `/v1/events` subscription. The parser and the streaming transport are implemented in `stonyperms-core`, but no subscription is opened: a scheduled task that never completes stops the host's tick loop. See [parity.md](parity.md). |
+| `sse_enabled` | bool | `false` | Read `GET /v1/events` once per `sse_poll_seconds` and refresh as soon as Gate's revision moves, instead of waiting for `refresh_seconds`. Off by default: the periodic refresh stays the whole story unless this is set. See [parity.md](parity.md) gap 1 for what was measured. |
+| `sse_poll_seconds` | integer | `5` | Period of the bounded event read, floored at `1`. Ignored unless `sse_enabled = true`. Each read stops after 250 ms at the latest, whatever this and `request_timeout_ms` say, because a held response body blocks the plugin's own command and permission dispatch. |
 
 Read requests send `authorization: Bearer <read token>`, `accept: application/json`,
 and `user-agent: stonyperms-pumpkin`.
@@ -199,7 +200,8 @@ Validation after resolution:
 - `standalone.table_prefix`, when `storage_type = "sqlite"`, must match `^[a-zA-Z0-9_]{0,32}$`.
 
 Numeric floors applied at runtime: `connect_timeout_ms >= 250`,
-`request_timeout_ms >= 250`, `refresh_seconds >= 5`, snapshot TTL `>= 5`.
+`request_timeout_ms >= 250`, `refresh_seconds >= 5`, `sse_poll_seconds >= 1`,
+snapshot TTL `>= 5`.
 
 ## Security notes
 

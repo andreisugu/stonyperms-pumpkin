@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http::Method;
 use serde::de::DeserializeOwned;
@@ -65,12 +66,16 @@ pub trait Transport: Send + Sync {
 
     /// Sends one request and passes each body chunk to `sink` as it arrives.
     ///
-    /// `sink` returns `false` to stop the body early. A transport that can only
-    /// buffer whole responses keeps this default and reports
-    /// [`Error::Unsupported`], so streaming is an opt-in capability.
+    /// `sink` returns `false` to stop the body early. `deadline` bounds the
+    /// whole read: a transport must stop waiting for a body that stays silent
+    /// that long, so a caller can never be left holding a response across host
+    /// ticks. A transport that can only buffer whole responses keeps this
+    /// default and reports [`Error::Unsupported`], so streaming is an opt-in
+    /// capability.
     fn stream<'a>(
         &'a self,
         _request: HttpRequest,
+        _deadline: Duration,
         _sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async {
@@ -1413,10 +1418,10 @@ fn base_request(config: &Config, method: Method, path: &str, write: bool) -> Res
     })
 }
 
-/// Builds the `GET /v1/events` request a [`crate::sse::SseSubscription`] opens.
+/// Builds the `GET /v1/events` request a [`crate::sse::BoundedSseReader`] opens.
 ///
-/// A non-empty `last_event_id` resumes the stream through `Last-Event-ID`, so a
-/// reconnect replays the changes recorded while the connection was down.
+/// A non-empty `last_event_id` resumes the stream through `Last-Event-ID`, so the
+/// next read replays the changes recorded while no request was open.
 pub(crate) fn events_request(config: &Config, last_event_id: Option<&str>) -> Result<HttpRequest> {
     let mut request = base_request(config, Method::GET, "/v1/events", false)?;
     request

@@ -40,7 +40,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Periodic refresh | 30s repeating task, per-context batching | `refresh-seconds` (30) polling | **Yes** |
 | Conditional requests | `If-None-Match` / `304`, revision guard | `ETag` / `304`, revision guard | **Yes** |
 | Batch snapshots | `POST /v1/players/batch`, <=100 per call, grouped by context set | Yes | **Yes** |
-| Live updates (SSE) | Parser and streaming transport exist in `stonyperms-core`; not wired | `GET /v1/events` with 1s-30s backoff | **Partial** — see below |
+| Live updates (SSE) | One bounded `GET /v1/events` read per `api.sse_poll_seconds` (default 5s, off unless `api.sse_enabled`), body dropped after at most 250ms; no subscription is ever held open | `GET /v1/events` with 1s-30s backoff | **Partial, and a workaround rather than parity** — measured in the Pumpkin host: propagation 0.55-1.1s at a 1s poll and 2.4-2.9s at a 5s poll against 28-29s for the 30s polling baseline, with console commands still 4 of 4. The host bug that makes a subscription impossible is unchanged. See gap 1 |
 | Join warm-up | Refresh scheduled +1 tick after join | Yes | **Yes** |
 | `/spb` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
@@ -71,13 +71,41 @@ implemented here | **N/A** no equivalent on Pumpkin.
 
 ## Gaps, in the order they matter
 
-1. **Live updates stop at the parser.** `stonyperms-core` holds a working
-   `SseSubscription` and `WasiTransport` streams the `wasi:http` body, but a task
-   that opens `GET /v1/events` never completes, and a never-completing scheduled
-   task stops the host's tick loop: command dispatch dies while the stream is
-   open. Re-tested with a single connection held open and heartbeats arriving:
-   still zero commands answered. Propagation stays at one polling cycle until a
-   bounded read can be validated.
+1. **Live updates need a workaround for a host bug.** Holding a `wasi:http`
+   response body open across host ticks stops this plugin's own dispatch: while
+   the stream was open, `0` of `4` `/spb` commands were answered, and every
+   console command queued behind them was never read. The server's own commands
+   still answered (`/list` in 19ms) when one was issued before the block, so what
+   dies is plugin-level command and permission dispatch, not the whole tick loop
+   (measured in this harness on Pumpkin `0.3.0+26.4-26.70`; the upstream issue is
+   `docs/upstream/sse-stalls-tick-loop.md`). The long-lived subscription type is
+   therefore gone from `stonyperms-core`.
+
+   What ships instead is a **bounded read**: one `GET /v1/events` request per
+   `api.sse_poll_seconds`, resuming with `Last-Event-ID`, keeping whatever frames
+   arrive, and dropping the body after at most 250ms. Because a pending body read
+   blocks the plugin's own dispatch for exactly as long as it is pending, the
+   read budget is what bounds the delay a check can be made to wait:
+   `/spb status` answered in 0.65-0.74s under a 1s budget and 2.07-2.49s under a
+   2.5s budget, so the shipped budget is 250ms (worst observed delay 196ms).
+
+   Measured on the local harness with a mock Gate, `refresh_seconds = 30`, no
+   player able to join (so the observable is the Gate revision the plugin acts
+   on, which is what triggers the snapshot pull):
+
+   | Scenario | Commands answered | Propagation |
+   | :--- | :--- | :--- |
+   | `sse_enabled = false`, 30s polling | 4 of 4, and 4 of 4 again 30s later | 28.11s and 29.2s over two runs (Gate's own revision poll 27.6s after the change) |
+   | `sse_enabled = true`, `sse_poll_seconds = 1` | 4 of 4 and 4 of 4 | 0.55s and 1.1s over two runs |
+   | `sse_enabled = true`, `sse_poll_seconds = 5` | 4 of 4 and 4 of 4 | 2.41s and 2.92s over two runs |
+   | slow Gate: handshake then silence, `sse_poll_seconds = 5` | 4 of 4 and 4 of 4 | 2.91s (from the handshake revision) |
+   | silent Gate: no bytes at all, `sse_poll_seconds = 1` | 4 of 4 and 4 of 4 | 27.50s (falls back to the polling cycle) |
+   | control: body held open | **0 of 4** | n/a |
+
+   So propagation is bounded by the poll period and no longer by
+   `refresh_seconds`, and dispatch survives. It is still not parity with the
+   Paper/Fabric bridge, which holds one subscription open: this adapter pays one
+   request per poll and a subscription is not expressible on this host at all.
 2. **SQLite is implemented behind a feature; the network databases stay impossible.**
    `storage_type = "sqlite"` writes Gate's relational schema — the same 16
    prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`

@@ -51,6 +51,8 @@ server_name = "pumpkin"
 base_url = "http://127.0.0.1:8737"
 token_file = "/etc/stonyperms/read.token"   # or token = "..."
 write_enabled = false
+sse_enabled = false          # bounded /v1/events poll, see docs/parity.md gap 1
+sse_poll_seconds = 5
 
 [bridge]
 fail_closed = true

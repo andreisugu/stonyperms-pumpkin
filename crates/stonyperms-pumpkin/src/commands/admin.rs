@@ -83,6 +83,14 @@ pub(crate) fn status(context: &Ctx<'_>) {
                 "open"
             }
         ));
+        if config.api.sse_enabled {
+            context.send(format_args!(
+                "&7Events: &f{} &8| &7Last event: &f{} &8| &7Interval: &f{}s",
+                status.events_received,
+                age_text(status.event_age()),
+                config.api.sse_poll_seconds.max(1)
+            ));
+        }
     }
     context.send(format_args!(
         "&7Config: &f{}",

@@ -151,7 +151,7 @@ StonyPerms data.
 | `api.base_url must start with http:// or https://` | Fix the URL; a trailing `/` is stripped automatically |
 | `/spb status` shows `Last error: ...` | Gate unreachable or rejecting the token; check the URL, token, and Gate API logs |
 | Checks silently fall back to Pumpkin defaults | No usable snapshot for that player/context, or the snapshot result is `undefined` |
-| Permission changes are slow to apply | Refresh is polling-based in this release (30s); SSE is not subscribed yet |
+| Permission changes are slow to apply | The full refresh runs every `refresh_seconds` (default 30s). Set `api.sse_enabled = true` to poll `/v1/events` every `api.sse_poll_seconds` (default 5s) instead; that cut measured propagation from 28-29s to 0.6-1.1s at a 1s poll, at the cost of holding the plugin's own dispatch for up to 250ms per poll |
 
 ## Uninstall
 

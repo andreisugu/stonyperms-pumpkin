@@ -1,29 +1,27 @@
-//! Live change-stream contract tests for [`SseSubscription`].
+//! Contract tests for [`BoundedSseReader`], the one-request-per-tick change reader.
 //!
-//! A scripted transport hands the sink the exact chunks written here, so these
-//! tests pin the behaviour Pumpkin relies on: events are delivered
-//! incrementally at any chunk boundary, keepalive comments stay invisible, a
-//! reconnect resumes through `Last-Event-ID`, the backoff doubles up to its cap
-//! and resets after an event, and a handler that returns `false` stops the
-//! subscriber cleanly.
+//! A scripted transport hands the sink the exact chunks written here and then
+//! either ends the body or fails, so these tests pin the behaviour the Pumpkin
+//! adapter relies on: frames are delivered at any chunk boundary, the deadline
+//! and the frame cap drop the body instead of keeping it open, `Last-Event-ID`
+//! carries into the next request, and every read leaves no body behind.
 
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use stonyperms_core::api::{BoxFuture, HttpRequest, HttpResponse, Transport};
-use stonyperms_core::sse::{
-    ChangeEvent, RECONNECT_INITIAL, RECONNECT_MAX, SseFrame, SseSubscription,
-};
+use stonyperms_core::sse::{BoundedRead, BoundedSseReader, ChangeEvent, ReadStop};
 use stonyperms_core::{Config, Error, Result};
 
 const READ_TOKEN: &str = "read-token-0123456789abcdef";
 const BASE_URL: &str = "http://127.0.0.1:8737";
 
-/// Minimal executor for the subscriber's non-`Send` future.
+/// Minimal executor for the reader's non-`Send` future.
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
@@ -36,10 +34,11 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// One scripted stream attempt: the chunks handed to the sink, then an optional failure.
+/// One scripted read attempt.
 #[derive(Clone)]
 struct Attempt {
     chunks: Vec<Vec<u8>>,
+    /// Fails after the chunks instead of ending the body cleanly.
     error: Option<String>,
 }
 
@@ -61,6 +60,7 @@ impl Attempt {
         }
     }
 
+    /// Reports a transport failure, the way a silent body gives up.
     fn failing(message: &str) -> Self {
         Self {
             chunks: Vec::new(),
@@ -68,7 +68,7 @@ impl Attempt {
         }
     }
 
-    /// Makes the connection drop after the scripted chunks were delivered.
+    /// Fails after the scripted chunks were delivered.
     fn then_fails(mut self, message: &str) -> Self {
         self.error = Some(message.to_owned());
         self
@@ -80,20 +80,31 @@ impl Attempt {
 struct FakeTransport {
     script: Mutex<VecDeque<Attempt>>,
     requests: Mutex<Vec<HttpRequest>>,
+    deadlines: Mutex<Vec<Duration>>,
     delivered: Mutex<usize>,
+    /// Bodies open right now, so a leaked body is visible after the read returns.
+    open_bodies: AtomicUsize,
+    /// Reads the sink stopped early, so the deadline and cap paths are provable.
+    stopped_by_sink: AtomicUsize,
 }
 
 impl FakeTransport {
     fn new(script: Vec<Attempt>) -> Arc<Self> {
         Arc::new(Self {
             script: Mutex::new(script.into()),
-            requests: Mutex::new(Vec::new()),
-            delivered: Mutex::new(0),
+            ..Self::default()
         })
     }
 
     fn requests(&self) -> Vec<HttpRequest> {
         self.requests
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    fn deadlines(&self) -> Vec<Duration> {
+        self.deadlines
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
@@ -105,6 +116,14 @@ impl FakeTransport {
             .map(|guard| *guard)
             .unwrap_or_default()
     }
+
+    fn open_bodies(&self) -> usize {
+        self.open_bodies.load(Ordering::SeqCst)
+    }
+
+    fn stopped_by_sink(&self) -> usize {
+        self.stopped_by_sink.load(Ordering::SeqCst)
+    }
 }
 
 impl Transport for FakeTransport {
@@ -115,81 +134,55 @@ impl Transport for FakeTransport {
     fn stream<'a>(
         &'a self,
         request: HttpRequest,
+        deadline: Duration,
         sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            if let Ok(mut requests) = self.requests.lock() {
-                requests.push(request);
-            }
-            let attempt = self
-                .script
-                .lock()
-                .map(|mut script| script.pop_front())
-                .unwrap_or_default();
-            let Some(attempt) = attempt else {
-                return Err(Error::Transport(
-                    "the script ran out of attempts".to_owned(),
-                ));
-            };
-            for chunk in attempt.chunks {
-                if let Ok(mut delivered) = self.delivered.lock() {
-                    *delivered += 1;
-                }
-                if !sink(&chunk) {
-                    return Ok(());
-                }
-            }
-            match attempt.error {
-                Some(error) => Err(Error::Transport(error)),
-                None => Ok(()),
-            }
+            self.open_bodies.fetch_add(1, Ordering::SeqCst);
+            let outcome = self.deliver(request, deadline, sink);
+            self.open_bodies.fetch_sub(1, Ordering::SeqCst);
+            outcome
         })
     }
 }
 
-/// Everything one [`SseSubscription::run`] call did.
-#[derive(Default)]
-struct Recorded {
-    frames: Vec<SseFrame>,
-    sleeps: Vec<Duration>,
-    last_error: Option<String>,
-}
-
-fn run(
-    subscription: SseSubscription,
-    stop: impl Fn(&SseFrame) -> bool + Send,
-) -> (Recorded, Result<()>) {
-    let mut subscription = subscription;
-    let frames = Arc::new(Mutex::new(Vec::new()));
-    let sleeps = Arc::new(Mutex::new(Vec::new()));
-    let recorded_frames = Arc::clone(&frames);
-    let on_frame = move |frame: SseFrame| -> bool {
-        let halt = stop(&frame);
-        if let Ok(mut recorded) = recorded_frames.lock() {
-            recorded.push(frame);
+impl FakeTransport {
+    fn deliver(
+        &self,
+        request: HttpRequest,
+        deadline: Duration,
+        sink: &mut (dyn FnMut(&[u8]) -> bool + Send),
+    ) -> Result<()> {
+        if let Ok(mut requests) = self.requests.lock() {
+            requests.push(request);
         }
-        !halt
-    };
-    let recorded_sleeps = Arc::clone(&sleeps);
-    let sleep = move |delay: Duration| {
-        if let Ok(mut recorded) = recorded_sleeps.lock() {
-            recorded.push(delay);
-            // A subscriber that keeps reconnecting after the script ran out
-            // would hang the test, so fail loudly instead.
-            assert!(
-                recorded.len() <= 32,
-                "the subscriber never stopped reconnecting"
-            );
+        if let Ok(mut deadlines) = self.deadlines.lock() {
+            deadlines.push(deadline);
         }
-        std::future::ready(())
-    };
-    let outcome = block_on(subscription.run(on_frame, sleep));
-    let recorded = Recorded {
-        frames: frames.lock().map(|guard| guard.clone()).unwrap_or_default(),
-        sleeps: sleeps.lock().map(|guard| guard.clone()).unwrap_or_default(),
-        last_error: subscription.last_error().map(str::to_owned),
-    };
-    (recorded, outcome)
+        let attempt = self
+            .script
+            .lock()
+            .map(|mut script| script.pop_front())
+            .unwrap_or_default();
+        let Some(attempt) = attempt else {
+            return Err(Error::Transport(
+                "the script ran out of attempts".to_owned(),
+            ));
+        };
+        for chunk in attempt.chunks {
+            if let Ok(mut delivered) = self.delivered.lock() {
+                *delivered += 1;
+            }
+            if !sink(&chunk) {
+                self.stopped_by_sink.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
+        }
+        match attempt.error {
+            Some(error) => Err(Error::Transport(error)),
+            None => Ok(()),
+        }
+    }
 }
 
 fn config() -> Config {
@@ -213,171 +206,72 @@ fn assert_stream_request(request: &HttpRequest) {
     assert!(request.body.is_none());
 }
 
+fn read(reader: &mut BoundedSseReader, deadline: Duration, cap: usize) -> BoundedRead {
+    block_on(reader.read_once(deadline, cap)).unwrap_or_else(|error| panic!("read failed: {error}"))
+}
+
 #[test]
-fn delivers_events_at_every_chunk_boundary() {
-    // The `user_updated` frame is cut mid-line, so it can only be delivered
-    // once the second chunk completes its terminating blank line.
+fn delivers_frames_that_arrive_within_the_deadline() {
     let transport = FakeTransport::new(vec![Attempt::text(&[
         "event: connected\ndata: {\"revision\":42}\n\n",
-        "event: user_updated\ndata: {\"revision\":43,\"type\":\"user_upd",
-        "ated\",\"username\":\"Notch\"}\n\n",
-        "event: never_reached\ndata: {\"revision\":44}\n\n",
     ])]);
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config()), |frame| {
-        frame.event.as_deref() == Some("user_updated")
-    });
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
 
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(recorded.frames.len(), 2, "{:?}", recorded.frames);
-    assert!(recorded.frames[0].is_connected());
-    assert_eq!(recorded.frames[1].event.as_deref(), Some("user_updated"));
-    match ChangeEvent::parse(&recorded.frames[1].data) {
-        Ok(event) => {
-            assert_eq!(event.revision, 43);
-            assert_eq!(event.username.as_deref(), Some("Notch"));
-        }
-        Err(error) => panic!("stream payload did not parse: {error}"),
-    }
-
-    // Delivery is incremental: the split frame only completes on the third
-    // chunk, and the fourth was never pulled once the handler asked to stop.
-    assert_eq!(transport.delivered_chunks(), 3);
-    assert!(recorded.sleeps.is_empty(), "{:?}", recorded.sleeps);
+    assert_eq!(read.stop, ReadStop::EndOfStream);
+    assert_eq!(read.error, None);
+    assert_eq!(read.frames.len(), 1);
+    assert!(read.frames[0].is_connected());
+    assert_eq!(read.max_revision(), Some(42));
+    assert_eq!(read.change_frames().count(), 0);
+    assert_eq!(read.last_event_id, None);
+    assert_eq!(transport.deadlines(), vec![Duration::from_secs(1)]);
     let requests = transport.requests();
     assert_eq!(requests.len(), 1);
     assert_stream_request(&requests[0]);
     assert!(!requests[0].headers.contains_key("last-event-id"));
+    // The request completed and left nothing behind.
+    assert_eq!(transport.open_bodies(), 0);
 }
 
 #[test]
-fn ignores_comment_and_heartbeat_lines() {
+fn one_chunk_can_carry_several_frames() {
     let transport = FakeTransport::new(vec![Attempt::text(&[
-        ": keepalive\n\n",
-        ":\n",
-        ": ping\n\n",
-        "event: user_updated\ndata: {\"type\":\"user_updated\"}\n\n",
+        "id: 43\nevent: user_updated\ndata: {\"revision\":43,\"type\":\"user_updated\"}\n\n\
+         id: 44\nevent: group_updated\ndata: {\"revision\":44,\"type\":\"group_updated\"}\n\n",
     ])]);
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config()), |frame| {
-        frame.event.as_deref() == Some("user_updated")
-    });
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
 
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(recorded.frames.len(), 1, "{:?}", recorded.frames);
-    assert_eq!(recorded.frames[0].data, "{\"type\":\"user_updated\"}");
-    assert_eq!(transport.requests().len(), 1);
-}
-
-#[test]
-fn resumes_after_the_last_event_id() {
-    let transport = FakeTransport::new(vec![
-        Attempt::text(&[
-            "id: 43\nevent: user_updated\ndata: {\"revision\":43,\"type\":\"user_updated\"}\n\n",
-        ])
-        .then_fails("connection reset"),
-        Attempt::text(&[
-            "id: 44\nevent: group_updated\ndata: {\"revision\":44,\"type\":\"group_updated\",\"group\":\"vip\"}\n\n",
-        ]),
-    ]);
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config()), |frame| {
-        frame.event.as_deref() == Some("group_updated")
-    });
-
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(recorded.frames.len(), 2, "{:?}", recorded.frames);
-    // The error of the dropped connection is cleared by the resumed event.
-    assert_eq!(recorded.last_error, None);
-
-    let requests = transport.requests();
-    assert_eq!(requests.len(), 2);
-    assert_stream_request(&requests[0]);
-    assert!(!requests[0].headers.contains_key("last-event-id"));
-    assert_stream_request(&requests[1]);
-    assert_eq!(
-        requests[1].headers.get("last-event-id").map(String::as_str),
-        Some("43")
-    );
-    // A delivered event resets the backoff, so the reconnect waits the minimum.
-    assert_eq!(recorded.sleeps, vec![RECONNECT_INITIAL]);
-}
-
-#[test]
-fn backs_off_to_the_cap_between_reconnects() {
-    let mut script: Vec<Attempt> = (0..7)
-        .map(|_| Attempt::failing("connection refused"))
-        .collect();
-    script.push(Attempt::text(&[
-        "event: connected\ndata: {\"revision\":50}\n\n",
-    ]));
-    let transport = FakeTransport::new(script);
-    let (recorded, outcome) = run(
-        SseSubscription::new(transport.clone(), config()),
-        SseFrame::is_connected,
-    );
-
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(
-        recorded.sleeps,
-        vec![
-            Duration::from_secs(1),
-            Duration::from_secs(2),
-            Duration::from_secs(4),
-            Duration::from_secs(8),
-            Duration::from_secs(16),
-            RECONNECT_MAX,
-            RECONNECT_MAX,
-        ]
-    );
-    let requests = transport.requests();
-    assert_eq!(requests.len(), 8);
-    for request in &requests {
-        assert_stream_request(request);
-        assert!(!request.headers.contains_key("last-event-id"));
-    }
-}
-
-#[test]
-fn resets_the_backoff_after_a_delivered_event() {
-    let transport = FakeTransport::new(vec![
-        Attempt::failing("connection refused"),
-        Attempt::failing("connection refused"),
-        Attempt::text(&[
-            "id: 7\nevent: user_updated\ndata: {\"revision\":7,\"type\":\"user_updated\"}\n\n",
-        ])
-        .then_fails("connection reset"),
-        Attempt::text(&["event: connected\ndata: {\"revision\":8}\n\n"]),
-    ]);
-    let (recorded, outcome) = run(
-        SseSubscription::new(transport.clone(), config()),
-        SseFrame::is_connected,
-    );
-
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(
-        recorded.sleeps,
-        vec![
-            Duration::from_secs(1),
-            Duration::from_secs(2),
-            RECONNECT_INITIAL,
-        ]
-    );
-}
-
-#[test]
-fn stops_cleanly_when_the_handler_returns_false() {
-    let transport = FakeTransport::new(vec![Attempt::text(&[
-        "data: {\"type\":\"stop\"}\n\n",
-        "data: {\"type\":\"after_stop\"}\n\n",
-        "data: {\"type\":\"never\"}\n\n",
-    ])]);
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config()), |frame| {
-        frame.data.contains("\"stop\"")
-    });
-
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(recorded.frames.len(), 1, "{:?}", recorded.frames);
+    assert_eq!(read.frames.len(), 2, "{:?}", read.frames);
+    assert_eq!(read.change_frames().count(), 2);
+    assert_eq!(read.max_revision(), Some(44));
+    assert_eq!(read.last_event_id.as_deref(), Some("44"));
     assert_eq!(transport.delivered_chunks(), 1);
-    assert_eq!(transport.requests().len(), 1);
-    assert!(recorded.sleeps.is_empty(), "{:?}", recorded.sleeps);
+}
+
+#[test]
+fn reassembles_a_frame_split_across_chunks() {
+    let transport = FakeTransport::new(vec![Attempt::text(&[
+        "id: 51\nevent: user_upd",
+        "ated\ndata: {\"revision\":51,\"type\":\"user_updated\",\"username\":\"Notch\"}\n",
+        "\n",
+    ])]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
+
+    assert_eq!(read.frames.len(), 1, "{:?}", read.frames);
+    let frame = &read.frames[0];
+    assert_eq!(frame.event.as_deref(), Some("user_updated"));
+    assert_eq!(
+        frame.data,
+        "{\"revision\":51,\"type\":\"user_updated\",\"username\":\"Notch\"}"
+    );
+    let change = ChangeEvent::parse(&frame.data).unwrap_or_default();
+    assert_eq!(change.revision, 51);
+    assert_eq!(change.username.as_deref(), Some("Notch"));
+    assert_eq!(read.last_event_id.as_deref(), Some("51"));
+    assert_eq!(transport.delivered_chunks(), 3);
 }
 
 #[test]
@@ -394,32 +288,173 @@ fn reassembles_multibyte_utf8_split_across_chunks() {
         cut > 0 && cut < bytes.len(),
         "no multi-byte character found"
     );
-    assert_eq!(bytes[cut - 1], 0xC3);
-    assert_eq!(bytes[cut] & 0xC0, 0x80);
-
     let transport = FakeTransport::new(vec![Attempt::bytes(&[&bytes[..cut], &bytes[cut..]])]);
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config()), |frame| {
-        frame.event.is_some()
-    });
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
 
-    assert!(outcome.is_ok(), "{outcome:?}");
-    assert_eq!(recorded.frames.len(), 1, "{:?}", recorded.frames);
+    assert_eq!(read.frames.len(), 1, "{:?}", read.frames);
     assert_eq!(
-        recorded.frames[0].data,
+        read.frames[0].data,
         "{\"username\":\"Grüße\",\"type\":\"user_updated\"}"
     );
+    assert_eq!(transport.delivered_chunks(), 2);
 }
 
 #[test]
-fn refuses_to_subscribe_without_a_read_token() {
+fn the_frame_cap_drops_the_body() {
+    let transport = FakeTransport::new(vec![Attempt::text(&[
+        "id: 1\ndata: {\"revision\":1}\n\nid: 2\ndata: {\"revision\":2}\n\n\
+         id: 3\ndata: {\"revision\":3}\n\nid: 4\ndata: {\"revision\":4}\n\n",
+    ])]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 2);
+
+    assert_eq!(read.stop, ReadStop::FrameCap);
+    assert_eq!(read.frames.len(), 2);
+    assert_eq!(read.last_event_id.as_deref(), Some("2"));
+    // The sink stopped the body instead of waiting for the stream to end.
+    assert_eq!(transport.stopped_by_sink(), 1);
+    assert_eq!(transport.open_bodies(), 0);
+}
+
+#[test]
+fn an_elapsed_deadline_stops_a_chatty_read() {
+    // A zero deadline is already expired, so the first chunk is the last one the
+    // reader waits for: the body must be dropped, not drained.
+    let transport = FakeTransport::new(vec![Attempt::text(&[
+        ": ping\n\n",
+        ": ping\n\n",
+        ": ping\n\n",
+    ])]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::ZERO, 16);
+
+    assert_eq!(read.stop, ReadStop::Deadline);
+    assert!(read.frames.is_empty());
+    assert_eq!(transport.delivered_chunks(), 1);
+    assert_eq!(transport.stopped_by_sink(), 1);
+    assert_eq!(transport.open_bodies(), 0);
+}
+
+#[test]
+fn a_silent_body_ends_without_frames_or_a_leak() {
+    // The transport owns the deadline for a body that never produces bytes, and
+    // reports it the way `wasi:http` does: as a request error.
+    let transport = FakeTransport::new(vec![Attempt::failing("between bytes timeout")]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_millis(500), 16);
+
+    assert_eq!(read.stop, ReadStop::Transport);
+    assert!(read.frames.is_empty());
+    let error = read.error.as_deref().unwrap_or_default();
+    assert!(error.contains("between bytes timeout"), "{error}");
+    assert_eq!(read.last_event_id, None);
+    assert_eq!(transport.deadlines(), vec![Duration::from_millis(500)]);
+    assert_eq!(transport.open_bodies(), 0);
+    // Nothing arrived, so the next read starts from the same place.
+    assert!(reader.last_event_id().is_none());
+}
+
+#[test]
+fn keeps_frames_delivered_before_a_transport_failure() {
+    let transport = FakeTransport::new(vec![
+        Attempt::text(&["id: 60\nevent: user_updated\ndata: {\"revision\":60}\n\n"])
+            .then_fails("connection reset"),
+    ]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
+
+    assert_eq!(read.stop, ReadStop::Transport);
+    assert_eq!(read.frames.len(), 1);
+    let error = read.error.as_deref().unwrap_or_default();
+    assert!(error.contains("connection reset"), "{error}");
+    assert_eq!(read.last_event_id.as_deref(), Some("60"));
+    assert_eq!(reader.last_event_id(), Some("60"));
+    assert_eq!(transport.open_bodies(), 0);
+}
+
+#[test]
+fn carries_the_last_event_id_into_the_next_request() {
+    let transport = FakeTransport::new(vec![
+        Attempt::text(&["id: 70\nevent: user_updated\ndata: {\"revision\":70}\n\n"]),
+        Attempt::text(&[": ping\n\n"]),
+    ]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+
+    let first = read(&mut reader, Duration::from_secs(1), 16);
+    assert_eq!(first.last_event_id.as_deref(), Some("70"));
+    assert_eq!(reader.last_event_id(), Some("70"));
+
+    let second = read(&mut reader, Duration::from_secs(1), 16);
+    assert!(second.frames.is_empty());
+    assert_eq!(second.last_event_id.as_deref(), Some("70"));
+    assert_eq!(second.stop, ReadStop::EndOfStream);
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].headers.contains_key("last-event-id"));
+    assert_stream_request(&requests[1]);
+    assert_eq!(
+        requests[1].headers.get("last-event-id").map(String::as_str),
+        Some("70")
+    );
+    assert_eq!(transport.open_bodies(), 0);
+}
+
+#[test]
+fn every_read_closes_its_body() {
+    let transport = FakeTransport::new(vec![
+        Attempt::text(&["id: 80\ndata: {\"revision\":80}\n\n"]),
+        Attempt::text(&[": ping\n\n", ": ping\n\n"]),
+        Attempt::failing("between bytes timeout"),
+        Attempt::text(&["data: {\"revision\":81}\n\n", "data: {\"revision\":82}\n\n"]),
+    ]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+
+    // end of stream, elapsed deadline, transport failure, frame cap
+    let stops = [
+        read(&mut reader, Duration::from_secs(1), 16).stop,
+        read(&mut reader, Duration::ZERO, 16).stop,
+        read(&mut reader, Duration::from_millis(250), 16).stop,
+        read(&mut reader, Duration::from_secs(1), 1).stop,
+    ];
+    assert_eq!(
+        stops,
+        [
+            ReadStop::EndOfStream,
+            ReadStop::Deadline,
+            ReadStop::Transport,
+            ReadStop::FrameCap,
+        ]
+    );
+    assert_eq!(transport.open_bodies(), 0);
+    assert_eq!(transport.requests().len(), 4);
+}
+
+#[test]
+fn a_payload_that_is_not_a_change_event_is_not_a_revision() {
+    let transport = FakeTransport::new(vec![Attempt::text(&[
+        "event: connected\ndata: {\"revision\":9,\"generation\":\"1700000000-1\"}\n\n\
+         event: maintainer_note\ndata: not json\n\n",
+    ])]);
+    let mut reader = BoundedSseReader::new(transport.clone(), config());
+    let read = read(&mut reader, Duration::from_secs(1), 16);
+
+    assert_eq!(read.frames.len(), 2);
+    assert_eq!(read.max_revision(), Some(9));
+    assert_eq!(read.change_frames().count(), 1);
+}
+
+#[test]
+fn refuses_to_read_without_a_read_token() {
     let mut config = config();
     config.api.token.clear();
     let transport = FakeTransport::new(Vec::new());
-    let (recorded, outcome) = run(SseSubscription::new(transport.clone(), config), |_| true);
+    let mut reader = BoundedSseReader::new(transport.clone(), config);
+    let outcome = block_on(reader.read_once(Duration::from_secs(1), 16));
 
     assert!(matches!(outcome, Err(Error::Config(_))), "{outcome:?}");
     assert!(transport.requests().is_empty());
-    assert!(recorded.sleeps.is_empty());
 }
 
 #[test]
@@ -439,7 +474,7 @@ fn a_buffering_transport_reports_streaming_as_unsupported() {
         body: None,
     };
     let mut sink = |_: &[u8]| true;
-    let outcome = block_on(Buffering.stream(request, &mut sink));
+    let outcome = block_on(Buffering.stream(request, Duration::from_secs(1), &mut sink));
 
     assert!(matches!(outcome, Err(Error::Unsupported(_))), "{outcome:?}");
 }

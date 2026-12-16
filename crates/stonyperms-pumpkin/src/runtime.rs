@@ -27,16 +27,35 @@ use stonyperms_core::model::{
     MutationResponse, SearchResponse, TrackRecordResponse, UserRecordResponse,
 };
 use stonyperms_core::resolver::Decision;
+use stonyperms_core::sse::BoundedSseReader;
 use stonyperms_core::{
     CachedSnapshot, Config, Error, Lookup, ParentMode, SnapshotCache, SnapshotFetch,
     StonyPermsClient, Transport, Tri,
 };
+use tracing::debug;
 use uuid::Uuid;
 
 use crate::wasi_http::WasiTransport;
 
 /// Source label reported when no usable snapshot could answer a check.
 pub(crate) const UNAVAILABLE_SOURCE: &str = "bridge:unavailable";
+
+/// Frames one bounded `/v1/events` read keeps before dropping the body.
+///
+/// A change burst larger than this is not lost: the read resumes from the last
+/// event id it saw on the next tick.
+const EVENT_FRAME_CAP: usize = 16;
+
+/// Longest one `/v1/events` read may hold the response body.
+///
+/// Holding the body blocks this plugin's own command and permission dispatch for
+/// as long as the read is pending — measured at 0.74s against a 1s read budget
+/// and 2.49s against a 2.5s one — while the server's own commands keep answering.
+/// The budget therefore stays well under a tick: `api.sse_poll_seconds` decides
+/// how fresh the cache is, this constant decides how long a check can be made to
+/// wait. It is deliberately smaller than `api.request_timeout_ms`, which exists
+/// for ordinary requests that do not block the plugin's dispatch.
+const EVENT_READ_BUDGET: Duration = Duration::from_millis(250);
 
 /// Where permission data comes from.
 ///
@@ -66,6 +85,10 @@ pub struct Status {
     pub last_player_count: usize,
     /// Number of cached snapshots at the time the status was read.
     pub cache_entries: usize,
+    /// When the last change event arrived on the bounded event poll.
+    pub last_event: Option<Instant>,
+    /// Change events seen by the bounded event poll, excluding the handshake.
+    pub events_received: u64,
 }
 
 impl Status {
@@ -79,6 +102,12 @@ impl Status {
     #[must_use]
     pub fn poll_age(&self) -> Option<Duration> {
         self.last_poll.map(|at| at.elapsed())
+    }
+
+    /// Age of the last change event, or `None` when none ever arrived.
+    #[must_use]
+    pub fn event_age(&self) -> Option<Duration> {
+        self.last_event.map(|at| at.elapsed())
     }
 }
 
@@ -108,6 +137,10 @@ pub struct Runtime {
     data_folder: PathBuf,
     backend: Backend,
     cache: Mutex<SnapshotCache>,
+    /// Reader state for the bounded `/v1/events` poll, kept so `Last-Event-ID`
+    /// survives between ticks. It is taken out for the duration of a read, so no
+    /// lock is ever held across an await.
+    event_reader: Mutex<Option<BoundedSseReader>>,
     status: Mutex<Status>,
     verbose_recording: AtomicBool,
     verbose: Mutex<VecDeque<VerboseEntry>>,
@@ -153,6 +186,7 @@ impl Runtime {
             data_folder,
             backend: Backend::Bridge(Box::new(client)),
             cache: Mutex::new(SnapshotCache::new()),
+            event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
@@ -172,6 +206,7 @@ impl Runtime {
             data_folder,
             backend: Backend::Standalone(Box::new(backend)),
             cache: Mutex::new(SnapshotCache::new()),
+            event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
@@ -487,11 +522,8 @@ impl Runtime {
     ///
     /// A local backend is always current, so the cycle is a no-op there.
     ///
-    /// This is the only refresh path wired into the host scheduler. `stonyperms-core` can hold a
-    /// `GET /v1/events` subscription (`sse::SseSubscription`) and `WasiTransport` streams the
-    /// response body correctly, but a scheduled task that never completes stops the host's tick
-    /// loop, so command dispatch dies with the stream open. Propagation therefore stays at one
-    /// polling cycle until the host offers a task that can be awaited cooperatively.
+    /// This is the default refresh path and stays wired whatever `api.sse_enabled` says. With
+    /// events enabled, [`Self::poll_events`] additionally narrows propagation to the poll period.
     pub async fn periodic_refresh(&self, server: &Server) -> stonyperms_core::Result<()> {
         let Backend::Bridge(client) = &self.backend else {
             return Ok(());
@@ -522,6 +554,73 @@ impl Runtime {
             self.refresh_all(server).await?;
         }
         Ok(())
+    }
+
+    /// Performs one bounded `GET /v1/events` read and refreshes when Gate moved.
+    ///
+    /// The read takes whatever frames arrive until the deadline or the frame cap and then drops
+    /// the response body. A body that is still being read blocks this plugin's own command and
+    /// permission dispatch for as long as it is pending, so a poll is only ever one bounded
+    /// request (`docs/upstream/sse-stalls-tick-loop.md`).
+    ///
+    /// A read that ends without data — an idle stream, a dropped connection, a timeout — is not a
+    /// failure: the next tick retries, and the revision poll reports a genuinely unavailable Gate.
+    /// The read budget is capped at [`EVENT_READ_BUDGET`] so a poll can never overlap the next one
+    /// and can never keep the plugin's own dispatch waiting for a whole tick.
+    ///
+    /// Returns the number of snapshots refreshed, which is zero when Gate had not moved.
+    pub async fn poll_events(&self, server: &Server) -> stonyperms_core::Result<usize> {
+        let Backend::Bridge(client) = &self.backend else {
+            return Ok(0);
+        };
+        let deadline = self
+            .config
+            .request_timeout()
+            .min(self.config.sse_poll_interval())
+            .min(EVENT_READ_BUDGET);
+        let slot = self
+            .event_reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let mut reader = slot.unwrap_or_else(|| BoundedSseReader::from_client(client));
+        // No lock is held across the await: the reader is out of the mutex.
+        let outcome = reader.read_once(deadline, EVENT_FRAME_CAP).await;
+        {
+            let mut slot = self
+                .event_reader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *slot = Some(reader);
+        }
+        let read = outcome?;
+        let revision = read.max_revision();
+        let changes = read.change_frames().count();
+        {
+            let mut status = self
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if changes > 0 {
+                status.events_received += changes as u64;
+                status.last_event = Some(Instant::now());
+            }
+            if let Some(revision) = revision {
+                status.polled_revision = status.polled_revision.max(revision);
+                status.last_poll = Some(Instant::now());
+            }
+        }
+        if let Some(error) = &read.error {
+            // Expected for a quiet stream: the read stopped at its deadline. The frames that did
+            // arrive are still applied, so a change event that landed just before the stop is not
+            // thrown away with the body.
+            debug!(%error, stop = read.stop.as_str(), "stonyperms event read stopped early");
+        }
+        let moved = revision.is_some_and(|revision| revision > self.current_revision());
+        if !moved {
+            return Ok(0);
+        }
+        self.refresh_all(server).await
     }
 
     /// Starts recording permission decisions for `/spb verbose`.

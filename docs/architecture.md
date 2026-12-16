@@ -180,8 +180,13 @@ mutation and storage rules in sections 8 and 10.
 - **Standalone mode is not wired.** `Runtime::new` returns `Unsupported`; `local/`
   is being implemented by another workstream. JSON, SQLite, MariaDB/MySQL, and
   PostgreSQL backends are not reachable from the plugin.
-- **No SSE subscription.** `api.sse_enabled` is parsed, `sse.rs` is not wired, and
-  propagation depends on 30s polling.
+- **No SSE subscription, only a bounded poll.** Holding a `wasi:http` response
+  body open across host ticks stops this plugin's own dispatch, so
+  `stonyperms-core` performs one `GET /v1/events` request per
+  `api.sse_poll_seconds` and drops the body after at most 250ms
+  (`BoundedSseReader`). Off unless `api.sse_enabled` is set; the 30s refresh stays
+  the default path. Measured propagation is 0.55-1.1s at a 1s poll and
+  2.4-2.9s at 5s, against 28-29s for polling alone (see `parity.md` gap 1).
 - **`bridge.fail_closed` is not enforced.** A missing snapshot leaves Pumpkin's
   default in place rather than denying.
 - **No write subcommands.** The API client implements the write tier, but no

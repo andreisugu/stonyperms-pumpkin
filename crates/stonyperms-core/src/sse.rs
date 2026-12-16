@@ -4,12 +4,14 @@
 //! `id:`, and `retry:` fields terminated by a blank line, plus bare `:`
 //! comment lines used as keepalives. [`SseParser`] accepts arbitrary chunk
 //! boundaries, keeps at most one incomplete frame buffered, and never assumes
-//! that a network read ends on a line break. [`SseSubscription`] drives that
-//! parser over a [`Transport`] and owns the reconnect policy.
+//! that a network read ends on a line break. [`BoundedSseReader`] drives that
+//! parser over a [`Transport`] with one request per call: it accumulates frames
+//! until a deadline or frame cap and then drops the response body, because a
+//! pending body read blocks the plugin's own dispatch for as long as it is open
+//! (`docs/upstream/sse-stalls-tick-loop.md`).
 
-use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -251,116 +253,173 @@ impl SseParser {
     }
 }
 
-/// Delay before the first reconnect attempt.
-pub const RECONNECT_INITIAL: Duration = Duration::from_secs(1);
-
-/// Longest delay between reconnect attempts.
-pub const RECONNECT_MAX: Duration = Duration::from_secs(30);
-
-/// Reconnecting subscription to Gate's `GET /v1/events` change stream.
-///
-/// The subscriber owns the reconnect policy: it opens the stream with the
-/// read-tier bearer token, resumes with `Last-Event-ID` after a dropped
-/// connection, and backs off from [`RECONNECT_INITIAL`] to [`RECONNECT_MAX`]
-/// between attempts. Chunks are parsed as they arrive, so an event is delivered
-/// when its terminating blank line lands instead of when the stream closes.
-pub struct SseSubscription {
-    transport: Arc<dyn Transport>,
-    config: Config,
-    last_error: Option<String>,
+/// Why a bounded read returned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadStop {
+    /// Gate closed the stream, so the body ended on its own.
+    #[default]
+    EndOfStream,
+    /// The frame cap was reached; the rest of the body was dropped.
+    FrameCap,
+    /// The read deadline passed; the rest of the body was dropped.
+    Deadline,
+    /// The transport failed before the sink stopped the read.
+    Transport,
 }
 
-impl std::fmt::Debug for SseSubscription {
+impl ReadStop {
+    /// Short label for logs and `/spb status`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EndOfStream => "end of stream",
+            Self::FrameCap => "frame cap",
+            Self::Deadline => "deadline",
+            Self::Transport => "transport",
+        }
+    }
+}
+
+/// Outcome of one bounded `GET /v1/events` read.
+///
+/// Frames delivered before the read stopped are kept even when the transport
+/// failed afterwards, so a dropped connection never discards events that did
+/// arrive.
+#[derive(Clone, Debug, Default)]
+pub struct BoundedRead {
+    /// Frames decoded before the read stopped.
+    pub frames: Vec<SseFrame>,
+    /// Most recent `id:` seen, carried to the next read as `Last-Event-ID`.
+    pub last_event_id: Option<String>,
+    /// Why the read returned.
+    pub stop: ReadStop,
+    /// Transport error, when [`ReadStop::Transport`] ended the read.
+    pub error: Option<String>,
+}
+
+impl BoundedRead {
+    /// Frames that carry a change, excluding Gate's `connected` handshake.
+    pub fn change_frames(&self) -> impl Iterator<Item = &SseFrame> {
+        self.frames.iter().filter(|frame| !frame.is_connected())
+    }
+
+    /// Highest revision carried by a decodable event, if any.
+    ///
+    /// A payload that is not a `ChangeEvent` is ignored: a keepalive or a Gate
+    /// release with another payload shape must not be read as a revision.
+    #[must_use]
+    pub fn max_revision(&self) -> Option<u64> {
+        self.frames
+            .iter()
+            .filter_map(|frame| ChangeEvent::parse(&frame.data).ok())
+            .map(|event| event.revision)
+            .max()
+    }
+}
+
+/// One bounded `GET /v1/events` request per call, with no connection kept alive.
+///
+/// A live subscription would hold the `wasi:http` response body across host
+/// ticks, and a body read that is still pending blocks the plugin's own command
+/// and permission dispatch for exactly that long
+/// (`docs/upstream/sse-stalls-tick-loop.md`). This reader instead performs a
+/// single request, accumulates whatever frames arrive until the deadline or the
+/// frame cap, and always drops the body before returning. The reader remembers
+/// the last event id, so the next read resumes with `Last-Event-ID` and picks up
+/// whatever Gate recorded while no request was open.
+#[derive(Clone)]
+pub struct BoundedSseReader {
+    transport: Arc<dyn Transport>,
+    config: Config,
+    last_event_id: Option<String>,
+}
+
+impl std::fmt::Debug for BoundedSseReader {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("SseSubscription")
+            .debug_struct("BoundedSseReader")
             .field("base_url", &self.config.api.base_url)
-            .field("last_error", &self.last_error)
+            .field("last_event_id", &self.last_event_id)
             .finish_non_exhaustive()
     }
 }
 
-impl SseSubscription {
-    /// Creates a subscriber for a transport and configuration.
+impl BoundedSseReader {
+    /// Creates a reader for a transport and configuration.
     #[must_use]
     pub fn new(transport: Arc<dyn Transport>, config: Config) -> Self {
         Self {
             transport,
             config,
-            last_error: None,
+            last_event_id: None,
         }
     }
 
-    /// Creates a subscriber that reuses a client's transport and configuration.
+    /// Creates a reader that reuses a client's transport and configuration.
     #[must_use]
     pub fn from_client(client: &StonyPermsClient) -> Self {
         Self::new(client.shared_transport(), client.config().clone())
     }
 
-    /// Returns the most recent stream error, cleared as soon as an event arrives.
+    /// `Last-Event-ID` the next read resumes from.
     #[must_use]
-    pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+    pub fn last_event_id(&self) -> Option<&str> {
+        self.last_event_id.as_deref()
     }
 
-    /// Delivers frames to `on_frame` until it returns false, reconnecting between streams.
+    /// Performs one bounded read.
     ///
-    /// `sleep` waits out a reconnect delay. It is injected so the adapter can
-    /// yield to its own executor instead of blocking it, and so tests can
-    /// observe the backoff schedule without real timers.
-    ///
-    /// A transport failure is recorded in [`Self::last_error`] and retried after
-    /// a backoff step, so the call returns only when the callback asks to stop.
+    /// The read stops after `frame_cap` frames, once `deadline` has passed, or
+    /// when Gate closes the stream, whichever comes first. `deadline` is also
+    /// handed to the transport, which stops waiting for a silent body at the
+    /// same point, so the request cannot outlive the budget even when Gate sends
+    /// nothing at all.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] when no read token is configured.
-    pub async fn run<F, S, W>(&mut self, mut on_frame: F, mut sleep: S) -> Result<()>
-    where
-        F: FnMut(SseFrame) -> bool + Send,
-        S: FnMut(Duration) -> W,
-        W: Future<Output = ()>,
-    {
-        let mut last_event_id: Option<String> = None;
-        let mut backoff = RECONNECT_INITIAL;
-        loop {
-            let request = events_request(&self.config, last_event_id.as_deref())?;
-            let transport = Arc::clone(&self.transport);
-            let mut saw_event = false;
-            let mut stopped = false;
-            let outcome = {
-                // A reconnect starts a new response body, so the parser starts
-                // empty: an unterminated frame from the dropped connection must
-                // not be glued onto the next stream.
-                let mut parser = SseParser::new();
-                let mut sink = |chunk: &[u8]| -> bool {
-                    for frame in parser.push(chunk) {
-                        saw_event = true;
-                        backoff = RECONNECT_INITIAL;
-                        if let Some(id) = &frame.id {
-                            last_event_id = Some(id.clone());
-                        }
-                        if !on_frame(frame) {
-                            stopped = true;
-                            return false;
-                        }
+    /// Returns [`Error::Config`] when no read token is configured. A transport
+    /// failure after the request was built is reported inside the returned
+    /// [`BoundedRead`], because the frames already received stay valid.
+    pub async fn read_once(&mut self, deadline: Duration, frame_cap: usize) -> Result<BoundedRead> {
+        let request = events_request(&self.config, self.last_event_id.as_deref())?;
+        let started = Instant::now();
+        let cap = frame_cap.max(1);
+        let mut parser = SseParser::new();
+        let mut read = BoundedRead {
+            last_event_id: self.last_event_id.clone(),
+            ..BoundedRead::default()
+        };
+        let mut sink_stop: Option<ReadStop> = None;
+        let outcome = {
+            let mut sink = |chunk: &[u8]| -> bool {
+                for frame in parser.push(chunk) {
+                    if frame.id.is_some() {
+                        read.last_event_id = frame.id.clone();
                     }
-                    true
-                };
-                transport.stream(request, &mut sink).await
+                    read.frames.push(frame);
+                    if read.frames.len() >= cap {
+                        sink_stop = Some(ReadStop::FrameCap);
+                        return false;
+                    }
+                }
+                if started.elapsed() >= deadline {
+                    sink_stop = Some(ReadStop::Deadline);
+                    return false;
+                }
+                true
             };
-            if saw_event {
-                self.last_error = None;
+            self.transport.stream(request, deadline, &mut sink).await
+        };
+        read.stop = match (sink_stop, outcome) {
+            (Some(stop), _) => stop,
+            (None, Ok(())) => ReadStop::EndOfStream,
+            (None, Err(error)) => {
+                read.error = Some(error.to_string());
+                ReadStop::Transport
             }
-            if stopped {
-                return Ok(());
-            }
-            if let Err(error) = outcome {
-                self.last_error = Some(error.to_string());
-            }
-            sleep(backoff).await;
-            backoff = (backoff * 2).min(RECONNECT_MAX);
-        }
+        };
+        self.last_event_id.clone_from(&read.last_event_id);
+        Ok(read)
     }
 }
 

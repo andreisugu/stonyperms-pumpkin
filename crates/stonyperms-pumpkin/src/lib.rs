@@ -160,6 +160,33 @@ impl Plugin for StonyPermsPlugin {
             }
         });
 
+        // A bounded `/v1/events` read per tick narrows propagation from one refresh cycle to the
+        // poll period. Each run is a single short request whose body is dropped before the task
+        // returns: a body that is still being read blocks this plugin's own command and permission
+        // dispatch for as long as it is pending, which is why there is no long-lived subscription
+        // here (docs/upstream/sse-stalls-tick-loop.md). Off by default, so the polling path above
+        // stays the whole story for an install that never sets `api.sse_enabled`.
+        if !runtime.is_standalone() && runtime.config().api.sse_enabled {
+            let events = runtime.clone();
+            let period = runtime.config().sse_poll_interval().as_secs() * TICKS_PER_SECOND;
+            scheduler::schedule_repeating_task(1, period, move |server| {
+                let events = events.clone();
+                async move {
+                    match events.poll_events(&server).await {
+                        Ok(refreshed) => {
+                            if refreshed > 0 {
+                                info!(
+                                    snapshots = refreshed,
+                                    "stonyperms event poll refreshed the cache"
+                                );
+                            }
+                        }
+                        Err(error) => error!(%error, "stonyperms event poll failed"),
+                    }
+                }
+            });
+        }
+
         // One non-authoritative push widens StonyPermsWeb's autocomplete and tree viewer with the
         // nodes and contexts this backend answers. It is deliberately not on the refresh path.
         if !runtime.is_standalone() {
@@ -179,6 +206,8 @@ impl Plugin for StonyPermsPlugin {
             server = %config.server_name,
             mode = runtime.mode_name(),
             refresh_seconds = config.bridge.refresh_seconds,
+            sse_enabled = config.api.sse_enabled,
+            sse_poll_seconds = config.api.sse_poll_seconds.max(1),
             write_enabled = runtime.write_enabled(),
             apply_to_ops = config.bridge.apply_to_ops,
             chat = config.chat.enabled,

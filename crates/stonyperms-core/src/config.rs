@@ -48,8 +48,10 @@ pub struct ApiConfig {
     pub connect_timeout_ms: u64,
     /// Standard request timeout in milliseconds.
     pub request_timeout_ms: u64,
-    /// Whether the adapter attempts SSE subscriptions.
+    /// Whether the adapter polls `/v1/events` instead of relying on the refresh cycle alone.
     pub sse_enabled: bool,
+    /// Period of the bounded `/v1/events` read. Floored at 1s.
+    pub sse_poll_seconds: u64,
 }
 
 impl Default for ApiConfig {
@@ -63,7 +65,8 @@ impl Default for ApiConfig {
             write_token_file: String::new(),
             connect_timeout_ms: 1_500,
             request_timeout_ms: 2_500,
-            sse_enabled: true,
+            sse_enabled: false,
+            sse_poll_seconds: 5,
         }
     }
 }
@@ -414,6 +417,15 @@ impl Config {
         Duration::from_secs(self.bridge.refresh_seconds.max(5))
     }
 
+    /// Returns the configured bounded event-poll interval, floored at 1s.
+    ///
+    /// This is also the read deadline: a poll must finish before the next one
+    /// starts, or the plugin would hold two response bodies at once.
+    #[must_use]
+    pub fn sse_poll_interval(&self) -> Duration {
+        Duration::from_secs(self.api.sse_poll_seconds.max(1))
+    }
+
     /// Returns the configured stale grace window.
     #[must_use]
     pub fn stale_grace(&self) -> Duration {
@@ -528,6 +540,43 @@ fn env_secret(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_event_poll_is_opt_in_with_a_floored_interval() {
+        let config = Config::default();
+        assert!(
+            !config.api.sse_enabled,
+            "the polling refresh is the default path"
+        );
+        assert_eq!(config.api.sse_poll_seconds, 5);
+        assert_eq!(config.sse_poll_interval(), Duration::from_secs(5));
+
+        let mut config = Config::default();
+        config.api.sse_poll_seconds = 0;
+        assert_eq!(
+            config.sse_poll_interval(),
+            Duration::from_secs(1),
+            "an event poll faster than one second cannot finish before the next starts"
+        );
+    }
+
+    #[test]
+    fn a_config_file_without_the_event_keys_still_loads() {
+        let mut config: Config = toml::from_str(
+            r#"
+            server_name = "pumpkin-test"
+
+            [api]
+            base_url = "http://127.0.0.1:8737"
+            token = "0123456789abcdef"
+            "#,
+        )
+        .unwrap_or_default();
+
+        assert!(config.validate().is_ok());
+        assert!(!config.api.sse_enabled);
+        assert_eq!(config.api.sse_poll_seconds, 5);
+    }
 
     #[test]
     fn rejects_write_without_distinct_token() {

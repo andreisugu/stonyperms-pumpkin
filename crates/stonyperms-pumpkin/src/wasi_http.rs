@@ -90,13 +90,18 @@ impl Transport for WasiTransport {
     fn stream<'a>(
         &'a self,
         request: HttpRequest,
+        deadline: Duration,
         sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let request = build_request(request)?;
-            // A live stream is legitimately silent between keepalives, so only
-            // the connect and first-byte timeouts apply here.
-            let response = build_client(self)
+            // The caller bounds the read, so the transport bounds it too: a body
+            // that stops producing bytes must not keep this request alive, or the
+            // plugin would hold a response across host ticks. One millisecond is
+            // the smallest value the option accepts as a real timeout.
+            let mut client = build_client(self);
+            client.set_between_bytes_timeout(deadline.max(Duration::from_millis(1)));
+            let response = client
                 .send(request)
                 .await
                 .map_err(|error| Error::Transport(error.to_string()))?;
@@ -136,9 +141,10 @@ impl Transport for WasiTransport {
     fn stream<'a>(
         &'a self,
         _request: HttpRequest,
+        deadline: Duration,
         _sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
     ) -> BoxFuture<'a, Result<()>> {
-        let _ = (self.connect_timeout, self.request_timeout);
+        let _ = (self.connect_timeout, self.request_timeout, deadline);
         Box::pin(async move {
             Err(Error::Transport(
                 "WASI HTTP is only available in the wasm32-wasip3 component".to_owned(),
