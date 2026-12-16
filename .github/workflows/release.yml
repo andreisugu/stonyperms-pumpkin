@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to rebuild (for example v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+  WASM_TARGET: wasm32-wasip2
+
+jobs:
+  release:
+    name: Publish wasm component
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: Resolve release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$tag'; expected vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null
+          version="${tag#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Check tag against workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ "$manifest_version" != "$VERSION" ]]; then
+            echo "::warning::tag $TAG does not match the workspace version '$manifest_version' in Cargo.toml"
+          fi
+
+      - name: Verify spec/SHA256SUMS
+        run: (cd spec && sha256sum -c SHA256SUMS)
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build wasm component
+        run: cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+          test -s "$artifact"
+          mkdir -p dist
+          cp "$artifact" "dist/stonyperms-pumpkin-${VERSION}.wasm"
+          if compgen -G 'dist/*SNAPSHOT*' >/dev/null; then
+            echo "::error::SNAPSHOT artifact in release assets"
+            exit 1
+          fi
+          (cd dist && sha256sum *.wasm | LC_ALL=C sort -k2 > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.wasm dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/*.wasm dist/SHA256SUMS \
+              --title "StonyPerms Pumpkin $TAG" \
+              --generate-notes
+          fi

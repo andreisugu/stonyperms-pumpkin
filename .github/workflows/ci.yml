@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+  WASM_TARGET: wasm32-wasip2
+
+jobs:
+  spec:
+    name: Spec checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # The canonical fixtures in spec/ are shared with gate-stonyperms and
+      # stonyperms-bridge; a mismatch means the spec was edited without
+      # regenerating spec/SHA256SUMS. Use scripts/sync-spec.sh.
+      - name: Verify spec/SHA256SUMS
+        run: (cd spec && sha256sum -c SHA256SUMS)
+
+  lint:
+    name: Format and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: Verify rust-toolchain.toml matches the CI pin
+        run: |
+          set -euo pipefail
+          grep -Fq "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
+          grep -Fq "\"$WASM_TARGET\"" rust-toolchain.toml
+
+      # Formatting is owned by the crate workstreams; this gate is the only
+      # enforcement point, so run it before clippy to keep the signal readable.
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      # Both packages are linted. stonyperms-pumpkin is a cdylib but still
+      # compiles on the host target, so --all-targets covers host tests too.
+      - name: cargo clippy
+        run: cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  wasm:
+    name: Build wasm32-wasip2 component
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: cargo build --release --target ${{ env.WASM_TARGET }}
+        run: cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
+
+      - name: Collect component
+        run: |
+          set -euo pipefail
+          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+          test -s "$artifact"
+          mkdir -p dist
+          cp "$artifact" dist/
+          sha256sum dist/stonyperms_pumpkin.wasm | tee dist/SHA256SUMS
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stonyperms-pumpkin-wasm
+          path: |
+            dist/stonyperms_pumpkin.wasm
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,160 @@
+# Installing StonyPerms Pumpkin
+
+The adapter is a **WebAssembly component** loaded by [PumpkinMC](https://pumpkinmc.org).
+It answers Pumpkin permission checks from a Gate snapshot cache and adds a
+`/spb` command for diagnostics.
+
+## Requirements
+
+| Requirement | Detail |
+| :--- | :--- |
+| Pumpkin server | A build with the WASM plugin host (see the range in the project `README.md`) |
+| Component target | `wasm32-wasip2` — the released `.wasm` is built for it |
+| Gate proxy | [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) with the scoped read API enabled |
+| Network | Outbound HTTP from the Pumpkin host to the Gate API (`http.outbound`) |
+| Disk | Read access to the plugin data folder (`fs.read.data`), write access for the config (`fs.write.data`) |
+
+Standalone mode (no Gate) is **not functional in this release** — the plugin
+refuses to load with `mode = "standalone"`. See [parity.md](parity.md).
+
+## Permissions requested by the component
+
+The component declares three host permissions in its plugin metadata:
+
+| Permission | Why it is needed |
+| :--- | :--- |
+| `http.outbound` | `GET /v1/players/{uuid}`, `POST /v1/players/batch`, `POST /v1/check` against the Gate API |
+| `fs.read.data` | Read `config.toml` and, when configured, the token files |
+| `fs.write.data` | Create `config.toml` with defaults on first start |
+
+No other host capability is requested: there is no filesystem access outside the
+plugin data folder and no inbound listener.
+
+## Install
+
+1. Download the release asset `stonyperms-pumpkin-<version>.wasm` (or build it,
+   see below) and place it in the Pumpkin plugin directory:
+
+   ```bash
+   cp stonyperms-pumpkin-0.1.0.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
+   ```
+
+   The file name is free-form; Pumpkin reads the component metadata
+   (`stonyperms-pumpkin`) from the artifact. The crate output is
+   `stonyperms_pumpkin.wasm`; release assets are the same bytes renamed to
+   `stonyperms-pumpkin-<version>.wasm`.
+
+2. Start Pumpkin once so the component can create its default configuration:
+
+   ```text
+   <pumpkin>/plugins/data/stonyperms-pumpkin/config.toml
+   ```
+
+3. Provision a Gate read token (see below), point `config.toml` at it, and
+   restart. On success the server log contains:
+
+   ```text
+   StonyPerms Pumpkin adapter loaded
+   ```
+
+## Build from source
+
+```bash
+rustup target add wasm32-wasip2
+cargo build -p stonyperms-pumpkin --release --target wasm32-wasip2
+cp target/wasm32-wasip2/release/stonyperms_pumpkin.wasm <pumpkin>/plugins/
+```
+
+The workspace pins Rust `1.94.0` in `rust-toolchain.toml`, so a plain `cargo`
+invocation installs the right toolchain automatically.
+
+## Config location
+
+| Item | Path |
+| :--- | :--- |
+| Config file | `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` |
+| Standalone data directory (future) | `<pumpkin>/plugins/data/stonyperms-pumpkin/data/` |
+| Token files | Any path readable by the server; relative paths resolve against the config file's directory |
+
+The file is created with defaults if missing and is never rewritten afterwards,
+so hand edits survive restart. Every key is documented in
+[configuration.md](configuration.md).
+
+## Token provisioning (Gate side)
+
+The adapter is a read-tier client. Issue a dedicated token on the Gate host and
+treat it as a secret:
+
+```bash
+# On the Gate host, next to the gate-stonyperms config.
+umask 077
+head -c 32 /dev/urandom | base64 | tr -d '\n' > config/stonyperms-api.token
+chmod 600 config/stonyperms-api.token
+```
+
+Then enable the scoped read API in the Gate plugin config (see the
+`gate-stonyperms` documentation for the exact key names) and copy the token to
+the Pumpkin host:
+
+```bash
+install -m 0600 /dev/stdin /etc/stonyperms/read.token <<< '<token>'
+```
+
+Point the adapter at it:
+
+```toml
+[api]
+base_url = "http://127.0.0.1:8737"
+token_file = "/etc/stonyperms/read.token"
+```
+
+`token_file` wins over an environment variable and loses to an inline `token`;
+the full order is in [configuration.md](configuration.md#credential-resolution-order).
+
+A read token must be **at least 16 characters**; the adapter rejects shorter
+values at startup. Writes are off by default and, when enabled, require a second
+token that differs from the read token.
+
+## Verification
+
+| Check | Command / expectation |
+| :--- | :--- |
+| Plugin loaded | Log line `StonyPerms Pumpkin adapter loaded` |
+| Connection and cache | `/spb status` — shows mode, server name, API base URL, revision, write state, cached player count |
+| Permission resolution | `/spb check <player> <permission>` — authoritative `POST /v1/check`, not the cache |
+| Cache refresh | `/spb refresh` (all online players) or `/spb refresh <player>` |
+| API reachable | `curl -sf -H "Authorization: Bearer $(cat read.token)" http://127.0.0.1:8737/v1/health` |
+| Artifact integrity | `sha256sum -c SHA256SUMS` next to the downloaded `.wasm` |
+
+`/spb check` output includes the resolution source, for example
+`gate.command.server = true (group:admin)`. `undefined` means no node matched
+and Pumpkin's own default applies.
+
+## Administration access
+
+`/spb` and `/stonyperms` are gated on the `stonyperms.bridge.admin` node, which
+the component registers with a default of **operator level 3**.
+
+When `bridge.apply_to_ops = true` (default), players at permission level 3 or 4
+pass the admin node as a break-glass path even if the Gate snapshot has no value
+for it. Set `apply_to_ops = false` if you want the node to come strictly from
+StonyPerms data.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| :--- | :--- |
+| Plugin fails to load with `standalone mode is not wired yet` | `mode = "standalone"` is not implemented in this release; use `bridge` |
+| `standalone storage_type '...' is not supported` | Only `json` is accepted, and the key is validated in both modes |
+| `bridge mode requires a read token of at least 16 characters` | Token missing, too short, or the token file is unreadable |
+| `read and write tokens must be distinct` | `write_enabled = true` with a copy of the read token |
+| `api.base_url must start with http:// or https://` | Fix the URL; a trailing `/` is stripped automatically |
+| `/spb status` shows `Last error: ...` | Gate unreachable or rejecting the token; check the URL, token, and Gate API logs |
+| Checks silently fall back to Pumpkin defaults | No usable snapshot for that player/context, or the snapshot result is `undefined` |
+| Permission changes are slow to apply | Refresh is polling-based in this release (30s); SSE is not subscribed yet |
+
+## Uninstall
+
+Stop Pumpkin, delete `plugins/stonyperms-pumpkin.wasm` and the
+`plugins/data/stonyperms-pumpkin/` folder, then restart. Pumpkin's own default
+permission behavior applies again immediately.
