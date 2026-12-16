@@ -951,22 +951,24 @@ impl Runtime {
     }
 
     /// Sets one user metadata entry.
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_meta(
         &self,
         id: &str,
         key: &str,
         value: &str,
         priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .set_meta(id, key, value, priority, contexts, actor)
+                .set_meta(id, key, value, priority, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.set_meta(id, key, value, priority, 0, contexts, actor)
+                local.set_meta(id, key, value, priority, duration_seconds, contexts, actor)
             }
         }
     }
@@ -994,15 +996,18 @@ impl Runtime {
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .add_prefix(id, value, priority, contexts, actor)
+                .add_prefix(id, value, priority, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.add_prefix(id, value, priority, 0, contexts, actor),
+            Backend::Standalone(local) => {
+                local.add_prefix(id, value, priority, duration_seconds, contexts, actor)
+            }
         }
     }
 
@@ -1028,15 +1033,18 @@ impl Runtime {
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .add_suffix(id, value, priority, contexts, actor)
+                .add_suffix(id, value, priority, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.add_suffix(id, value, priority, 0, contexts, actor),
+            Backend::Standalone(local) => {
+                local.add_suffix(id, value, priority, duration_seconds, contexts, actor)
+            }
         }
     }
 
@@ -1220,23 +1228,39 @@ impl Runtime {
     }
 
     /// Sets one group metadata entry.
+    #[allow(clippy::too_many_arguments)]
     pub async fn group_set_meta(
         &self,
         name: &str,
         key: &str,
         value: &str,
         priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_set_meta(name, key, value, priority, contexts, actor)
+                .group_set_meta(
+                    name,
+                    key,
+                    value,
+                    priority,
+                    duration_seconds,
+                    contexts,
+                    actor,
+                )
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => {
-                local.group_set_meta(name, key, value, priority, 0, contexts, actor)
-            }
+            Backend::Standalone(local) => local.group_set_meta(
+                name,
+                key,
+                value,
+                priority,
+                duration_seconds,
+                contexts,
+                actor,
+            ),
         }
     }
 
@@ -1263,16 +1287,17 @@ impl Runtime {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_add_prefix(name, value, priority, contexts, actor)
+                .group_add_prefix(name, value, priority, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_add_prefix(name, value, priority, 0, contexts, actor)
+                local.group_add_prefix(name, value, priority, duration_seconds, contexts, actor)
             }
         }
     }
@@ -1299,16 +1324,17 @@ impl Runtime {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_add_suffix(name, value, priority, contexts, actor)
+                .group_add_suffix(name, value, priority, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
             Backend::Standalone(local) => {
-                local.group_add_suffix(name, value, priority, 0, contexts, actor)
+                local.group_add_suffix(name, value, priority, duration_seconds, contexts, actor)
             }
         }
     }
@@ -1652,7 +1678,7 @@ mod tests {
 
         // A non-zero metadata priority used to be refused as well.
         let meta =
-            block_on(runtime.set_meta(&id, "rank", "gold", Some(9), &contexts, Some("tester")));
+            block_on(runtime.set_meta(&id, "rank", "gold", Some(9), 0, &contexts, Some("tester")));
         assert!(
             meta.is_ok(),
             "a metadata priority must be storable: {:?}",
@@ -1669,6 +1695,7 @@ mod tests {
             "tier",
             "gold",
             Some(4),
+            0,
             &contexts,
             Some("tester"),
         ));

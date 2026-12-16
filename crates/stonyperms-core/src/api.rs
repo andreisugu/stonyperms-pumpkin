@@ -504,18 +504,23 @@ impl StonyPermsClient {
         )
         .await
     }
-
     /// Sets a user metadata value.
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_meta(
         &self,
         id: &str,
         key: &str,
         value: &str,
         priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let mut body = json!({ "value": value, "contexts": contexts });
+        let mut body = json!({
+            "value": value,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         if let Some(priority) = priority {
             body["priority"] = json!(priority);
         }
@@ -559,10 +564,16 @@ impl StonyPermsClient {
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/users/{}/prefixes", percent_encode(id.trim())),
@@ -599,10 +610,16 @@ impl StonyPermsClient {
         id: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/users/{}/suffixes", percent_encode(id.trim())),
@@ -842,18 +859,23 @@ impl StonyPermsClient {
         )
         .await
     }
-
     /// Sets group metadata.
+    #[allow(clippy::too_many_arguments)]
     pub async fn group_set_meta(
         &self,
         name: &str,
         key: &str,
         value: &str,
         priority: Option<i32>,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let mut body = json!({ "value": value, "contexts": contexts });
+        let mut body = json!({
+            "value": value,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         if let Some(priority) = priority {
             body["priority"] = json!(priority);
         }
@@ -897,10 +919,16 @@ impl StonyPermsClient {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/groups/{}/prefixes", percent_encode(name.trim())),
@@ -937,10 +965,16 @@ impl StonyPermsClient {
         name: &str,
         value: &str,
         priority: i32,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "value": value, "priority": priority, "contexts": contexts });
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+        });
         self.write(
             Method::POST,
             &format!("/v1/groups/{}/suffixes", percent_encode(name.trim())),

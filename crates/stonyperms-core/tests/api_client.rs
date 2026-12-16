@@ -833,3 +833,42 @@ fn temporary_permission_writes_send_the_duration_and_temp_flag() {
     assert_eq!(requests[1].method.as_str(), "DELETE");
     assert_eq!(body_json(&requests[1])["tempOnly"], true);
 }
+
+#[test]
+fn temporary_meta_and_affix_writes_send_the_duration() {
+    let transport = MockTransport::new(vec![
+        response_with(200, r#"{"revision":9}"#, &[("x-stonyperms-revision", "9")]),
+        response_with(
+            200,
+            r#"{"revision":10}"#,
+            &[("x-stonyperms-revision", "10")],
+        ),
+    ]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    block_on(client.set_meta(
+        UUID,
+        "rank",
+        "gold",
+        Some(7),
+        3_600,
+        &contexts(&[]),
+        Some("Console"),
+    ))
+    .expect("temporary meta must decode");
+    block_on(client.add_prefix(
+        UUID,
+        "&6[GOLD] ",
+        10,
+        3_600,
+        &contexts(&[]),
+        Some("Console"),
+    ))
+    .expect("temporary prefix must decode");
+
+    let requests = transport.requests();
+    assert_eq!(body_json(&requests[0])["durationSeconds"], 3_600);
+    assert_eq!(body_json(&requests[0])["priority"], 7);
+    assert_eq!(body_json(&requests[1])["durationSeconds"], 3_600);
+    assert_eq!(body_json(&requests[1])["value"], "&6[GOLD] ");
+}

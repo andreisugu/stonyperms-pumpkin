@@ -85,12 +85,12 @@ online). Offline pre-creation is available through `POST /v1/users` with
 `createOffline`; the local store reproduces Gate's identifier for it (UUID v3 over
 `OfflinePlayer:<name>` in the DNS namespace) but the console surface does not expose it.
 
-Records written in standalone mode carry expiry: parent links and permission nodes store
-the duration the command passes, `unsettemp` removes only a temporary node and leaves a
-permanent one alone, metadata priority is stored and used for tie-breaking, and a record
-whose expiry has passed is ignored by evaluation. Metadata and affix temp verbs still
-have no duration in the command grammar, so they are refused with an explicit message
-instead of
+Records written in standalone mode carry expiry: parent links, permission nodes,
+metadata, and affixes all store the duration the temp verb passes, `unsettemp` removes
+only a temporary permission node and leaves a permanent one alone, metadata priority is
+stored and used for tie-breaking, and a record whose expiry has passed is ignored by
+evaluation. Metadata has no temp-only delete yet, so `meta unsettemp` is refused with an
+explicit message instead of
 being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
 `/spb editor`, `/spb tree`, and `/spb applyedits` answer `Unsupported` here.
 

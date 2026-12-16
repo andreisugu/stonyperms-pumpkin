@@ -198,9 +198,6 @@ fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String
 }
 
 /// `/spb <user|group> <target> permission set|settemp <node> [true|false] [duration] [contexts...]`
-/// Scoped refusal for the temp verbs whose grammar carries no duration yet.
-const UNSUPPORTED_TEMPORARY: &str = "Temporary metadata and affix values are not supported yet; set an expiring value on Gate instead.";
-
 /// `'node' = value`, with the expiry appended when the write is temporary.
 fn permission_summary(node: &str, value: bool, duration_seconds: i64) -> String {
     if duration_seconds > 0 {
@@ -502,13 +499,16 @@ pub(crate) async fn meta_set(
     if !context.allow_write() {
         return;
     }
-    if temporary {
-        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
-        return;
-    }
-    let (value, contexts) = split_value_contexts(value_and_contexts);
+    let (value, duration, contexts) = split_value_duration_contexts(value_and_contexts, temporary);
     if value.is_empty() {
         context.send(format_args!("{}A meta value is required", format::ERROR));
+        return;
+    }
+    if temporary && duration <= 0 {
+        context.send(format_args!(
+            "{}A positive duration is required (e.g. 30d, 1h)",
+            format::ERROR
+        ));
         return;
     }
     let actor = context.actor();
@@ -516,9 +516,9 @@ pub(crate) async fn meta_set(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .set_meta(&id, key, &value, None, &contexts, Some(&actor))
+            .set_meta(&id, key, &value, None, duration, &contexts, Some(&actor))
             .await;
-        let summary = format!("Set meta '{key}'");
+        let summary = value_summary("meta", key, duration);
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
@@ -526,9 +526,12 @@ pub(crate) async fn meta_set(
     }
     let result = context
         .runtime
-        .group_set_meta(target, key, &value, None, &contexts, Some(&actor))
+        .group_set_meta(target, key, &value, None, duration, &contexts, Some(&actor))
         .await;
-    let summary = format!("Set group '{target}' meta '{key}'");
+    let summary = format!(
+        "Set group '{target}' meta {}",
+        value_summary("meta", key, duration)
+    );
     if report_group(context, &summary, result) {
         after_global_write(context).await;
     }
@@ -582,16 +585,19 @@ pub(crate) async fn affix_set(
     if !context.allow_write() {
         return;
     }
-    if temporary {
-        context.send(format_args!("{}{UNSUPPORTED_TEMPORARY}", format::ERROR));
-        return;
-    }
     let Ok(priority) = args::parse_i32(priority) else {
         context.send(format_args!("{}Priority must be an integer", format::ERROR));
         return;
     };
     // An affix value may contain spaces, so only the trailing `key=value` run is split off.
-    let (value, contexts) = split_value_contexts(rest);
+    let (value, duration, contexts) = split_value_duration_contexts(rest, temporary);
+    if temporary && duration <= 0 {
+        context.send(format_args!(
+            "{}A positive duration is required (e.g. 30d, 1h)",
+            format::ERROR
+        ));
+        return;
+    }
     if value.is_empty() {
         context.send(format_args!(
             "{}A prefix or suffix value is required",
@@ -606,14 +612,14 @@ pub(crate) async fn affix_set(
         let runtime = context.runtime;
         let result = if is_prefix {
             runtime
-                .add_prefix(&id, &value, priority, &contexts, Some(&actor))
+                .add_prefix(&id, &value, priority, duration, &contexts, Some(&actor))
                 .await
         } else {
             runtime
-                .add_suffix(&id, &value, priority, &contexts, Some(&actor))
+                .add_suffix(&id, &value, priority, duration, &contexts, Some(&actor))
                 .await
         };
-        let summary = format!("Set {noun} (priority {priority})");
+        let summary = affix_summary(noun, priority, duration);
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
@@ -622,14 +628,17 @@ pub(crate) async fn affix_set(
     let runtime = context.runtime;
     let result = if is_prefix {
         runtime
-            .group_add_prefix(target, &value, priority, &contexts, Some(&actor))
+            .group_add_prefix(target, &value, priority, duration, &contexts, Some(&actor))
             .await
     } else {
         runtime
-            .group_add_suffix(target, &value, priority, &contexts, Some(&actor))
+            .group_add_suffix(target, &value, priority, duration, &contexts, Some(&actor))
             .await
     };
-    let summary = format!("Set group '{target}' {noun} (priority {priority})");
+    let summary = format!(
+        "Set group '{target}' {}",
+        affix_summary(noun, priority, duration)
+    );
     if report_group(context, &summary, result) {
         after_global_write(context).await;
     }
@@ -691,9 +700,56 @@ pub(crate) async fn affix_remove(
 }
 
 /// Splits a free-form value from its trailing `key=value` contexts.
+/// `'key'` with the expiry appended when the write is temporary.
+fn value_summary(noun: &str, key: &str, duration_seconds: i64) -> String {
+    if duration_seconds > 0 {
+        format!(
+            "{noun} '{key}' for {}",
+            args::format_duration(duration_seconds)
+        )
+    } else {
+        format!("{noun} '{key}'")
+    }
+}
+
+/// `prefix (priority 10)` with the expiry appended when the write is temporary.
+fn affix_summary(noun: &str, priority: i32, duration_seconds: i64) -> String {
+    if duration_seconds > 0 {
+        format!(
+            "{noun} (priority {priority}) for {}",
+            args::format_duration(duration_seconds)
+        )
+    } else {
+        format!("{noun} (priority {priority})")
+    }
+}
+
 fn split_value_contexts(rest: &str) -> (String, BTreeMap<String, String>) {
     let (positional, contexts) = args::split_contexts(rest);
     (positional.join(" "), contexts)
+}
+
+/// Splits `value [duration] [contexts...]` for the temp verbs.
+///
+/// Contexts are taken first, then a trailing duration, but only when the verb is temporary: a
+/// permanent write keeps every token inside its value, so a metadata value that happens to read
+/// like `30d` is never mistaken for an expiry. A temp verb with no duration returns `0`, which
+/// the caller rejects.
+fn split_value_duration_contexts(
+    rest: &str,
+    temporary: bool,
+) -> (String, i64, BTreeMap<String, String>) {
+    let (value, contexts) = split_value_contexts(rest);
+    if !temporary {
+        return (value, 0, contexts);
+    }
+    match value.rsplit_once(' ') {
+        Some((head, tail)) => match parse_duration_seconds(tail) {
+            Ok(duration) => (head.trim().to_owned(), duration, contexts),
+            Err(_) => (value, 0, contexts),
+        },
+        None => (value, 0, contexts),
+    }
 }
 
 /// Routes the verbs both entity kinds share.
