@@ -48,7 +48,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier | Full; `api.write_enabled` plus a distinct write token, `stonyperms-pumpkin:write` vetoes a sender, and `bridge.require_write_node` makes it a requirement | `stonyperms.bridge.write` node plus `write.enabled` | **Yes** — opt-in requirement, console exempt |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
-| Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap** — a WASI component has no sockets or C SQLite |
+| Standalone SQL (SQLite, MariaDB/MySQL, PostgreSQL) | Rejected (`storage_type != json`) | All three via HikariCP | **Gap, narrowed** — SQLite is proven feasible (`rusqlite` bundled on wasip3, see `docs/research/standalone-sql.md`) but not implemented; the network databases stay impossible because the component imports no `wasi:sockets` |
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata | Stored with expiry | **Yes** |
 | Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
@@ -77,10 +77,21 @@ implemented here | **N/A** no equivalent on Pumpkin.
    open. Re-tested with a single connection held open and heartbeats arriving:
    still zero commands answered. Propagation stays at one polling cycle until a
    bounded read can be validated.
-2. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
-   no sockets and cannot link a C SQLite, so `storage_type` other than `json` is
-   rejected in both modes. A pure-Rust engine would mean a different SQL dialect,
-   so it would not be a drop-in either.
+2. **Standalone SQL is not implemented, but SQLite is no longer impossible.**
+   Earlier notes here said a WASI component "cannot link a C SQLite". That is
+   wrong and has been measured: `rusqlite` with the `bundled` feature compiles,
+   links and **runs** on `wasm32-wasip3` against wasi-sdk-35, creating real
+   SQLite files with `journal_mode=DELETE` and working `fcntl` locks under
+   `locking_mode=NORMAL` (see `docs/research/standalone-sql.md` §4a). So
+   `storage_type = "sqlite"` is reachable and would be file-compatible with Gate.
+   It is unimplemented, and it would make wasi-sdk a build prerequisite, which is
+   why it sits behind a feature rather than in the default build.
+
+   `mysql`, `mariadb` and `postgres` remain impossible by construction: a probe
+   that calls `std::net::TcpStream::connect` compiles but the linked module
+   imports **no `wasi:sockets` interface at all**, so it cannot express a socket
+   on any host. Those engines would need an HTTP SQL gateway and Gate deployment
+   would have to provide one.
 3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.

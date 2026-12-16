@@ -5,13 +5,53 @@ sqlite | mysql | mariadb | postgres` can be implemented in `stonyperms-pumpkin`,
 a Rust WebAssembly plugin. It is written for a reader with web access and no
 access to this machine: every fact it depends on is either stated here or quoted.
 
-**How to use it.** Work the twelve questions in §5. Each one says why it matters,
+**How to use it.** All twelve are answered in §0. §5 keeps the questions and the
+search strings for re-verification, §4a holds the measurements, and §8 is the
+filled-in template. Each one says why it matters,
 what to search, what a "yes" unlocks and what a "no" kills. Fill in the template
 in §8. Cite a URL and a date for every answer — version-specific claims about
 WASI decay fast, and this file will be wrong about something within a year.
 
 **Do not restate what is already settled in §4.** Those are measured or quoted
 facts about this specific host and repository, not assumptions.
+
+---
+
+## 0. Verdict — all twelve questions are answered
+
+Measured on this machine unless marked "research".
+
+| Q | Answer | How |
+| :-- | :--- | :--- |
+| 1 | **Yes.** wasi-sdk-35 compiles C for `wasm32-wasip3`. | measured: clang produced an object |
+| 2 | **Yes.** `rusqlite --features bundled` builds *and links* for wasip3. | measured: 9.0 MB cdylib |
+| 3 | **No.** `turso_core` is blocked on `getrandom` 0.3.4's wasip3 error. | measured |
+| 4 | **Yes.** Random-access `std::fs` works inside the Pumpkin plugin. | measured in-plugin |
+| 5 | **Yes.** `journal_mode=DELETE` + `locking_mode=NORMAL`; fcntl locks work. | measured under wasmtime 51 |
+| 6 | **No.** The p3 artifact imports no `wasi:sockets`, so no network I/O. | measured: imports |
+| 7 | **Postgres only.** PostgREST is a live option; no MySQL equivalent found. | research |
+| 8 | **No.** No thread-spawn import; `std::thread` cannot work. | measured: imports |
+| 9 | **Moot.** Approach E is dead, so TLS in-guest is irrelevant. | follows from 6, 8 |
+| 10 | **Fails parity.** GlueSQL does not read or write SQLite files. | research |
+| 11 | **No.** `prsqlite` and `sqlite-rs` are unfinished hobby crates. | research |
+| 12 | **Yes.** Java and Go emit the same 16 `CREATE TABLE IF NOT EXISTS`. | measured locally |
+
+**Conclusion: `storage_type = "sqlite"` is implementable, and the research question
+is closed.** The route is `rusqlite` with the `bundled` feature, built against
+wasi-sdk-35, with `journal_mode=DELETE` and `locking_mode=NORMAL` set on open. It
+produces ordinary SQLite files, so Gate and the Java bridge can read the same
+database. §4a has the measured run.
+
+**Two constraints that follow, and that belong in any implementation plan:**
+
+1. **wasi-sdk becomes a build prerequisite.** The `CC`/`AR`/`CFLAGS` triple in §4a
+   must be supplied or the C build fails, and the SDK is a 559 MB download. That
+   argues for an optional cargo feature so the default build stays pure Rust and
+   CI stays cheap.
+2. **`mysql`, `mariadb` and `postgres` cannot be done in this component.** Not for
+   lack of a driver: the artifact cannot import a socket, so no TCP is possible on
+   any host. They would need an HTTP SQL gateway that Gate deployment provides,
+   and only PostgREST (Postgres) exists for that.
 
 ---
 
