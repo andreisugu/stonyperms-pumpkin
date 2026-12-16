@@ -8,15 +8,15 @@ version being filed against, in case it was fixed in the meantime.
 
 ---
 
-**Title:** Holding a `wasi:http` response body open stops the server tick loop, so command dispatch dies
+**Title:** Holding a `wasi:http` response body open across ticks blocks a plugin's command and permission dispatch
 
 ## Summary
 
-A plugin that starts an outbound `wasi:http` request and keeps reading the
-response body over time — the shape any long-poll or server-sent-events client
-needs — appears to pin the host's tick loop. While the body is open, commands
-stop being answered: not delayed, not queued, simply not dispatched. The body
-itself keeps delivering data, so the request is fine; it is dispatch that stops.
+A plugin that starts an outbound `wasi:http` request and keeps the response body
+open across ticks — the shape a server-sent-events or long-poll client needs —
+loses its own command dispatch and the permission checks it would answer. Server
+commands keep working, which is what makes this confusing: the plugin is alive
+enough to receive data, but nothing routed through it completes.
 
 ## Environment
 
@@ -27,45 +27,54 @@ itself keeps delivering data, so the request is fine; it is dispatch that stops.
 
 ## What the plugin does
 
-On load it starts one async task that issues `GET` against a local HTTP server
-and then reads the response body incrementally (`BodyExt::frame()` /
-`Frame::data_ref()`), which is the only way to consume a server-sent-events
-stream. The response is never closed while the plugin is loaded, because a stream
-has no end until the server says so.
+On load it starts one async task that issues `GET` against an HTTP server and
+reads the response body incrementally (`BodyExt::frame()` / `Frame::data_ref()`),
+the only way to consume a server-sent-events stream. The body is held between
+ticks, because a stream has no end until the server says so.
 
 ## Expected
 
-Heartbeats are delivered to the plugin and console commands continue to be
-dispatched while the stream is open.
+Heartbeats are delivered, plugin commands keep answering, and permission checks
+keep resolving while the stream is open.
 
 ## Actual
 
-The first frames are delivered, so the request works and the read path works.
-Then console command dispatch stops: `0` of `4` commands issued while the stream
-was open received any response. Stopping the stream restores dispatch.
+Frames are delivered, so the request and the read path work. A plugin command
+(`/spb status`) then hangs for its full 5 s timeout, and the console never reads
+the next command afterwards. A server command (`/list`) issued at the same moment
+answered in 19 ms.
 
-## The control that isolates it
+## The controls that isolate it
 
-A plugin task that merely sleeps for 20 seconds does **not** break dispatch:
-commands keep being answered normally while it is pending. So the problem is not
-"long-running async task", it is specifically holding a response body open.
+Three variants, same harness:
 
-| Scenario | Commands answered |
-| :--- | :--- |
-| Idle plugin | 4 of 4 |
-| Task that sleeps 20 s | 4 of 4 |
-| `GET /v1/events` held open, heartbeats arriving | **0 of 4** |
+| Scenario | Plugin command | Server command |
+| :--- | :--- | :--- |
+| Idle plugin | answers | answers |
+| Task that sleeps 20 s | answers | answers |
+| `GET /v1/events` body **held** across ticks, heartbeats arriving | **hangs, times out** | answers in 19 ms |
+| Body opened and **dropped within one tick**, repeated every second | answers | answers |
+
+So the trigger is narrower than "a task that never completes": a sleeping task is
+harmless, and a body dropped within a tick is harmless however often the request
+repeats. Holding the body between ticks is what breaks it.
 
 ## Reproduction
 
-1. Run any HTTP server that answers `GET /v1/events` with
+1. Run an HTTP server that answers `GET /v1/events` with
    `Content-Type: text/event-stream` and writes `: heartbeat\n\n` once a second,
    never closing.
-2. In a plugin, spawn one task on load that performs that GET and loops over the
-   body frames.
-3. Start Pumpkin, issue four console commands (for example `/list`).
+2. In a plugin, spawn one task on load that performs that GET and holds the body,
+   looping over frames.
+3. Start Pumpkin and issue a **plugin-provided** command four times.
 
-Expected: four replies. Observed: none, until the stream is dropped.
+Expected: four replies. Observed: a hang per command, and later commands never
+read.
+
+Note: an earlier draft of this report said `0` of `4` console commands died and
+used `/list` as the example. That was wrong in both respects — `/list` is a server
+command and answered — so the reproduction above uses a plugin command
+deliberately.
 
 ## Hypothesis (not verified)
 
@@ -123,17 +132,14 @@ must not do is keep the body alive between ticks. That also means the fix
 direction worth taking first is the one above: make body reads yield, or say
 plainly that bodies may not live across ticks.
 
-One detail of the reported symptom needs checking before this is filed: in this
-harness, with the body already held open, a `/list` command issued *first*
-answered in 19 ms, while `/spb status` hung for its full 5 s timeout and the
-console never read the next command afterwards. That points at plugin-level
-command and permission dispatch being blocked, with the server's own tick still
-running, rather than at the server tick loop itself. If the original 0-of-4
-result used `/list` commands, the two measurements disagree and the reproduction
-steps should be re-run before filing. What is not in doubt is that while the body
-is held, the plugin's command dispatch and the permission checks it would answer
-are dead, and a plugin command that hangs also starves every console command
-queued behind it.
+The scope is narrower than "the server tick loop stops", and it is worth being
+precise because the two are different bugs. With the body already held open, a
+`/list` command issued *first* answered in 19 ms, while `/spb status` hung for its
+full 5 s timeout and the console never read the next command afterwards. So the
+server's own tick is still running: what dies is the plugin's command dispatch and
+the permission checks it would answer. A plugin command that hangs also starves
+every console command queued behind it, which is how it first looked like the
+whole console was dead.
 
 A second consequence worth stating for plugin authors: the blocking window is the
 read's duration. A read with a 2.5 s budget delayed `/spb status` by 2.07-2.49 s;
