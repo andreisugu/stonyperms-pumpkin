@@ -29,22 +29,34 @@ impl WasiTransport {
     }
 }
 
+/// Builds the client with the configured connect and first-byte timeouts.
+#[cfg(target_os = "wasi")]
+fn build_client(transport: &WasiTransport) -> Client {
+    let mut client = Client::new();
+    client.set_connect_timeout(transport.connect_timeout);
+    client.set_first_byte_timeout(transport.request_timeout);
+    client
+}
+
+/// Converts a client-level request into a `wstd` request.
+#[cfg(target_os = "wasi")]
+fn build_request(request: HttpRequest) -> Result<Request<Body>> {
+    let mut builder = Request::builder().method(request.method).uri(request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    let body = request.body.map(Body::from).unwrap_or_else(Body::empty);
+    builder
+        .body(body)
+        .map_err(|error| Error::Transport(error.to_string()))
+}
+
 #[cfg(target_os = "wasi")]
 impl Transport for WasiTransport {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>> {
         Box::pin(async move {
-            let mut builder = Request::builder().method(request.method).uri(request.url);
-            for (name, value) in &request.headers {
-                builder = builder.header(name, value);
-            }
-            let body = request.body.map(Body::from).unwrap_or_else(Body::empty);
-            let request = builder
-                .body(body)
-                .map_err(|error| Error::Transport(error.to_string()))?;
-
-            let mut client = Client::new();
-            client.set_connect_timeout(self.connect_timeout);
-            client.set_first_byte_timeout(self.request_timeout);
+            let request = build_request(request)?;
+            let mut client = build_client(self);
             client.set_between_bytes_timeout(self.request_timeout);
             let response = client
                 .send(request)
@@ -74,11 +86,58 @@ impl Transport for WasiTransport {
             })
         })
     }
+
+    fn stream<'a>(
+        &'a self,
+        request: HttpRequest,
+        sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let request = build_request(request)?;
+            // A live stream is legitimately silent between keepalives, so only
+            // the connect and first-byte timeouts apply here.
+            let response = build_client(self)
+                .send(request)
+                .await
+                .map_err(|error| Error::Transport(error.to_string()))?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Err(Error::api(
+                    status,
+                    "stream_rejected",
+                    "Gate refused the event stream",
+                ));
+            }
+            let mut body = response.into_body();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|error| Error::Transport(error.to_string()))?;
+                if let Some(data) = frame.data_ref()
+                    && !sink(data)
+                {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(not(target_os = "wasi"))]
 impl Transport for WasiTransport {
     fn send<'a>(&'a self, _request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>> {
+        let _ = (self.connect_timeout, self.request_timeout);
+        Box::pin(async move {
+            Err(Error::Transport(
+                "WASI HTTP is only available in the wasm32-wasip3 component".to_owned(),
+            ))
+        })
+    }
+
+    fn stream<'a>(
+        &'a self,
+        _request: HttpRequest,
+        _sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
+    ) -> BoxFuture<'a, Result<()>> {
         let _ = (self.connect_timeout, self.request_timeout);
         Box::pin(async move {
             Err(Error::Transport(

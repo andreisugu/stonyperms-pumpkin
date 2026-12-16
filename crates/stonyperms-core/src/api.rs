@@ -62,6 +62,23 @@ impl HttpResponse {
 pub trait Transport: Send + Sync {
     /// Sends one request and returns the complete response.
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>>;
+
+    /// Sends one request and passes each body chunk to `sink` as it arrives.
+    ///
+    /// `sink` returns `false` to stop the body early. A transport that can only
+    /// buffer whole responses keeps this default and reports
+    /// [`Error::Unsupported`], so streaming is an opt-in capability.
+    fn stream<'a>(
+        &'a self,
+        _request: HttpRequest,
+        _sink: &'a mut (dyn FnMut(&[u8]) -> bool + Send),
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            Err(Error::Unsupported(
+                "this transport cannot stream response bodies".to_owned(),
+            ))
+        })
+    }
 }
 
 /// A fetch result that distinguishes `304 Not Modified`.
@@ -135,6 +152,11 @@ impl StonyPermsClient {
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.config.api.base_url
+    }
+
+    /// Returns the transport, so the change-stream subscriber can share it.
+    pub(crate) fn shared_transport(&self) -> Arc<dyn Transport> {
+        Arc::clone(&self.transport)
     }
 
     /// Fetches `GET /v1/health`.
@@ -1102,44 +1124,31 @@ impl StonyPermsClient {
         if_none_match: Option<&str>,
         idempotency_key: Option<&str>,
     ) -> Result<HttpResponse> {
-        let token = if write {
-            self.config.api.write_token.trim()
-        } else {
-            self.config.api.token.trim()
-        };
-        if token.is_empty() {
-            return Err(if write {
-                Error::WriteDisabled
-            } else {
-                Error::Config("missing StonyPerms read token".to_owned())
-            });
-        }
-        let url = format!("{}{}", self.config.api.base_url, path);
-        let mut headers = BTreeMap::new();
-        headers.insert("authorization".to_owned(), format!("Bearer {token}"));
-        headers.insert("accept".to_owned(), "application/json".to_owned());
-        headers.insert("user-agent".to_owned(), "stonyperms-pumpkin".to_owned());
+        let mut request = base_request(&self.config, method, path, write)?;
         if body.is_some() {
-            headers.insert("content-type".to_owned(), "application/json".to_owned());
+            request
+                .headers
+                .insert("content-type".to_owned(), "application/json".to_owned());
         }
         if let Some(actor) = actor.filter(|actor| !actor.trim().is_empty()) {
-            headers.insert("x-stonyperms-actor".to_owned(), actor.trim().to_owned());
+            request
+                .headers
+                .insert("x-stonyperms-actor".to_owned(), actor.trim().to_owned());
         }
         if let Some(etag) = if_none_match.filter(|etag| !etag.trim().is_empty()) {
-            headers.insert("if-none-match".to_owned(), etag.to_owned());
+            request
+                .headers
+                .insert("if-none-match".to_owned(), etag.to_owned());
         }
         if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
-            headers.insert("idempotency-key".to_owned(), key.trim().to_owned());
+            request
+                .headers
+                .insert("idempotency-key".to_owned(), key.trim().to_owned());
         }
-        let request = HttpRequest {
-            method,
-            url,
-            headers,
-            body: body
-                .map(|value| serde_json::to_vec(&value))
-                .transpose()
-                .map_err(|error| Error::Decode(error.to_string()))?,
-        };
+        request.body = body
+            .map(|value| serde_json::to_vec(&value))
+            .transpose()
+            .map_err(|error| Error::Decode(error.to_string()))?;
         self.transport.send(request).await
     }
 }
@@ -1176,6 +1185,49 @@ impl ParentMode {
             _ => Self::Add,
         }
     }
+}
+
+/// Builds a request for `path`, adding the tier token and the default headers.
+fn base_request(config: &Config, method: Method, path: &str, write: bool) -> Result<HttpRequest> {
+    let token = if write {
+        config.api.write_token.trim()
+    } else {
+        config.api.token.trim()
+    };
+    if token.is_empty() {
+        return Err(if write {
+            Error::WriteDisabled
+        } else {
+            Error::Config("missing StonyPerms read token".to_owned())
+        });
+    }
+    let mut headers = BTreeMap::new();
+    headers.insert("authorization".to_owned(), format!("Bearer {token}"));
+    headers.insert("accept".to_owned(), "application/json".to_owned());
+    headers.insert("user-agent".to_owned(), "stonyperms-pumpkin".to_owned());
+    Ok(HttpRequest {
+        method,
+        url: format!("{}{}", config.api.base_url, path),
+        headers,
+        body: None,
+    })
+}
+
+/// Builds the `GET /v1/events` request a [`crate::sse::SseSubscription`] opens.
+///
+/// A non-empty `last_event_id` resumes the stream through `Last-Event-ID`, so a
+/// reconnect replays the changes recorded while the connection was down.
+pub(crate) fn events_request(config: &Config, last_event_id: Option<&str>) -> Result<HttpRequest> {
+    let mut request = base_request(config, Method::GET, "/v1/events", false)?;
+    request
+        .headers
+        .insert("accept".to_owned(), "text/event-stream".to_owned());
+    if let Some(id) = last_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+        request
+            .headers
+            .insert("last-event-id".to_owned(), id.to_owned());
+    }
+    Ok(request)
 }
 
 fn decode_response<T: DeserializeOwned>(response: HttpResponse, write: bool) -> Result<T> {
