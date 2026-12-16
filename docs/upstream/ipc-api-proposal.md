@@ -7,11 +7,18 @@ PlaceholderAPI. What it does have is `pumpkin-plugin-api/wit/ipc.wit`:
 send-ipc-message: async func(recipient: plugin-id, message: list<u8>) -> result<result<ipc-message, string>>;
 ```
 
-One plugin addresses another by id, sends bytes, awaits bytes. That is a
-request/response channel and nothing more: there is no push, no subscription, and
-no way to enumerate recipients, so a caller has to know our plugin id
-(`stonyperms-pumpkin`) and we cannot proactively tell anyone that something
-changed.
+One plugin addresses another by id, sends bytes, and awaits bytes. The receiving
+side is an export, not a subscription:
+
+```wit
+export handle-ipc-message: async func(sender: plugin-id, message: ipc-message) -> result<ipc-message, string>;
+```
+
+So the host does hand us the sender's plugin name, and we can allowlist callers.
+What remains absent is push: no subscriptions, no way to enumerate recipients, so
+we cannot proactively tell anyone that something changed, and the caller must know
+our plugin id (`stonyperms-pumpkin`). Note also that the sender is *awaiting* our
+reply, so a slow handler stalls the caller.
 
 The siblings expose a typed in-process API instead — `StonyPermsBridgeAPI` with
 `ServicesManager` registration on Paper, `StonyPermsBridgeMod.api()` on Fabric,
@@ -72,7 +79,8 @@ Rules worth fixing now:
 
 ## What this cannot do, and should say so
 
-- **No push.** A caller cannot be told that a group changed. The only honest
+- **No push.** A caller cannot be told that a group changed, only refused or
+  answered, so change detection has to be polling a revision. The only honest
   answer is that they poll, so the API should include the revision number in
   every response (`"revision": 42`) so a caller can cheaply detect change.
 - **No change events.** `register-event` subscribes only to the host's closed
@@ -82,12 +90,12 @@ Rules worth fixing now:
 
 ## Open questions, before any code
 
-1. **Who may call us?** IPC has no caller identity, so we cannot tell which
-   plugin is asking, which means we cannot authorise per caller. Either every
-   plugin on the server may read everything — a real disclosure decision, since
-   snapshots contain permissions — or the surface must be config-gated
-   (`ipc.enabled`, off by default) and documented as trusted-server-only. This is
-   the one question that genuinely needs the operator's answer.
+1. **Who may call us?** `handle-ipc-message` receives `sender: plugin-id`, so this
+   is answerable with an allowlist rather than a trust assumption. Default should
+   be an empty allowlist, which means every call is refused with `forbidden`
+   naming the sender, so enabling the surface is a deliberate act of naming the
+   plugins that may read. Snapshots contain every resolved permission, so default
+   allow is not defensible.
 2. **Should writes be exposed?** A `setPermission` op would let another plugin
    write. Safer to ship read-only first and add writes only with an explicit
    allowlist.
@@ -98,6 +106,8 @@ Rules worth fixing now:
 
 ## Recommendation
 
-Ship it read-only, behind `ipc.enabled = false`, with `v`, `revision`, and the
-eight operations above. Answer the disclosure question first: without caller
-identity, "on" means every installed plugin can read the whole permission map.
+Ship it read-only, with `v`, `revision`, and the eight operations above, gated by
+an explicit allowlist of plugin ids that defaults to empty. `ipc.enabled` alone is
+not enough: consent has to name who, because the data is the whole permission map.
+A caller not on the list gets `forbidden` with its own name echoed back, which also
+makes a misconfiguration obvious.
