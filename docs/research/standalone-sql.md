@@ -416,10 +416,20 @@ then, a p3 module needs `-W component-model-async=y -W
 component-model-async-builtins=y -W component-model-async-stackful=y -W
 stack-switching=y` on older 5x builds; 51 accepted the component directly.
 
-**The only thing left unverified is Pumpkin's own preopens**, and that is now a
-small risk: Q4 already proved random-access `std::fs` (seek, `set_len`,
-`sync_all`) works inside the plugin, and SQLite reaches the filesystem through
-exactly that path. A one-off in-plugin probe is the confirmation, not a gate.
+**Pumpkin's own preopens are now verified too (2026-12-16).** The plugin was built
+with `--features sqlite`, configured with `storage_type = "sqlite"` and
+`table_prefix = "stonyperms_"`, and booted in the real Pumpkin host (which runs
+wasmtime 51.0.1). On load it created a **155,648-byte `stonyperms.db`** inside its
+`fs.write.data` preopen, containing:
+
+- all **16** Gate tables under the prefix (plus SQLite's own `sqlite_sequence`);
+- `PRAGMA journal_mode` reporting `delete`, as required — no WAL, no `-shm`;
+- `schema_meta` holding version 1 and a creation timestamp;
+- the default groups seeded (`admin` weight 100, `default` weight 0).
+
+So the whole chain is measured end to end: C toolchain, build, link, runtime
+file I/O and locking, and now the actual plugin host. Nothing about
+`storage_type = "sqlite"` remains speculative.
 
 **Q6 and Q8 answered locally, and the answers are structural.** Probes built for
 `wasm32-wasip3` show that `std::net::TcpStream::connect` and
