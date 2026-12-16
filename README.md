@@ -89,8 +89,8 @@ Records written in standalone mode carry expiry: parent links, permission nodes,
 metadata, and affixes all store the duration the temp verb passes, `unsettemp` removes
 only a temporary permission node and leaves a permanent one alone, metadata priority is
 stored and used for tie-breaking, and a record whose expiry has passed is ignored by
-evaluation. Metadata has no temp-only delete yet, so `meta unsettemp` is refused with an
-explicit message instead of
+evaluation. `unsettemp` applies to permission nodes and metadata alike, removing only an
+expiring value and leaving a permanent one in place instead of
 being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
 `/spb editor`, `/spb tree`, and `/spb applyedits` answer `Unsupported` here.
 

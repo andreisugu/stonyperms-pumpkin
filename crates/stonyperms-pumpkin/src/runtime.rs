@@ -978,15 +978,16 @@ impl Runtime {
         &self,
         id: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .unset_meta(id, key, contexts, actor)
+                .unset_meta(id, key, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.unset_meta(id, key, contexts, actor),
+            Backend::Standalone(local) => local.unset_meta_if(id, key, temp_only, contexts, actor),
         }
     }
 
@@ -1269,15 +1270,18 @@ impl Runtime {
         &self,
         name: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_unset_meta(name, key, contexts, actor)
+                .group_unset_meta(name, key, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_unset_meta(name, key, contexts, actor),
+            Backend::Standalone(local) => {
+                local.group_unset_meta_if(name, key, temp_only, contexts, actor)
+            }
         }
     }
 

@@ -544,6 +544,7 @@ pub(crate) async fn meta_unset(
     target: &str,
     key: &str,
     rest: &str,
+    temporary: bool,
 ) {
     if !context.allow_write() {
         return;
@@ -554,9 +555,9 @@ pub(crate) async fn meta_unset(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .unset_meta(&id, key, &contexts, Some(&actor))
+            .unset_meta(&id, key, temporary, &contexts, Some(&actor))
             .await;
-        let summary = format!("Unset meta '{key}'");
+        let summary = unset_summary("meta", key, temporary);
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
@@ -564,9 +565,12 @@ pub(crate) async fn meta_unset(
     }
     let result = context
         .runtime
-        .group_unset_meta(target, key, &contexts, Some(&actor))
+        .group_unset_meta(target, key, temporary, &contexts, Some(&actor))
         .await;
-    let summary = format!("Unset group '{target}' meta '{key}'");
+    let summary = format!(
+        "Unset group '{target}' {}",
+        unset_summary("meta", key, temporary)
+    );
     if report_group(context, &summary, result) {
         after_global_write(context).await;
     }
@@ -700,6 +704,15 @@ pub(crate) async fn affix_remove(
 }
 
 /// Splits a free-form value from its trailing `key=value` contexts.
+/// `meta 'key'`, marked `temporary` when the delete targets expiring values only.
+fn unset_summary(noun: &str, key: &str, temporary: bool) -> String {
+    if temporary {
+        format!("temporary {noun} '{key}'")
+    } else {
+        format!("{noun} '{key}'")
+    }
+}
+
 /// `'key'` with the expiry appended when the write is temporary.
 fn value_summary(noun: &str, key: &str, duration_seconds: i64) -> String {
     if duration_seconds > 0 {
@@ -1065,11 +1078,8 @@ async fn meta_verb(
     match action {
         "set" => meta_set(context, is_user, target, key, tail, false).await,
         "settemp" => meta_set(context, is_user, target, key, tail, true).await,
-        "unset" => meta_unset(context, is_user, target, key, tail).await,
-        "unsettemp" => context.send(format_args!(
-            "{}`unsettemp` is not supported; unset the key itself.",
-            format::ERROR
-        )),
+        "unset" => meta_unset(context, is_user, target, key, tail, false).await,
+        "unsettemp" => meta_unset(context, is_user, target, key, tail, true).await,
         other => context.send(format_args!(
             "{}Unknown meta action '{other}'",
             format::ERROR

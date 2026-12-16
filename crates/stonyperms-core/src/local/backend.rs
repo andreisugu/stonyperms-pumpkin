@@ -1273,6 +1273,56 @@ impl LocalBackend {
         })
     }
 
+    /// Mirrors `DELETE /v1/users/{id}/meta/{key}` with `tempOnly`.
+    pub fn unset_meta_if(
+        &self,
+        id: &str,
+        key: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        validate_api_contexts(contexts)?;
+        self.mutate_user(id, actor, |user| {
+            if !unset_meta_entry_if(
+                &mut user.meta,
+                &mut user.meta_entries,
+                &key,
+                contexts,
+                temp_only,
+            ) {
+                return Err(Error::api(404, "meta_not_found", "meta key does not exist"));
+            }
+            Ok(Some(format!("Unset meta '{key}'")))
+        })
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/meta/{key}` with `tempOnly`.
+    pub fn group_unset_meta_if(
+        &self,
+        name: &str,
+        key: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let key = meta_key(key)?;
+        validate_api_contexts(contexts)?;
+        self.mutate_group(name, actor, |group| {
+            if !unset_meta_entry_if(
+                &mut group.meta,
+                &mut group.meta_entries,
+                &key,
+                contexts,
+                temp_only,
+            ) {
+                return Err(Error::api(404, "meta_not_found", "meta key does not exist"));
+            }
+            Ok(Some(format!("Unset meta '{key}'")))
+        })
+    }
+
     /// Mirrors `DELETE /v1/groups/{name}/meta/{key}`.
     ///
     /// Returns a `404 meta_not_found` API error when nothing matched.
@@ -2240,6 +2290,29 @@ fn set_meta_entry(
 }
 
 /// Removes metadata matching `key` and `contexts`, reporting whether anything matched.
+/// Removes matching metadata, honouring `tempOnly`.
+///
+/// A temp-only delete skips the static map, which only ever holds permanent values, and keeps
+/// entries that carry no expiry.
+fn unset_meta_entry_if(
+    meta: &mut BTreeMap<String, String>,
+    entries: &mut Vec<MetaEntry>,
+    key: &str,
+    contexts: &BTreeMap<String, String>,
+    temp_only: bool,
+) -> bool {
+    if !temp_only {
+        return unset_meta_entry(meta, entries, key, contexts);
+    }
+    let before = entries.len();
+    entries.retain(|entry| {
+        !(entry.key.eq_ignore_ascii_case(key)
+            && (contexts.is_empty() || same_contexts(&entry.contexts, contexts))
+            && entry.expiry > 0)
+    });
+    entries.len() != before
+}
+
 fn unset_meta_entry(
     meta: &mut BTreeMap<String, String>,
     entries: &mut Vec<MetaEntry>,

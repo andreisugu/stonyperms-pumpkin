@@ -543,19 +543,23 @@ impl StonyPermsClient {
         &self,
         id: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let mut path = format!(
-            "/v1/users/{}/meta/{}",
-            percent_encode(id.trim()),
-            percent_encode(key)
-        );
-        if !contexts.is_empty() {
-            path.push('?');
-            path.push_str(&context::query_string(contexts));
-        }
-        self.write(Method::DELETE, &path, None, actor, None).await
+        let body = json!({ "tempOnly": temp_only, "contexts": contexts });
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/users/{}/meta/{}",
+                percent_encode(id.trim()),
+                percent_encode(key)
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
     }
 
     /// Adds a user prefix.
@@ -898,19 +902,23 @@ impl StonyPermsClient {
         &self,
         name: &str,
         key: &str,
+        temp_only: bool,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let mut path = format!(
-            "/v1/groups/{}/meta/{}",
-            percent_encode(name.trim()),
-            percent_encode(key)
-        );
-        if !contexts.is_empty() {
-            path.push('?');
-            path.push_str(&context::query_string(contexts));
-        }
-        self.write(Method::DELETE, &path, None, actor, None).await
+        let body = json!({ "tempOnly": temp_only, "contexts": contexts });
+        self.write(
+            Method::DELETE,
+            &format!(
+                "/v1/groups/{}/meta/{}",
+                percent_encode(name.trim()),
+                percent_encode(key)
+            ),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
     }
 
     /// Adds a group prefix.

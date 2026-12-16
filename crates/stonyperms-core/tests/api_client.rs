@@ -872,3 +872,21 @@ fn temporary_meta_and_affix_writes_send_the_duration() {
     assert_eq!(body_json(&requests[1])["durationSeconds"], 3_600);
     assert_eq!(body_json(&requests[1])["value"], "&6[GOLD] ");
 }
+
+#[test]
+fn temp_only_meta_delete_sends_the_flag() {
+    let transport = MockTransport::new(vec![response_with(
+        200,
+        r#"{"revision":9}"#,
+        &[("x-stonyperms-revision", "9")],
+    )]);
+    let client = StonyPermsClient::new(transport.clone(), write_config());
+
+    block_on(client.unset_meta(UUID, "rank", true, &contexts(&[]), Some("Console")))
+        .expect("temp-only meta delete must decode");
+
+    let request = transport.only_request();
+    assert_eq!(request.method.as_str(), "DELETE");
+    assert_eq!(request.url, format!("{BASE_URL}/v1/users/{UUID}/meta/rank"));
+    assert_eq!(body_json(&request)["tempOnly"], true);
+}
