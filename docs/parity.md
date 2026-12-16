@@ -75,29 +75,28 @@ implemented here | **N/A** no equivalent on Pumpkin.
    task stops the host's tick loop: command dispatch dies while the stream is
    open. Propagation therefore stays at one polling cycle (`refresh_seconds`)
    until the host can await such a task cooperatively.
-2. **The write client cannot express every temporary form.** Standalone storage now
-   models expiry for permission nodes, parent links, metadata, and affixes, and honours
-   metadata priority, so `parent addtemp` and `parent accumulate` work in both modes.
-   `StonyPermsClient` still has no duration field on the permission, metadata, and affix
-   routes, so those verbs answer with an explicit refusal rather than dropping the
-   duration. Bridge mode is unaffected.
-3. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
+2. **Standalone SQL is absent, by construction.** A `wasm32-wasip3` component has
    no sockets and cannot link a C SQLite, so `storage_type` other than `json` is
    rejected in both modes.
-4. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
+3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-5. **The write gate is a config flag.** `api.write_enabled` plus a distinct write
+4. **The write gate is a config flag.** `api.write_enabled` plus a distinct write
    token guard mutations. The bridge also checks a `stonyperms.bridge.write` node
    per sender; a Pumpkin console may have no player behind it, so the adapter
    keeps the config-level gate and documents it.
-6. **Track assignment needs Gate.** `parent settrack` and `parent cleartrack` call
+5. **Track assignment needs Gate.** `parent settrack` and `parent cleartrack` call
    the `/v1/{users,groups}/{id}/tracks/{track}` routes; the local backend has no
    track-assignment model, so standalone answers `Unsupported` and points at
    `promote`, `demote`, and a plain parent write instead.
-7. **No `export` or `import`.** Gate's export and import are file-based and there is
-   no command path to them yet. `bulkupdate` is wired in bridge mode; a local backend
-   has no equivalent, so standalone answers `Unsupported`.
+6. **`bulkupdate` needs Gate.** The console command previews and applies through
+   `POST /v1/bulkupdate`; a local store has no equivalent sweep, so standalone
+   answers `Unsupported` and points at StonyPermsWeb.
+7. **No `export` or `import`.** Gate's export and import are file-based and there
+   is no command path to them yet.
+8. **No placeholder or third-party API surface.** Pumpkin has no PlaceholderAPI,
+   and the plugin does not publish a service other plugins can consume.
+
 ## What is genuinely at parity
 
 - **Evaluation**: the same snapshots, resolved with Gate's own source and
