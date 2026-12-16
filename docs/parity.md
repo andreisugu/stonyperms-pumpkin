@@ -34,7 +34,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Evaluation semantics | Snapshot-ordered resolver; spec sections 3-7 | Snapshot-ordered resolver; spec sections 3-7 | **Yes** — same ordering rules |
 | Undefined nodes | Event left untouched -> Pumpkin default | Node not attached -> server default | **Yes** |
 | Explicit denials (`false`) | Applied | Applied | **Yes** |
-| Contexts sent | `server`, `world`, static `chat.contexts` | `server`, `world`, configurable contexts | **Partial** — no per-world or per-region config blocks |
+| Contexts sent | `server` from config, `world` per player, plus static `chat.contexts` | `server` from `server-name`; callers pass whatever else they need | **Yes** — this adapter sends at least what the bridge sends (`StonyPermsClient.java:174` sends `server` alone) and additionally derives `world` per player, so it is not behind. Neither sibling has per-world or per-region config blocks, so there is nothing to match there |
 | Context bounds | 16 entries, key <=32 chars, value <=128 bytes | Same Gate API bounds | **Yes** |
 | Offline players | `check`/`refresh` resolve a stored UUID or name through the API | Fabric answers offline checks from cached snapshots | **Partial** — diagnostics only, no offline check hook |
 | Periodic refresh | 30s repeating task, per-context batching | `refresh-seconds` (30) polling | **Yes** |
