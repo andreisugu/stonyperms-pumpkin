@@ -2,7 +2,7 @@
 
 This specification defines the authoritative behavior shared between:
 - **Go reference implementation:** `gate-stonyperms` (`model`, `engine`, `storage`, `manager`)
-- **Java standalone implementation:** `stonyperms-bridge:core` (`Node`, `LocalPermissionEngine`, `JsonLocalStorage`, `LocalPermissionManager`, `PortableWebCodec`)
+- **Java standalone implementation:** `stonyperms-java:core` (`Node`, `LocalPermissionEngine`, `JsonLocalStorage`, `LocalPermissionManager`, `PortableWebCodec`)
 
 Any behavioral change to permission evaluation, inheritance, contexts, expiration, affixes,
 metadata, mutations, JSON storage layout, or `sp1_` portable web payloads MUST update this
@@ -166,7 +166,7 @@ Iterate user `(metaEntries, meta)` first, then each group in `ResolveInheritedGr
 
 ## 10. Canonical Relational SQL Schema (v1)
 
-Both `gate-stonyperms` (`storage/sql.go`) and `stonyperms-bridge` (`local/SqlLocalStorage.java`) implement
+Both `gate-stonyperms` (`storage/sql.go`) and `stonyperms-java` (`local/SqlLocalStorage.java`) implement
 this shared normalized schema across **SQLite**, **MySQL / MariaDB**, and **PostgreSQL**, enabling
 cross-engine and cross-language portability alongside the `"json"` flat-file backend.
 
