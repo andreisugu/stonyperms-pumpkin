@@ -1,4 +1,4 @@
-//! Scoped HTTP client for the Gate StonyPerms API.
+//! Scoped HTTP client for the StonyPerms Gate API.
 //!
 //! The client is transport-agnostic: the Pumpkin adapter supplies a
 //! `wasi:http` implementation, while tests use an in-memory transport.

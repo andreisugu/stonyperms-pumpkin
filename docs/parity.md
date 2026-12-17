@@ -116,7 +116,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 2. **SQLite is implemented behind a feature; the network databases stay impossible.**
    `storage_type = "sqlite"` writes Gate's relational schema — the same 16
    prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`
-   encoding that `gate-stonyperms/storage/sql.go` and the Java `SqlLocalStorage`
+   encoding that `stonyperms-gate/storage/sql.go` and the Java `SqlLocalStorage`
    emit — so Gate and `stonyperms-java` can open the file this plugin wrote.
    The store is opened with `journal_mode=DELETE` and `locking_mode=NORMAL`
    (never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not

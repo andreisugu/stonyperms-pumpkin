@@ -22,7 +22,7 @@
 //! | `GET /v1/logs` | [`LocalBackend::logs`] |
 //!
 //! Validation, status codes, error codes, audit entry kinds and actions, weight ordering, and
-//! the `409 track_conflict` progression rules follow the Go manager in `gate-stonyperms`.
+//! the `409 track_conflict` progression rules follow the Go manager in `stonyperms-gate`.
 //!
 //! Write helpers take a duration, not an absolute expiry: `duration_seconds <= 0` stores a
 //! permanent record (`expiry = 0`), anything positive stores `now + duration_seconds`, the

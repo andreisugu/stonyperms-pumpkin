@@ -2,7 +2,7 @@
 
 Most of the suite runs with `cargo test --workspace`, and `cargo test --workspace --features
 sqlite` adds the store that compiles SQLite. Two properties are not reachable from Rust at
-all: that `gate-stonyperms`, the Go reference implementation, can still read what this
+all: that `stonyperms-gate`, the Go reference implementation, can still read what this
 repository writes, which `scripts/interop-check.sh` checks; and that the component loads and
 answers inside a real Pumpkin host, which `scripts/live-check.sh` checks.
 
@@ -46,10 +46,10 @@ beyond the stored records; that is `spec/`'s job.
 ## Running it locally
 
 ```sh
-GATE_DIR=/path/to/gate-stonyperms ./scripts/interop-check.sh --require
+GATE_DIR=/path/to/stonyperms-gate ./scripts/interop-check.sh --require
 ```
 
-`GATE_DIR` defaults to `../gate-stonyperms` next to this repository. Go is taken from `PATH`,
+`GATE_DIR` defaults to `../stonyperms-gate` next to this repository. Go is taken from `PATH`,
 or from `$HOME/go-1.26.9/bin/go`. The script builds both fixtures in a temporary directory,
 builds the checker with a scratch `go.mod` that rewrites the `replace` directive to
 `GATE_DIR`, and removes everything on exit, so repeated runs are safe and the worktree is
@@ -60,15 +60,15 @@ never modified.
 Without Go or without the checkout, the script prints what is missing and exits 0:
 
 ```text
-interop-check: SKIPPED - missing the gate-stonyperms checkout at /src/gate-stonyperms
+interop-check: SKIPPED - missing the stonyperms-gate checkout at /src/stonyperms-gate
 ```
 
 That keeps a Rust-only machine from being blocked by a prerequisite it does not need. A
 missing directory is treated as absent even when it exists, because presence means the
-directory holds a `go.mod` declaring `module github.com/andreisugu/gate-stonyperms`.
+directory holds a `go.mod` declaring `module github.com/andreisugu/stonyperms-gate`.
 
 CI passes `--require`, which turns the same condition into a failure. The `interop` job in
-`.github/workflows/ci.yml` clones `andreisugu/gate-stonyperms` and reads the Go version from
+`.github/workflows/ci.yml` clones `andreisugu/stonyperms-gate` and reads the Go version from
 its `go.mod` with `actions/setup-go`, so no version is pinned twice and no secret is needed.
 The job neither needs nor is needed by the build jobs: a Gate-side change fails this check
 alone, and nothing it does gates a release artifact.

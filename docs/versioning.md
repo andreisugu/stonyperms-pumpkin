@@ -1,6 +1,6 @@
 # Versioning
 
-`stonyperms-pumpkin`, `gate-stonyperms` and `stonyperms-java` ship as one family: one release
+`stonyperms-pumpkin`, `stonyperms-gate` and `stonyperms-java` ship as one family: one release
 names the same version in all three repositories. The tag is that number, and nothing else is:
 no `VERSION` file, no manifest version to edit, no copy that can fall out of step. The current
 release is the tag `v0.4.0`.
@@ -55,10 +55,10 @@ shallow clone as an error instead of an untagged build.
 
 ## Why Gate's version is not derived this way
 
-`gate-stonyperms` is a library compiled into someone else's Gate binary, so no linker flag of
+`stonyperms-gate` is a library compiled into someone else's Gate binary, so no linker flag of
 ours reaches it: it reports the version the consumer pinned, read at runtime from the build's
 own metadata, and a working copy reports `(devel)`. Its
-[`docs/versioning.md`](https://github.com/andreisugu/gate-stonyperms/blob/main/docs/versioning.md)
+[`docs/versioning.md`](https://github.com/andreisugu/stonyperms-gate/blob/main/docs/versioning.md)
 explains why. This repository produces a file that people install, so its build can name
 itself.
 
@@ -86,7 +86,7 @@ replace it:
 The version is not bumped; it is tagged, in all three repositories, identically:
 
 ```bash
-# in each of stonyperms-pumpkin, stonyperms-java, gate-stonyperms
+# in each of stonyperms-pumpkin, stonyperms-java, stonyperms-gate
 git tag -a v0.4.0 -m 'StonyPerms v0.4.0'
 git push origin v0.4.0
 ```
@@ -118,9 +118,9 @@ release ever needs both, it is `release.yml` that has to learn to build the seco
 nightly that has to stop.
 
 The other two repositories follow the same pattern: `stonyperms-java` publishes one jar per
-module, and `gate-stonyperms` publishes a release with no asset at all because it is a Go plugin
+module, and `stonyperms-gate` publishes a release with no asset at all because it is a Go plugin
 compiled into Gate rather than installed as a file. Its
-[`docs/versioning.md`](https://github.com/andreisugu/gate-stonyperms/blob/main/docs/versioning.md)
+[`docs/versioning.md`](https://github.com/andreisugu/stonyperms-gate/blob/main/docs/versioning.md)
 says why, and that is the one place the family deliberately differs.
 
 ### Cutting a versioned release

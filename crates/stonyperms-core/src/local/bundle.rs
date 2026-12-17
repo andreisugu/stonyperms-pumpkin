@@ -1,7 +1,7 @@
 //! Gate's portable export bundle, read and written by `/stonyperms export` and
 //! `/stonyperms import`.
 //!
-//! The document is exactly `manager.ExportBundle` from `gate-stonyperms/manager/bulk_ops.go`,
+//! The document is exactly `manager.ExportBundle` from `stonyperms-gate/manager/bulk_ops.go`,
 //! so a backup moves between Gate, the Java bridge, and this adapter without a conversion
 //! step:
 //!
@@ -117,7 +117,7 @@ pub struct ImportSummary {
 
 /// Resolves the export file `raw_name` inside `dir`, plus whether it is gzipped.
 ///
-/// Mirrors `resolveSafeExportPath` in `gate-stonyperms/manager/bulk_ops.go`. Writing appends
+/// Mirrors `resolveSafeExportPath` in `stonyperms-gate/manager/bulk_ops.go`. Writing appends
 /// `.json` unless the name already ends in `.json` or `.gz`; reading tries the name itself,
 /// then `<name>.json`, then `<name>.json.gz`, and fails when none of them exists.
 pub fn resolve_export_path(dir: &Path, raw_name: &str, for_write: bool) -> Result<(PathBuf, bool)> {

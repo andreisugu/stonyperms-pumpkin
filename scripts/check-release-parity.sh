@@ -3,7 +3,7 @@
 # check-release-parity.sh - all three StonyPerms repositories carry one tag, or a release
 # stops here.
 #
-# gate-stonyperms, stonyperms-pumpkin and stonyperms-java are released as a family: v0.4.0
+# stonyperms-gate, stonyperms-pumpkin and stonyperms-java are released as a family: v0.4.0
 # names a release in all three. Nothing stores that number any more - each build derives it
 # from its own tag - so the moment agreement can be checked is release time, and this is what
 # checks it. The three tags are pushed together and then verified here.
@@ -20,7 +20,7 @@
 # 0: a release must not fail because a laptop was offline, and the same check runs on a
 # connected host before the release is announced.
 #
-# --local never touches the network: it reads refs/tags/<tag> in ../gate-stonyperms,
+# --local never touches the network: it reads refs/tags/<tag> in ../stonyperms-gate,
 # ../stonyperms-pumpkin and ../stonyperms-java, so a release can be assembled on a
 # workstation before anything is pushed.
 #
@@ -34,7 +34,7 @@
 set -euo pipefail
 
 ORGANISATION=andreisugu
-REPOSITORIES=(gate-stonyperms stonyperms-pumpkin stonyperms-java)
+REPOSITORIES=(stonyperms-gate stonyperms-pumpkin stonyperms-java)
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
 MODE=remote
@@ -44,7 +44,7 @@ usage() {
     cat <<'USAGE'
 usage: scripts/check-release-parity.sh [--local] <tag>
 
-Checks that gate-stonyperms, stonyperms-pumpkin and stonyperms-java all carry <tag>, and
+Checks that stonyperms-gate, stonyperms-pumpkin and stonyperms-java all carry <tag>, and
 names every repository that does not.
 
   (no flag)    ask the GitHub API, which is what a pushed release is checked against

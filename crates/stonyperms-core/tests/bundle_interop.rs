@@ -5,7 +5,7 @@
 //! - a file written in Gate's `manager.ExportBundle` shape (the fixture) imports into the
 //!   local store, with every optional field landing where Gate puts it;
 //! - a bundle this crate writes is asserted on the raw `serde_json` value, key by key,
-//!   against the json tags in `gate-stonyperms/model/*.go`. A round trip through our own
+//!   against the json tags in `stonyperms-gate/model/*.go`. A round trip through our own
 //!   structs would pass even with the wrong field names, so the assertions below read the
 //!   document as JSON rather than through [`ExportBundle`].
 
@@ -40,7 +40,7 @@ const BUNDLE_KEYS: [&str; 6] = [
     "users",
 ];
 
-/// `model.Group` json tags from `gate-stonyperms/model/group.go`.
+/// `model.Group` json tags from `stonyperms-gate/model/group.go`.
 const GROUP_KEYS: [&str; 9] = [
     "name",
     "displayName",
@@ -53,22 +53,22 @@ const GROUP_KEYS: [&str; 9] = [
     "suffixes",
 ];
 
-/// `model.Node` json tags from `gate-stonyperms/model/node.go`.
+/// `model.Node` json tags from `stonyperms-gate/model/node.go`.
 const NODE_KEYS: [&str; 4] = ["key", "value", "expiry", "contexts"];
 
-/// `model.Inheritance` json tags from `gate-stonyperms/model/inheritance.go`.
+/// `model.Inheritance` json tags from `stonyperms-gate/model/inheritance.go`.
 const INHERITANCE_KEYS: [&str; 3] = ["group", "expiry", "contexts"];
 
-/// `model.MetaEntry` json tags from `gate-stonyperms/model/affix_meta.go`.
+/// `model.MetaEntry` json tags from `stonyperms-gate/model/affix_meta.go`.
 const META_ENTRY_KEYS: [&str; 5] = ["key", "value", "priority", "expiry", "contexts"];
 
-/// `model.PriorityMeta` json tags from `gate-stonyperms/model/node.go`.
+/// `model.PriorityMeta` json tags from `stonyperms-gate/model/node.go`.
 const AFFIX_KEYS: [&str; 4] = ["priority", "value", "expiry", "contexts"];
 
-/// `model.Track` json tags from `gate-stonyperms/model/track.go`.
+/// `model.Track` json tags from `stonyperms-gate/model/track.go`.
 const TRACK_KEYS: [&str; 2] = ["name", "groups"];
 
-/// `model.User` json tags from `gate-stonyperms/model/user.go`.
+/// `model.User` json tags from `stonyperms-gate/model/user.go`.
 const USER_KEYS: [&str; 9] = [
     "uuid",
     "username",

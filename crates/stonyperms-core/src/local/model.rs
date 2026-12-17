@@ -1,7 +1,7 @@
-//! Stored flat-file records shared with `gate-stonyperms` and `stonyperms-java`.
+//! Stored flat-file records shared with `stonyperms-gate` and `stonyperms-java`.
 //!
 //! Field order, `camelCase` names, and omit-empty behaviour mirror the Go structs in
-//! `gate-stonyperms/model`, so records written by this crate stay byte-compatible with the
+//! `stonyperms-gate/model`, so records written by this crate stay byte-compatible with the
 //! canonical JSON backend described in `spec/SPEC.md` section 8.
 
 use std::collections::BTreeMap;

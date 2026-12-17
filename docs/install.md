@@ -10,7 +10,7 @@ It answers Pumpkin permission checks from a Gate snapshot cache and adds a
 | :--- | :--- |
 | Pumpkin server | A build with the WASM plugin host (see the range in the project `README.md`) |
 | Component target | `wasm32-wasip3` — the released `.wasm` is built for it |
-| Gate proxy | [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) with the scoped read API enabled |
+| Gate proxy | [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) with the scoped read API enabled |
 | Network | Outbound HTTP from the Pumpkin host to the Gate API (`http.outbound`) |
 | Disk | Read access to the plugin data folder (`fs.read.data`), write access for the config (`fs.write.data`) |
 
@@ -108,14 +108,14 @@ The adapter is a read-tier client. Issue a dedicated token on the Gate host and
 treat it as a secret:
 
 ```bash
-# On the Gate host, next to the gate-stonyperms config.
+# On the Gate host, next to the stonyperms-gate config.
 umask 077
 head -c 32 /dev/urandom | base64 | tr -d '\n' > config/stonyperms-api.token
 chmod 600 config/stonyperms-api.token
 ```
 
 Then enable the scoped read API in the Gate plugin config (see the
-`gate-stonyperms` documentation for the exact key names) and copy the token to
+`stonyperms-gate` documentation for the exact key names) and copy the token to
 the Pumpkin host:
 
 ```bash

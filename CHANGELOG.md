@@ -4,7 +4,7 @@ All notable changes to `stonyperms-pumpkin`. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version is the tag:
 `0.4.0` on `v0.4.0`, `0.4.0-dev.N+g<sha>` after it. The three StonyPerms repositories are
 released together, so a version here names the same release in
-[`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) and
+[`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) and
 [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java). See
 [`docs/versioning.md`](docs/versioning.md).
 

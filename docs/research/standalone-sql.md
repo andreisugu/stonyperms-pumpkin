@@ -104,7 +104,7 @@ database file or connection itself — from inside a WebAssembly component.
 
 ## 3. The schema (verbatim, the compatibility contract)
 
-20 statements. This is the exact DDL from `gate-stonyperms/storage/sql.go`,
+20 statements. This is the exact DDL from `stonyperms-gate/storage/sql.go`,
 `SchemaVersion = 1`. `%s` are Go `fmt` substitutions: a table prefix, a column
 type (`BOOLEAN` vs `TINYINT(1)` vs `SMALLINT` depending on dialect), and a
 per-dialect suffix (engine/charset for MySQL, nothing elsewhere). Any
@@ -431,7 +431,7 @@ So the whole chain is measured end to end: C toolchain, build, link, runtime
 file I/O and locking, and now the actual plugin host.
 
 **And Gate's own code reads the file (2026-12-16).** With Go 1.26.9 installed,
-`gate-stonyperms`'s own `storage.NewSQLStorage` plus `manager.New` were pointed at
+`stonyperms-gate`'s own `storage.NewSQLStorage` plus `manager.New` were pointed at
 the database the plugin had written, using `TablePrefix: "stonyperms_"`:
 
 ```

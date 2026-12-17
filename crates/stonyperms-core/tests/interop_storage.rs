@@ -1,7 +1,7 @@
 //! Loads `spec/conformance/interop_storage` with the standalone backend and verifies the
 //! canonical values, snapshots, checks, and on-disk byte layout.
 //!
-//! Mirrors `gate-stonyperms/manager/conformance_test.go::TestSpecConformanceInteropStorage`:
+//! Mirrors `stonyperms-gate/manager/conformance_test.go::TestSpecConformanceInteropStorage`:
 //! the fixture is copied into a temporary directory first so the repository files are never
 //! touched.
 

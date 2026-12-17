@@ -3,7 +3,7 @@
 `stonyperms-pumpkin` is the StonyPerms adapter for
 [PumpkinMC](https://github.com/Pumpkin-MC/Pumpkin), compiled to a WebAssembly component. The
 other two members of the family are
-[`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms), the Go reference
+[`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate), the Go reference
 implementation this one mirrors, and [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java).
 
 ## Requirements
@@ -18,7 +18,7 @@ Three checks need more, and each one skips cleanly when what it needs is absent:
 
 | Check | Needs |
 | :--- | :--- |
-| `scripts/interop-check.sh` | Go 1.26.x and a `gate-stonyperms` checkout (`GATE_DIR`, defaulting to `../gate-stonyperms`) |
+| `scripts/interop-check.sh` | Go 1.26.x and a `stonyperms-gate` checkout (`GATE_DIR`, defaulting to `../stonyperms-gate`) |
 | `scripts/live-check.sh` | the Pumpkin release binary at `.test/pumpkin` (or `PUMPKIN_BIN`), a server directory, and `script` from util-linux, because Pumpkin's console reads a TTY |
 | the `sqlite` feature's wasm build | wasi-sdk 35 or newer, at `$HOME/wasi-sdk-35` by default |
 
@@ -44,7 +44,7 @@ The component lands at `target/wasm32-wasip3/release/stonyperms_pumpkin.wasm`. `
 --workspace` runs on the host target, not in wasm, so the suite never needs a host binary.
 
 `(cd spec && sha256sum -c SHA256SUMS)` is not a formality: `spec/` is shared byte for byte with
-the other two repositories and is canonical in `gate-stonyperms`.
+the other two repositories and is canonical in `stonyperms-gate`.
 `scripts/sync-spec.sh` mirrors it here and regenerates `spec/SHA256SUMS`, so update the
 checksums with that script rather than by hand.
 
@@ -59,7 +59,7 @@ checksums with that script rather than by hand.
 | `lint` | `cargo fmt --all -- --check`, then `cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings`, after checking `rust-toolchain.toml` matches the workflow's pin |
 | `shell` | `shellcheck scripts/*.sh` |
 | `test` | `cargo test --workspace --locked` |
-| `interop` | `GATE_DIR=<a gate-stonyperms clone> ./scripts/interop-check.sh --require` |
+| `interop` | `GATE_DIR=<a stonyperms-gate clone> ./scripts/interop-check.sh --require` |
 | `sqlite` | `cargo test --workspace --features sqlite --locked`, clippy with `--features sqlite`, then the wasm build with `--features sqlite` and wasi-sdk's `clang` |
 | `wasm` | `cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3`, and it asserts the `.wasm` is non-empty |
 | `nightly` | publishes the rolling `nightly` prerelease from a green `main` build; there is nothing to run locally |
@@ -67,9 +67,9 @@ checksums with that script rather than by hand.
 The two checks that need more than a toolchain:
 
 ```bash
-# Needs Go and a gate-stonyperms checkout. --require turns a missing prerequisite
+# Needs Go and a stonyperms-gate checkout. --require turns a missing prerequisite
 # into a failure, which is what CI passes; without it the script skips and exits 0.
-GATE_DIR=../gate-stonyperms ./scripts/interop-check.sh --require
+GATE_DIR=../stonyperms-gate ./scripts/interop-check.sh --require
 
 # Boots the real Pumpkin host. Needs .test/pumpkin, .test/server and `script`;
 # without them it skips and exits 0. --mode and --storage pick what is exercised,
@@ -111,7 +111,7 @@ is not part of it.
   history, so editing it by hand creates a second record that goes stale.
 - **The spec, if you touched it.** A change to the data model, the export bundle or the SQLite
   schema is a change to what the other two speak, and `spec/` is canonical in
-  `gate-stonyperms`: open the sibling pull request, or say in the description what the other two
+  `stonyperms-gate`: open the sibling pull request, or say in the description what the other two
   will need.
 - **No secrets, and no logs that still contain them.** Tokens are the one thing this repository
   handles that must never appear in a diff.

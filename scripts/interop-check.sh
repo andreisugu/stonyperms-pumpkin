@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# interop-check.sh - prove that gate-stonyperms can read what this repository writes.
+# interop-check.sh - prove that stonyperms-gate can read what this repository writes.
 #
 # Two interchange formats are checked against the Go reference implementation, not against
 # our own reading of it:
@@ -12,7 +12,7 @@
 #
 # The fixtures come from two examples in this crate, so the bytes checked are the bytes the
 # export and storage code paths actually produce. interop/ compiles against a checkout of
-# gate-stonyperms and prints one record per line; every value asserted below appears in that
+# stonyperms-gate and prints one record per line; every value asserted below appears in that
 # output, and diff reports exactly which record differed otherwise.
 #
 # Usage:
@@ -20,7 +20,7 @@
 #   ./scripts/interop-check.sh --require  check, and fail when a prerequisite is missing
 #
 # Environment:
-#   GATE_DIR  gate-stonyperms checkout. Defaults to ../gate-stonyperms next to this repo.
+#   GATE_DIR  stonyperms-gate checkout. Defaults to ../stonyperms-gate next to this repo.
 #
 # Go is taken from PATH, or from ~/go-1.26.9/bin/go. Without the Go toolchain or the
 # sibling checkout the script prints why it skipped and exits 0, so a machine that only wants
@@ -34,24 +34,24 @@ set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # dirname rather than ../ so the default path prints without a .. in it.
-GATE_DIR=${GATE_DIR:-$(dirname "$REPO_ROOT")/gate-stonyperms}
+GATE_DIR=${GATE_DIR:-$(dirname "$REPO_ROOT")/stonyperms-gate}
 REQUIRE=0
 
 usage() {
     cat <<'USAGE'
 usage: scripts/interop-check.sh [--require]
 
-Checks that gate-stonyperms reads what this repository writes:
+Checks that stonyperms-gate reads what this repository writes:
   - an export bundle, plain and .json.gz, through Gate's manager.ImportFromFile
   - a SQLite database through Gate's storage.NewSQLStorage + manager.New
 
 Options:
-  --require   fail when the Go toolchain or the gate-stonyperms checkout is missing,
+  --require   fail when the Go toolchain or the stonyperms-gate checkout is missing,
               instead of skipping with exit status 0
   -h, --help  show this message
 
 Environment:
-  GATE_DIR    gate-stonyperms checkout. Defaults to ../gate-stonyperms.
+  GATE_DIR    stonyperms-gate checkout. Defaults to ../stonyperms-gate.
 
 Go comes from PATH, or from ~/go-1.26.9/bin/go.
 Exit status: 0 passed or skipped, 1 failed (including a skip with --require), 2 bad usage.
@@ -88,7 +88,7 @@ fi
 # instead of the failure arriving as a Go resolver error.
 GATE_PRESENT=0
 if [ -f "$GATE_DIR/go.mod" ] &&
-    grep -qF 'module github.com/andreisugu/gate-stonyperms' "$GATE_DIR/go.mod"; then
+    grep -qF 'module github.com/andreisugu/stonyperms-gate' "$GATE_DIR/go.mod"; then
     GATE_PRESENT=1
 fi
 
@@ -100,14 +100,14 @@ if [ "$GATE_PRESENT" -eq 0 ]; then
     if [ -n "$MISSING" ]; then
         MISSING="$MISSING and "
     fi
-    MISSING="${MISSING}the gate-stonyperms checkout at $GATE_DIR"
+    MISSING="${MISSING}the stonyperms-gate checkout at $GATE_DIR"
 fi
 
 if [ -n "$MISSING" ]; then
     if [ "$REQUIRE" -eq 1 ]; then
         {
             printf 'interop-check: FAILED - cannot run, missing %s\n' "$MISSING"
-            printf '  install Go and clone https://github.com/andreisugu/gate-stonyperms, or set GATE_DIR.\n'
+            printf '  install Go and clone https://github.com/andreisugu/stonyperms-gate, or set GATE_DIR.\n'
         } >&2
         exit 1
     fi
@@ -131,7 +131,7 @@ EXPORT_GZIP=$WORK_DIR/export.json.gz
 DATABASE=$WORK_DIR/fixture.db
 CHECKER=$WORK_DIR/interop-check
 
-printf 'interop-check: gate-stonyperms at %s\n' "$GATE_DIR"
+printf 'interop-check: stonyperms-gate at %s\n' "$GATE_DIR"
 printf 'interop-check: go at %s\n' "$GO_BIN"
 
 # --- fixtures ----------------------------------------------------------------------------
@@ -158,7 +158,7 @@ done
 
 # --- checker -----------------------------------------------------------------------------
 #
-# interop/go.mod replaces gate-stonyperms with ../gate-stonyperms, which is the layout a
+# interop/go.mod replaces stonyperms-gate with ../stonyperms-gate, which is the layout a
 # sibling clone has. GATE_DIR may point anywhere, so the replace is rewritten into a scratch
 # go.mod and passed with -modfile: the repository file is never edited, and -mod=mod lets the
 # scratch copy pick up sums for a Gate commit this repo has not been built against yet.
@@ -166,8 +166,8 @@ done
 printf 'interop-check: building the checker\n'
 MODFILE=$WORK_DIR/go.mod
 awk -v target="$GATE_DIR" '
-    $1 == "replace" && $2 == "github.com/andreisugu/gate-stonyperms" {
-        print "replace github.com/andreisugu/gate-stonyperms => " target
+    $1 == "replace" && $2 == "github.com/andreisugu/stonyperms-gate" {
+        print "replace github.com/andreisugu/stonyperms-gate => " target
         next
     }
     { print }
@@ -252,7 +252,7 @@ sed 's/^/  /' "$WORK_DIR/import-plain.raw"
 expect "import summary of export.json" "$WORK_DIR/import.expected" "$WORK_DIR/import-plain.actual"
 
 # .json.gz is a separate code path on both sides: gzip on write here, gzip.NewReader on read
-# in gate-stonyperms/manager/bulk_ops.go.
+# in stonyperms-gate/manager/bulk_ops.go.
 printf 'interop-check: Gate importing %s\n' "$EXPORT_GZIP"
 run_checker "Gate's ImportFromFile rejected $EXPORT_GZIP" \
     "$WORK_DIR/import-gzip" import "$EXPORT_GZIP"

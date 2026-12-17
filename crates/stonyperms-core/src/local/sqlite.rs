@@ -1,6 +1,6 @@
 //! SQLite storage on Gate's relational schema (`storage_type = "sqlite"`).
 //!
-//! This is the same database file Gate (`gate-stonyperms/storage/sql.go`) and the Java
+//! This is the same database file Gate (`stonyperms-gate/storage/sql.go`) and the Java
 //! bridge (`SqlLocalStorage.java`) open: 16 base tables named `schema_meta`, `groups`,
 //! `group_*`, `users`, `user_*`, `tracks`, `track_groups`, and `logs`, each behind the same
 //! table prefix, with the same columns, keys, and context encoding (`{}` or a compact JSON
@@ -1310,7 +1310,7 @@ fn storage_error(action: &str, error: rusqlite::Error) -> Error {
 
 /// Returns Gate's 20 schema statements for SQLite, with `prefix` substituted.
 ///
-/// The text is `ddlStatements` from `gate-stonyperms/storage/sql.go` for `DialectSQLite`,
+/// The text is `ddlStatements` from `stonyperms-gate/storage/sql.go` for `DialectSQLite`,
 /// copied statement for statement: `BOOLEAN` values, `INTEGER PRIMARY KEY AUTOINCREMENT`
 /// log ids, no per-column collation, no table suffix, and the four indexes emitted by the
 /// non-MySQL branch.

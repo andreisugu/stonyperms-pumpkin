@@ -1,6 +1,6 @@
 //! HTTP client contract tests driven by an in-memory [`Transport`].
 //!
-//! These tests pin the client to `docs/http-api.md` in `gate-stonyperms`: the
+//! These tests pin the client to `docs/http-api.md` in `stonyperms-gate`: the
 //! request line, headers, encoding, error envelope mapping, and the write-tier
 //! fail-closed rules.
 

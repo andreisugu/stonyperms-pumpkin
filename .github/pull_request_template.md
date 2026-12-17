@@ -18,7 +18,7 @@
 When the change reaches a store, a bridge call or the command tree in a live host, also say
 what you ran and what it printed:
 
-- [ ] `GATE_DIR=../gate-stonyperms ./scripts/interop-check.sh --require`
+- [ ] `GATE_DIR=../stonyperms-gate ./scripts/interop-check.sh --require`
 - [ ] `./scripts/live-check.sh`
 
 If a box cannot be ticked, say which and why in the space below. Reviewers would rather read
@@ -26,7 +26,7 @@ If a box cannot be ticked, say which and why in the space below. Reviewers would
 
 ## Does it touch the rest of the family
 
-`spec/` is canonical in [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms), and
+`spec/` is canonical in [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate), and
 what this adapter writes is what Gate is expected to read and what
 [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) mirrors.
 

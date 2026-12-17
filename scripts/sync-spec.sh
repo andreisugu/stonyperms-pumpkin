@@ -2,18 +2,18 @@
 #
 # sync-spec.sh - mirror the canonical StonyPerms spec into this repository.
 #
-# The conformance fixtures in spec/ are shared verbatim with gate-stonyperms
+# The conformance fixtures in spec/ are shared verbatim with stonyperms-gate
 # (Go reference implementation) and stonyperms-java (Java standalone). This
 # script copies the canonical directory, rebuilds spec/SHA256SUMS, and verifies
 # the result. CI re-verifies the checksums on every push.
 #
 # Usage (from anywhere; paths are resolved from the repository root):
 #   ./scripts/sync-spec.sh
-#   STONYPERMS_SPEC_SOURCE=/path/to/gate-stonyperms/spec ./scripts/sync-spec.sh
+#   STONYPERMS_SPEC_SOURCE=/path/to/stonyperms-gate/spec ./scripts/sync-spec.sh
 #
 # Environment:
 #   STONYPERMS_SPEC_SOURCE  Source spec directory. Defaults to
-#                           /home/restlessstone/Projects/gate-stonyperms/spec.
+#                           /home/restlessstone/Projects/stonyperms-gate/spec.
 #
 # The upstream SHA256SUMS is never copied: it is regenerated locally so the
 # entries stay relative to spec/ and independent of the source checkout path.
@@ -21,7 +21,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SOURCE_DIR=${STONYPERMS_SPEC_SOURCE:-/home/restlessstone/Projects/gate-stonyperms/spec}
+SOURCE_DIR=${STONYPERMS_SPEC_SOURCE:-/home/restlessstone/Projects/stonyperms-gate/spec}
 TARGET_DIR="$REPO_ROOT/spec"
 CHECKSUMS="SHA256SUMS"
 

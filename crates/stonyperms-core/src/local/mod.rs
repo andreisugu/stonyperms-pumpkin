@@ -1,6 +1,6 @@
 //! Standalone local mode: canonical storage and the Gate permission engine.
 //!
-//! The modules mirror the reference implementation in `gate-stonyperms`:
+//! The modules mirror the reference implementation in `stonyperms-gate`:
 //!
 //! - [`model`] holds the stored records with Go-compatible `camelCase` JSON tags.
 //! - [`storage`] reads and writes `groups.json`, `tracks.json`, `logs.json`, and

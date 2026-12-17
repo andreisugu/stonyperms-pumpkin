@@ -26,7 +26,7 @@ This repository is the Pumpkin member of the StonyPerms family:
 
 | Repository | Platform | Runtime |
 | :--- | :--- | :--- |
-| [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) | Minekube Gate | Go plugin, source of truth |
+| [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) | Minekube Gate | Go plugin, source of truth |
 | [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) | Paper / Fabric | Java 25 |
 | **`stonyperms-pumpkin`** | **PumpkinMC** | **Rust → WebAssembly component** |
 
@@ -42,7 +42,7 @@ The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 | [docs/configuration.md](docs/configuration.md) | Every config key with type/default/meaning, bridge vs standalone, credential resolution order, security notes |
 | [docs/architecture.md](docs/architecture.md) | Component diagram, request/permission flow, cache and stale policy, command flow, limitations |
 | [docs/parity.md](docs/parity.md) | Capability matrix against the Paper/Fabric bridge, including every current gap |
-| [docs/versioning.md](docs/versioning.md) | The one version number shared with `gate-stonyperms` and `stonyperms-java`: derived from the tag, never stored, and how to release it |
+| [docs/versioning.md](docs/versioning.md) | The one version number shared with `stonyperms-gate` and `stonyperms-java`: derived from the tag, never stored, and how to release it |
 
 ## Bridge mode
 
@@ -224,14 +224,14 @@ cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3 --features sq
 
 Run host-side tests with `cargo test --workspace`, and add `--features sqlite` to exercise
 the SQLite store against a real database file (bundled SQLite compiles for the host too). The conformance fixtures in
-`spec/` are shared with `gate-stonyperms` and `stonyperms-java`; keep
+`spec/` are shared with `stonyperms-gate` and `stonyperms-java`; keep
 `spec/SHA256SUMS` verified in CI.
 
 CI (`.github/workflows/ci.yml`) enforces `cargo fmt --check`,
 `cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets -- -D warnings`,
 `cargo test --workspace`, the `wasm32-wasip3` release build, and
 `sha256sum -c spec/SHA256SUMS`. `scripts/sync-spec.sh` mirrors the canonical spec
-from `gate-stonyperms` and regenerates `spec/SHA256SUMS`; a `v*` tag runs
+from `stonyperms-gate` and regenerates `spec/SHA256SUMS`; a `v*` tag runs
 `.github/workflows/release.yml`, which publishes the `.wasm` and a `SHA256SUMS`
 manifest to GitHub Releases.
 

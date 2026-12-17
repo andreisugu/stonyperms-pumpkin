@@ -18,7 +18,7 @@ network, and no database. It serves one fixed snapshot at revision 7:
 Nothing here mutates: there is no write endpoint, no /control route, and no
 state a test can flip. A run either sees the snapshot above or fails. That is
 deliberate -- this mock exists to prove the adapter boots, loads, and reads,
-not to explore Gate's own semantics, which belong to gate-stonyperms' tests.
+not to explore Gate's own semantics, which belong to stonyperms-gate' tests.
 
 Endpoints, all bearer-authenticated with `Authorization: Bearer <token>`:
 

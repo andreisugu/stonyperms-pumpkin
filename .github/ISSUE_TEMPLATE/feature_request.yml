@@ -7,9 +7,9 @@ body:
       value: |
         This adapter implements a data model and a protocol two other plugins also speak, so a
         proposal that changes either usually becomes a change in `stonyperms-pumpkin`,
-        [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) and
+        [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) and
         [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) together, plus the
-        shared `spec/` that is canonical in `gate-stonyperms`. Say so below if that is what you
+        shared `spec/` that is canonical in `stonyperms-gate`. Say so below if that is what you
         are asking for; it changes the shape of the answer.
 
   - type: textarea

@@ -1,6 +1,6 @@
 //! Executes every case in `spec/conformance/eval.json` against the standalone engine.
 //!
-//! Mirrors `gate-stonyperms/manager/conformance_test.go::TestSpecConformanceEval`: the same
+//! Mirrors `stonyperms-gate/manager/conformance_test.go::TestSpecConformanceEval`: the same
 //! checks, group checks, primary group, affixes, metadata map, and metadata queries are
 //! asserted for every case, and every failure is reported in one pass.
 

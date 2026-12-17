@@ -1,4 +1,4 @@
-//! Atomic flat-file storage matching the canonical `gate-stonyperms` JSON layout.
+//! Atomic flat-file storage matching the canonical `stonyperms-gate` JSON layout.
 //!
 //! Layout (SPEC section 8):
 //!

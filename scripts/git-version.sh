@@ -2,7 +2,7 @@
 #
 # git-version.sh - the version this checkout is, derived from git.
 #
-# The tag is the source of truth for the StonyPerms version. gate-stonyperms,
+# The tag is the source of truth for the StonyPerms version. stonyperms-gate,
 # stonyperms-pumpkin and stonyperms-java are released as a family: one release names one
 # version in all three, and nothing stores that number, so every build asks git instead.
 #

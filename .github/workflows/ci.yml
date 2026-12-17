@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      # The canonical fixtures in spec/ are shared with gate-stonyperms and
+      # The canonical fixtures in spec/ are shared with stonyperms-gate and
       # stonyperms-java; a mismatch means the spec was edited without
       # regenerating spec/SHA256SUMS. Use scripts/sync-spec.sh.
       - name: Verify spec/SHA256SUMS
@@ -169,22 +169,22 @@ jobs:
 
       # Cloned before setup-go so the Go version can be read from the module we build
       # against: the two cannot drift, and neither needs pinning twice.
-      - name: Clone gate-stonyperms
+      - name: Clone stonyperms-gate
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/andreisugu/gate-stonyperms \
-            "$RUNNER_TEMP/gate-stonyperms"
-          test -f "$RUNNER_TEMP/gate-stonyperms/go.mod"
+          git clone --depth 1 https://github.com/andreisugu/stonyperms-gate \
+            "$RUNNER_TEMP/stonyperms-gate"
+          test -f "$RUNNER_TEMP/stonyperms-gate/go.mod"
 
       - uses: actions/setup-go@v6
         with:
-          go-version-file: ${{ runner.temp }}/gate-stonyperms/go.mod
+          go-version-file: ${{ runner.temp }}/stonyperms-gate/go.mod
           cache-dependency-path: interop/go.sum
 
       # --require: a missing Go toolchain or checkout is a skip locally, and a failure here.
       - name: Run the interop check
         env:
-          GATE_DIR: ${{ runner.temp }}/gate-stonyperms
+          GATE_DIR: ${{ runner.temp }}/stonyperms-gate
         run: ./scripts/interop-check.sh --require
 
   # The default build is pure Rust and needs no C toolchain, which the `test` and
