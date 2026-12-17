@@ -46,3 +46,44 @@ Both modes print all three versions and name every repository that disagrees; th
 job in `.github/workflows/ci.yml` runs remote mode, needs no sibling checkout and no Rust
 toolchain, and fails the build while the three are apart. Cut the release tag (`v0.4.0`)
 only once the three agree on `main`.
+
+## Releases
+
+Two channels publish from this repository, and the tag decides which one:
+
+| Channel | Tag | Title | Assets |
+| :--- | :--- | :--- | :--- |
+| Versioned | `v0.4.0` | `StonyPerms Pumpkin v0.4.0` | `stonyperms-pumpkin-0.4.0.wasm`, plus `SHA256SUMS` |
+| Nightly | `nightly` | `StonyPerms Pumpkin nightly` | the default and the `-sqlite` component, plus `SHA256SUMS` |
+
+The versioned release ships the default component only, because `wasm` is the job that runs on a
+tag; the SQLite-feature build needs wasi-sdk and only the nightly assembles it. If a versioned
+release ever needs both, it is `release.yml` that has to learn to build the second one, not the
+nightly that has to stop.
+
+The other two repositories follow the same pattern: `stonyperms-java` publishes one jar per module,
+and `gate-stonyperms` publishes a release with no asset at all because it is a Go plugin compiled
+into Gate rather than installed as a file. Its
+[`docs/versioning.md`](https://github.com/andreisugu/gate-stonyperms/blob/main/docs/versioning.md)
+says why, and that is the one place the family deliberately differs.
+
+### Cutting a versioned release
+
+```bash
+git tag -a v0.4.0 -m 'StonyPerms v0.4.0'
+git push origin v0.4.0
+```
+
+[`release.yml`](../.github/workflows/release.yml) resolves the version from the tag (warning if
+`Cargo.toml` disagrees), verifies `spec/SHA256SUMS`, runs `cargo test --workspace`, builds the
+component and publishes the release. Re-running it on the same tag replaces the asset and the notes
+instead of failing on the release the previous run published.
+
+### What a release body carries
+
+Both channels describe themselves the same way, in all three repositories: the commit and its
+subject, the build time in UTC, a link to the workflow run, and a table of assets with their
+SHA-256 digests. The nightly's body is written inline in [`ci.yml`](../.github/workflows/ci.yml)
+and the versioned one in `release.yml`, and the two are deliberately the same shape, differing only in
+the first and last paragraph. The subject is read as JSON with `jq` and printed as an argument,
+never interpolated into a shell, and a `|` in it is escaped so the table survives.

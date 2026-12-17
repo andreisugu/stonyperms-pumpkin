@@ -92,16 +92,89 @@ jobs:
           (cd dist && sha256sum -- *.wasm | LC_ALL=C sort -k2 > SHA256SUMS)
           cat dist/SHA256SUMS
 
+      # Same shape as the nightly body in ci.yml: the commit and its subject, when the job
+      # built it, the workflow run that built it, and a table of assets with their digests.
+      - name: Write release body
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          short_sha="${GITHUB_SHA:0:7}"
+          built_at=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # Only push events carry head_commit, and a tag push carries one without a message,
+          # so the payload is tried first and the API answers for everything else. The subject
+          # is read as JSON rather than interpolated into this script, so a commit message
+          # containing backticks or $( ) cannot execute; a pipe would end a table cell early,
+          # so pipes are escaped.
+          subject=
+          if [[ -n "${GITHUB_EVENT_PATH:-}" && -f "$GITHUB_EVENT_PATH" ]]; then
+            subject=$(jq -r '(.head_commit.message // "") | split("\n")[0] // ""' "$GITHUB_EVENT_PATH")
+          fi
+          if [[ -z "$subject" ]]; then
+            subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '(.commit.message // "") | split("\n")[0] // ""')
+          fi
+          [[ -n "$subject" ]] || subject='(no commit subject available)'
+          subject=${subject//|/\\|}
+
+          {
+            printf "\`StonyPerms Pumpkin v%s\` is the wasm component, built from the tagged commit.\n\n" "$VERSION"
+            printf '| Field | Value |\n'
+            printf '| :--- | :--- |\n'
+            printf "| Commit | \`%s\` |\n" "$short_sha"
+            printf '| Subject | %s |\n' "$subject"
+            printf '| Built | %s |\n' "$built_at"
+            printf '| Workflow run | [%s](%s) |\n' "$GITHUB_RUN_ID" "$run_url"
+            printf "| Trigger | \`%s\` |\n" "$GITHUB_EVENT_NAME"
+            printf '\n| Asset | SHA-256 |\n'
+            printf '| :--- | :--- |\n'
+            while read -r sum name; do
+              [[ -n "${name:-}" ]] || continue
+              printf "| \`%s\` | \`%s\` |\n" "$name" "$sum"
+            done < dist/SHA256SUMS
+            printf '\n'
+            printf "The component was built by \`.github/workflows/release.yml\` from this tag.\n"
+            printf "\`SHA256SUMS\` in the same release repeats every digest above, so\n"
+            printf "\`sha256sum -c SHA256SUMS\` verifies a download.\n"
+          } > body.md
+          cat body.md
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.wasm dist/SHA256SUMS --clobber
-          else
-            gh release create "$TAG" dist/*.wasm dist/SHA256SUMS \
-              --title "StonyPerms Pumpkin $TAG" \
-              --generate-notes
+
+          assets=(dist/*.wasm dist/SHA256SUMS)
+
+          # A failing `gh release view` is not the same answer as an absent release: reading an
+          # expired token or a network error as "nothing published yet" turned an unrelated
+          # failure into a confusing error from `create`.
+          release_exists=true
+          if ! view_error=$(gh release view "$TAG" 2>&1 >/dev/null); then
+            case "$view_error" in
+              *"release not found"* | *"Not Found"*) release_exists=false ;;
+              *)
+                echo "::error::gh release view $TAG failed: $view_error"
+                exit 1
+                ;;
+            esac
           fi
+
+          if [[ "$release_exists" == true ]]; then
+            # Re-running a tag replaces the asset and rewrites the body instead of failing on
+            # the release the previous run published. `--latest` is left alone: the versioned
+            # channel owns that slot, and a re-run must not move it anywhere.
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --title "StonyPerms Pumpkin $TAG" --notes-file body.md
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "StonyPerms Pumpkin $TAG" \
+              --notes-file body.md
+          fi
+
+          gh release view "$TAG" --json tagName,isPrerelease,targetCommitish,url,assets \
+            --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(\",\"))"'
