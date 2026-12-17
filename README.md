@@ -11,6 +11,7 @@
   <a href="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml"><img src="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/andreisugu/stonyperms-pumpkin/releases"><img src="https://img.shields.io/github/v/release/andreisugu/stonyperms-pumpkin?style=flat-square&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust" alt="Rust 2024" />
+  <a href="https://stonyperms.192015145.xyz/"><img src="https://img.shields.io/badge/StonyPermsWeb-Live_Demo-94df03?style=flat-square&logoColor=181a1f" alt="StonyPermsWeb" /></a>
   <img src="https://img.shields.io/badge/Pumpkin-26.4–26.70-orange?style=flat-square" alt="Pumpkin 26.4–26.70" />
   <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0" />
   <a href="https://discord.gg/hMpK3QpXKn"><img src="https://img.shields.io/badge/Discord-Join_the_community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
@@ -29,6 +30,12 @@ This repository is the Pumpkin member of the StonyPerms family:
 | [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) | Minekube Gate | Go plugin, source of truth |
 | [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) | Paper / Fabric | Java 25 |
 | **`stonyperms-pumpkin`** | **PumpkinMC** | **Rust → WebAssembly component** |
+
+The family's web suite — permissions editor, wiki, and interactive demo — is live at
+[**stonyperms.192015145.xyz**](https://stonyperms.192015145.xyz/), served on GitHub Pages from
+[`stonyperms-gate`'s `web/`](https://github.com/andreisugu/stonyperms-gate/tree/main/web) directory.
+`/stonyperms editor` opens a session there, in bridge mode only: it asks the Gate instance
+at `api.base_url` for the link, and standalone mode reports that it needs one.
 
 The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 (`pumpkin:plugin@0.2.x`). It requests only `http.outbound`, `fs.read.data`, and
