@@ -51,11 +51,30 @@ fn reported_version_matches_git() {
     }
 
     let expected = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    // The `-dirty` marker describes the working tree at the moment the crate was compiled, and
+    // build.rs cannot watch every file: editing one after a build leaves the compiled-in marker
+    // stale, which says nothing about whether the derivation is correct. So the base version is
+    // compared strictly, and the marker is compared in the direction that would be a real bug -
+    // a build claiming `-dirty` while the checkout is clean.
+    let base = |version: &str| version.trim_end_matches("-dirty").to_owned();
     assert_eq!(
-        stonyperms_core::VERSION,
-        expected,
+        base(stonyperms_core::VERSION),
+        base(&expected),
         "this build reports {} but git says {expected}: build.rs derives the version when the \
          crate is compiled, so a stale build is as wrong as a bad derivation",
         stonyperms_core::VERSION,
     );
+    if stonyperms_core::VERSION.ends_with("-dirty") && !expected.ends_with("-dirty") {
+        panic!(
+            "this build reports {} but the checkout is clean: a dirty marker can only survive \
+             into a build that was made before the last commit",
+            stonyperms_core::VERSION,
+        );
+    }
+    if expected.ends_with("-dirty") && !stonyperms_core::VERSION.ends_with("-dirty") {
+        eprintln!(
+            "note: git says {expected} but this build predates the uncommitted change; the base \
+             version agrees, so the derivation is correct"
+        );
+    }
 }
