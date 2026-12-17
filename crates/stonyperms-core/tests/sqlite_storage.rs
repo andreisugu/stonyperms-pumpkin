@@ -14,11 +14,13 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use stonyperms_core::api::ParentMode;
 use stonyperms_core::local::backend::{ClearScope, LocalBackend, LogFilters};
-use stonyperms_core::local::engine::EngineConfig;
+use stonyperms_core::local::engine::{EngineConfig, now_unix};
 use stonyperms_core::local::model::{Group, Track, User};
 use stonyperms_core::local::sqlite::SqliteStorage;
 use stonyperms_core::local::storage::{JsonStorage, LocalStorage, StandaloneStore};
 use stonyperms_core::model::{BulkConstraint, BulkUpdateRequest};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 /// Actor recorded for scripted writes.
@@ -865,6 +867,14 @@ fn observe<S: LocalStorage>(
         })
         .unwrap_or_default();
 
+    let mut snapshot =
+        serde_json::to_value(backend.snapshot(uuid, &contexts(&[]))).unwrap_or(Value::Null);
+    normalise_generated_at(&mut snapshot);
+    let mut snapshot_lobby =
+        serde_json::to_value(backend.snapshot(uuid, &contexts(&[("world", "lobby")])))
+            .unwrap_or(Value::Null);
+    normalise_generated_at(&mut snapshot_lobby);
+
     observations.push(json!({
         "step": step,
         "revision": backend.revision().revision,
@@ -888,20 +898,43 @@ fn observe<S: LocalStorage>(
         "tracks": backend.tracks(),
         "members": backend.group_members("vip").unwrap_or(Value::Null),
         "users": backend.users_page(10, 0, None).total,
-        "snapshot": serde_json::to_value(backend.snapshot(uuid, &contexts(&[])))
-            .unwrap_or(Value::Null),
-        "snapshot_lobby": serde_json::to_value(
-            backend.snapshot(uuid, &contexts(&[("world", "lobby")]))
-        )
-        .unwrap_or(Value::Null),
+        "snapshot": snapshot,
+        "snapshot_lobby": snapshot_lobby,
         "logs": logs,
     }));
 }
 
+/// Checks a snapshot's `generatedAt` names the second the call ran in, then replaces it with a
+/// fixed marker so snapshots taken at different times compare equal everywhere else.
+///
+/// `LocalBackend::snapshot` stamps `generatedAt` with the wall clock, and the two scripted
+/// sessions this test compares run one after the other, so a second boundary falling between
+/// them gives the same step two different - and both correct - timestamps. Comparing those
+/// strings as they are made this test fail at random, at whichever step the boundary happened
+/// to land in. The field is the one thing in a snapshot that cannot agree between two calls,
+/// so it is checked against the clock here rather than dropped from the comparison.
+fn normalise_generated_at(snapshot: &mut Value) {
+    let stamp = snapshot["generatedAt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("snapshot carries no generatedAt: {snapshot}"))
+        .to_owned();
+    let parsed = OffsetDateTime::parse(&stamp, &Rfc3339)
+        .unwrap_or_else(|error| panic!("generatedAt {stamp} is not RFC 3339: {error}"));
+    // The snapshot read its own clock first, so the skew is 0 or 1; the second extra second
+    // covers a call resumed on the far side of a boundary.
+    let skew = now_unix() - parsed.unix_timestamp();
+    assert!(
+        (0..=2).contains(&skew),
+        "generatedAt {stamp} is {skew}s from the clock the snapshot was asked at"
+    );
+    snapshot["generatedAt"] = json!("<taken at call time>");
+}
+
 /// Replays one scripted session against any store and returns what it observed.
 ///
-/// Every write is permanent (`duration_seconds = 0`), so no wall-clock value can differ
-/// between two runs of the same script.
+/// Every write is permanent (`duration_seconds = 0`), so no node expiry or audit timestamp can
+/// differ between two runs of the same script. The snapshot's own `generatedAt` is wall-clock
+/// by definition and is normalised in [`observe`].
 fn scripted_observations<S: LocalStorage>(backend: &LocalBackend<S>) -> Vec<Value> {
     let uuid = Uuid::parse_str(USER).unwrap();
     let mut observations = Vec::new();

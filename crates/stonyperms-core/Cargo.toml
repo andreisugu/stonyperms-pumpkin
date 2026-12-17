@@ -30,3 +30,6 @@ sqlite = ["dep:rusqlite"]
 
 [dev-dependencies]
 tempfile = "3"
+# The parity test parses a snapshot's `generatedAt` to check it names the call's own second,
+# instead of asking two calls made at different times for the same text.
+time = { workspace = true, features = ["parsing"] }
