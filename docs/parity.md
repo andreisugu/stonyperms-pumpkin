@@ -51,7 +51,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Join warm-up | Refresh scheduled +1 tick after join | Yes | **Yes** |
 | `/spb` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
-| Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
+| Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier | Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default | `stonyperms.write` plus `write.enabled` | **Yes** — a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
