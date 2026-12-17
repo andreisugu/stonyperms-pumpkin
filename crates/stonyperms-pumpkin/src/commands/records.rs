@@ -138,7 +138,7 @@ fn nodes(items: &[Value]) -> String {
     rendered.join(", ")
 }
 
-/// Builds the `User: ...` listing for `/spb user <target> info`.
+/// Builds the `User: ...` listing for `/stonyperms user <target> info`.
 pub(crate) fn user_lines(record: &Value) -> Vec<String> {
     let parents_items = array(record, "parents");
     let nodes_items = array(record, "nodes");
@@ -171,7 +171,7 @@ pub(crate) fn user_lines(record: &Value) -> Vec<String> {
     lines
 }
 
-/// Builds the `Group: ...` listing for `/spb group <name> info`.
+/// Builds the `Group: ...` listing for `/stonyperms group <name> info`.
 pub(crate) fn group_lines(record: &Value) -> Vec<String> {
     let parents_items = array(record, "parents");
     let nodes_items = array(record, "nodes");

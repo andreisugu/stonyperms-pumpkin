@@ -1,4 +1,4 @@
-//! Argument parsing for the `/spb` tree.
+//! Argument parsing for the `/stonyperms` tree.
 //!
 //! Duration grammar and `key=value` context rules live in `stonyperms-core` so Paper, Fabric, and
 //! Pumpkin accept exactly the same input. This module only bridges those helpers to the Pumpkin

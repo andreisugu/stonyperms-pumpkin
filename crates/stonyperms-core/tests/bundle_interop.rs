@@ -1,4 +1,4 @@
-//! Proves `/spb export` and `/spb import` speak Gate's own bundle format.
+//! Proves `/stonyperms export` and `/stonyperms import` speak Gate's own bundle format.
 //!
 //! Two directions are checked without needing Go at runtime:
 //!

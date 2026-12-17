@@ -268,7 +268,7 @@ pub enum ReadStop {
 }
 
 impl ReadStop {
-    /// Short label for logs and `/spb status`.
+    /// Short label for logs and `/stonyperms status`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

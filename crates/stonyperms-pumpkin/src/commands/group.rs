@@ -1,4 +1,4 @@
-//! `/spb group ...` routing.
+//! `/stonyperms group ...` routing.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use stonyperms_core::model::MutationResponse;
@@ -8,8 +8,8 @@ use super::entities;
 use super::format;
 use super::{Ctx, records};
 
-/// Usage line shown by `/spb group` and by a name without an action.
-const USAGE: &str = "&6Usage: &f/spb group <list|<name> <info|members|create|delete|setweight|displayname|permission|parent|meta|prefix|suffix>>";
+/// Usage line shown by `/stonyperms group` and by a name without an action.
+const USAGE: &str = "&6Usage: &f/stonyperms group <list|<name> <info|members|create|delete|setweight|displayname|permission|parent|meta|prefix|suffix>>";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
@@ -37,7 +37,8 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["displayname", "value"] | ["setdisplayname", "value"] => {
             set_display_name(context, &name, &args::greedy(args, "value")).await;
         }
-        // The verb groups shared with `/spb user` come last so the group-specific arms win.
+        // The verb groups shared with `/stonyperms user` come last so the group-specific arms
+        // win.
         [verb, ..] if is_shared(verb) => {
             if !entities::route(context, false, &name, path, args).await {
                 context.send(USAGE);
@@ -47,7 +48,7 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     }
 }
 
-/// True when `verb` is one of the groups shared with `/spb user`.
+/// True when `verb` is one of the groups shared with `/stonyperms user`.
 fn is_shared(verb: &str) -> bool {
     matches!(
         verb,

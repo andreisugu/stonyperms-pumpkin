@@ -11,7 +11,8 @@
 //!   It is behind the `sqlite` cargo feature because it compiles SQLite's C sources.
 //! - [`engine`] evaluates contexts, inheritance, affixes, and metadata exactly as
 //!   `spec/SPEC.md` sections 3-7 require.
-//! - [`bundle`] reads and writes the portable export file `/spb export` and `/spb import`
+//! - [`bundle`] reads and writes the portable export file `/stonyperms export` and
+//!   `/stonyperms import`
 //!   share with Gate.
 
 pub mod backend;

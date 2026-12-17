@@ -1,4 +1,5 @@
-//! Gate's portable export bundle, read and written by `/spb export` and `/spb import`.
+//! Gate's portable export bundle, read and written by `/stonyperms export` and
+//! `/stonyperms import`.
 //!
 //! The document is exactly `manager.ExportBundle` from `gate-stonyperms/manager/bulk_ops.go`,
 //! so a backup moves between Gate, the Java bridge, and this adapter without a conversion

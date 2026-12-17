@@ -528,7 +528,7 @@ impl Config {
         ))
     }
 
-    /// Returns the path a standalone store occupies, for `/spb status`.
+    /// Returns the path a standalone store occupies, for `/stonyperms status`.
     ///
     /// The database file for `storage_type = "sqlite"`, otherwise the JSON directory.
     #[must_use]

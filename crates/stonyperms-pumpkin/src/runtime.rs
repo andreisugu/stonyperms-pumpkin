@@ -68,7 +68,7 @@ enum Backend {
     Standalone(Box<StandaloneBackend>),
 }
 
-/// Connection and cache status shown by `/spb status`.
+/// Connection and cache status shown by `/stonyperms status`.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     /// When the last successful refresh completed.
@@ -92,7 +92,7 @@ pub struct Status {
 }
 
 impl Status {
-    /// Age of the last successful refresh, used by `/spb status`.
+    /// Age of the last successful refresh, used by `/stonyperms status`.
     #[must_use]
     pub fn refresh_age(&self) -> Option<Duration> {
         self.last_refresh.map(|at| at.elapsed())
@@ -111,7 +111,7 @@ impl Status {
     }
 }
 
-/// One recorded permission decision, shown by `/spb verbose`.
+/// One recorded permission decision, shown by `/stonyperms verbose`.
 #[derive(Clone, Debug)]
 pub struct VerboseEntry {
     /// Unix timestamp of the check.
@@ -128,7 +128,7 @@ pub struct VerboseEntry {
     pub contexts: BTreeMap<String, String>,
 }
 
-/// Most recent decisions kept for `/spb verbose`.
+/// Most recent decisions kept for `/stonyperms verbose`.
 const VERBOSE_LIMIT: usize = 200;
 
 /// A resolved subject snapshot plus how current the copy is.
@@ -242,7 +242,7 @@ impl Runtime {
         matches!(self.backend, Backend::Standalone(_))
     }
 
-    /// `standalone` or `bridge`, for `/spb status` and the load log.
+    /// `standalone` or `bridge`, for `/stonyperms status` and the load log.
     #[must_use]
     pub fn mode_name(&self) -> &'static str {
         if self.is_standalone() {
@@ -703,7 +703,7 @@ impl Runtime {
         self.refresh_all(server).await
     }
 
-    /// Starts recording permission decisions for `/spb verbose`.
+    /// Starts recording permission decisions for `/stonyperms verbose`.
     pub fn start_verbose(&self) {
         self.verbose_recording.store(true, Ordering::Relaxed);
     }
@@ -948,7 +948,7 @@ impl Runtime {
         }
     }
 
-    /// Fetches an authoritative check for `/spb check`.
+    /// Fetches an authoritative check for `/stonyperms check`.
     pub async fn check_authoritative(
         &self,
         uuid: Uuid,
@@ -988,10 +988,7 @@ impl Runtime {
         let Backend::Bridge(client) = &self.backend else {
             return Ok(serde_json::Value::Null);
         };
-        let permissions = vec![
-            crate::ADMIN_PERMISSION.to_owned(),
-            crate::LEGACY_ADMIN_PERMISSION.to_owned(),
-        ];
+        let permissions = vec![crate::ADMIN_PERMISSION.to_owned()];
         let mut contexts: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let server_name = self.config.server_name.trim();
         if !server_name.is_empty() {
@@ -1077,7 +1074,7 @@ impl Runtime {
         }
     }
 
-    /// Serializes the local store as Gate's export bundle, for `/spb export`.
+    /// Serializes the local store as Gate's export bundle, for `/stonyperms export`.
     pub fn export_bundle(
         &self,
         exported_by: Option<&str>,
@@ -1088,7 +1085,7 @@ impl Runtime {
         }
     }
 
-    /// Loads Gate's export bundle into the local store, for `/spb import`.
+    /// Loads Gate's export bundle into the local store, for `/stonyperms import`.
     pub fn import_bundle(
         &self,
         bundle: &ExportBundle,
@@ -2116,7 +2113,8 @@ mod tests {
         std::fs::remove_dir_all(&directory).ok();
     }
 
-    /// Walks the sequence `/spb export` and `/spb import` perform: export the store, write
+    /// Walks the sequence `/stonyperms export` and `/stonyperms import` perform: export the
+    /// store, write
     /// Gate's bundle under `exports/`, undo a write, then restore it from the file.
     #[test]
     fn standalone_export_and_import_share_gates_bundle() {
@@ -2182,7 +2180,7 @@ mod tests {
         assert!(document["groups"].is_array());
         assert!(document["logs"].is_null(), "Gate's bundle carries no log");
 
-        // Undo the write, then restore it from the file the way `/spb import` does.
+        // Undo the write, then restore it from the file the way `/stonyperms import` does.
         let unset =
             block_on(runtime.unset_permission(&id, "kit.keep", false, &contexts, Some("tester")));
         assert!(

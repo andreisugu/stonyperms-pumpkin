@@ -1,4 +1,4 @@
-//! Bridge-compatible duration parsing for `/spb` commands.
+//! Bridge-compatible duration parsing for `/stonyperms` commands.
 //!
 //! The grammar mirrors `dev.stonyperms.core.DurationParser` so an
 //! operator sees the same accepted syntax on Paper, Fabric, and Pumpkin:

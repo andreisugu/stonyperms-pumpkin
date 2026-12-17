@@ -40,7 +40,7 @@ keep resolving while the stream is open.
 ## Actual
 
 Frames are delivered, so the request and the read path work. A plugin command
-(`/spb status`) then hangs for its full 5 s timeout, and the console never reads
+(`/stonyperms status`) then hangs for its full 5 s timeout, and the console never reads
 the next command afterwards. A server command (`/list`) issued at the same moment
 answered in 19 ms.
 
@@ -134,7 +134,7 @@ plainly that bodies may not live across ticks.
 
 The scope is narrower than "the server tick loop stops", and it is worth being
 precise because the two are different bugs. With the body already held open, a
-`/list` command issued *first* answered in 19 ms, while `/spb status` hung for its
+`/list` command issued *first* answered in 19 ms, while `/stonyperms status` hung for its
 full 5 s timeout and the console never read the next command afterwards. So the
 server's own tick is still running: what dies is the plugin's command dispatch and
 the permission checks it would answer. A plugin command that hangs also starves
@@ -142,7 +142,7 @@ every console command queued behind it, which is how it first looked like the
 whole console was dead.
 
 A second consequence worth stating for plugin authors: the blocking window is the
-read's duration. A read with a 2.5 s budget delayed `/spb status` by 2.07-2.49 s;
+read's duration. A read with a 2.5 s budget delayed `/stonyperms status` by 2.07-2.49 s;
 the same read with a 250 ms budget delayed it by at most 0.20 s. Server commands
 (`/list`) were unaffected either way in these runs. So a bounded read buys
 propagation latency at the price of holding plugin dispatch for its own budget,

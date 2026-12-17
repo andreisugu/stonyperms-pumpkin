@@ -10,7 +10,7 @@ questions from snapshots that Gate has already evaluated.
                  Pumpkin server (WASM component host)
 +-----------------------------------------------------------------+
 |  events                commands              scheduler           |
-|  PlayerPermissionCheck /spb, /stonyperms     repeating 30s job   |
+|  PlayerPermissionCheck /stonyperms           repeating 30s job   |
 |  Event                 (admin-gated)         join +1 tick warm-up |
 +--------------+---------------+---------------+-----------------+
                |               |               |
@@ -19,7 +19,7 @@ questions from snapshots that Gate has already evaluated.
 |    lib.rs       plugin entry, metadata, handler registration     |
 |    runtime.rs   one backend (bridge | standalone) + dispatch      |
 |    events.rs    permission answers, join warm-up                 |
-|    commands.rs  /spb tree                                        |
+|    commands.rs  /stonyperms tree                                 |
 |    wasi_http.rs wstd HTTP transport                              |
 +--------------+--------------------------------------------------+
                |  Rust calls (rlib, same address space)
@@ -60,8 +60,8 @@ runs on the host with an in-memory transport.
 4. `Runtime::new` builds exactly one backend: the WASI transport and API client in
    bridge mode, or `local::JsonStorage` plus `LocalEngine` under
    `[standalone] storage_dir` in standalone mode.
-5. The `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node is registered (default: operator level 3).
-6. The `/spb` + `/stonyperms` command tree is registered against that node.
+5. The `stonyperms-pumpkin:admin` node is registered (default: operator level 3).
+6. The `/stonyperms` command tree is registered against that node.
 7. Two event handlers are registered: `PlayerPermissionCheckEvent` (priority
    `High`, result-modifying) and `PlayerJoinEvent` (priority `Normal`).
 8. A repeating task refreshes every online player: first run after 100 ticks
@@ -75,7 +75,7 @@ Pumpkin permission check
         v
 PlayerPermissionCheckEvent (priority High)
         |
-        +- node == "stonyperms.bridge.admin"
+        +- node == "stonyperms-pumpkin:admin"
         |     and bridge.apply_to_ops
         |     and player level in {3, 4}  --> result = true (break-glass)
         |
@@ -131,7 +131,7 @@ sorted `key=value` pairs joined with `&` (for example `server=lobby&world=hub`).
 ## Refresh flow
 
 ```text
-scheduler (every 30s)          PlayerJoinEvent (+1 tick)        /spb refresh
+scheduler (every 30s)          PlayerJoinEvent (+1 tick)  /stonyperms refresh
         |                              |                            |
         v                              v                            v
 refresh_all(server)        refresh_uuid(uuid, contexts)   refresh_all / refresh_player
@@ -147,13 +147,13 @@ refresh_all(server)        refresh_uuid(uuid, contexts)   refresh_all / refresh_
 ```
 
 The first failure in a batch cycle aborts the cycle and records
-`status.last_error`, which `/spb status` surfaces. A single successful refresh
-clears it.
+`status.last_error`, which `/stonyperms status` surfaces. A single successful
+refresh clears it.
 
 ## Command flow
 
 ```text
-/spb | /stonyperms      (root, printed help)
+/stonyperms             (root, printed help)
   status                mode, server, base URL, revision, write state,
                         cached player count, last error
   refresh               refresh_all for every online player

@@ -24,7 +24,7 @@ Behaviour worth knowing before reading the tables:
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `mode` | string | `"bridge"` | `bridge` evaluates snapshots served by Gate. `standalone` is recognised but not implemented in this release: the plugin refuses to load. |
-| `server_name` | string | `"pumpkin"` | Backend name sent as the `server` context and shown by `/spb status`. Must not be empty. Use the same value as the backend name in the Gate network. |
+| `server_name` | string | `"pumpkin"` | Backend name sent as the `server` context and shown by `/stonyperms status`. Must not be empty. Use the same value as the backend name in the Gate network. |
 
 ## `[api]`
 
@@ -33,7 +33,7 @@ Behaviour worth knowing before reading the tables:
 | `base_url` | string | `"http://127.0.0.1:8737"` | Gate API root. Must start with `http://` or `https://`. A trailing `/` is stripped. |
 | `token` | string | `""` | Inline read-tier bearer token. Highest precedence, lowest hygiene. |
 | `token_file` | string | `""` | Path to a single-line read-token file. Relative paths resolve against the config file's directory. Trailing whitespace/CRLF is trimmed. |
-| `write_enabled` | bool | `false` | Unlocks the write tier in the API client. Requires a distinct write token; no `/spb` subcommand uses writes yet. |
+| `write_enabled` | bool | `false` | Unlocks the write tier in the API client. Requires a distinct write token; every mutating `/stonyperms` subcommand needs it. |
 | `write_token` | string | `""` | Inline write-tier token. Must differ from the read token. |
 | `write_token_file` | string | `""` | Path to a single-line write-token file, resolved like `token_file`. |
 | `connect_timeout_ms` | integer | `1500` | TCP/TLS connect timeout. Values below `250` are clamped to `250` by the transport. |
@@ -52,17 +52,21 @@ and `user-agent: stonyperms-pumpkin`.
 | `use_stale_on_error` | bool | `true` | Serve a snapshot that outlived its TTL but is still inside the stale grace window. When `false`, an expired entry is treated as missing. |
 | `refresh_seconds` | integer | `30` | Period of the full refresh task and the TTL granted on a `304 Not Modified` reply. Clamped to a minimum of `5`. |
 | `stale_grace_seconds` | integer | `300` | Extra window after the TTL during which a snapshot may still be served when `use_stale_on_error` is on. |
-| `apply_to_ops` | bool | `true` | Break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) even without a snapshot value. |
-| `require_write_node` | bool | `true` | A player sender must hold `stonyperms-pumpkin:write` before any `/spb` write is accepted. Matches both Java siblings, which gate every mutating command on `hasWritePermission` with no toggle. Set to `false` for the older veto-only behaviour, where only an explicit denial stops a player. A console sender has no player to evaluate and stays gated by `api.write_enabled`. |
+| `apply_to_ops` | bool | `true` | Break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms-pumpkin:admin` even without a snapshot value. |
+| `require_write_node` | bool | `true` | A player sender must hold `stonyperms-pumpkin:write` before any `/stonyperms` write is accepted. Matches both Java siblings, which gate every mutating command on `hasWritePermission` with no toggle. Set to `false` for the older veto-only behaviour, where only an explicit denial stops a player. A console sender has no player to evaluate and stays gated by `api.write_enabled`. |
 | `default_actor` | string | `"pumpkin"` | `x-stonyperms-actor` value used for programmatic writes that do not pass an actor. |
 
 Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus
 `stale_grace_seconds` before the entry is discarded.
 
 **Upgrading:** `require_write_node` defaulted to `false` before this. An install
-where players write through `/spb` will now deny them until they are granted
+where players write through `/stonyperms` will now deny them until they are granted
 `stonyperms-pumpkin:write`, which is the behaviour the siblings already had. Either
 grant the node or set the key to `false` to keep the old behaviour.
+
+**Upgrading:** `stonyperms.bridge.admin` is no longer accepted as an alias for
+`stonyperms-pumpkin:admin`, and no alias replaces it. An operator whose groups hold
+the old node loses admin access until `stonyperms-pumpkin:admin` is granted.
 
 ## `[standalone]`
 
@@ -189,7 +193,7 @@ The wire is JSON, versioned in both directions:
 
 The operations are `check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`,
 `prefix`, `suffix`, `meta`, `allMeta`, and `fetchSnapshot`. Every one is
-read-only and answers from the same runtime the `/spb` command tree reads, so
+read-only and answers from the same runtime the `/stonyperms` command tree reads, so
 the two cannot disagree. Every response, including a refusal, carries the
 current `revision`; a caller that needs change detection polls that number,
 because the host cannot push an event to a plugin.
@@ -265,7 +269,7 @@ snapshot TTL `>= 5`.
 ## Security notes
 
 - Prefer `token_file` or the environment over inline `token`. The inline value
-  lands in backups and in `/spb status`-adjacent output habits.
+  lands in backups and in `/stonyperms status`-adjacent output habits.
 - Token files should be `0600` and owned by the Pumpkin service account. The
   component cannot chmod them; that is the operator's job.
 - Use **different** tokens for read and write. Configuration validation rejects
@@ -277,8 +281,8 @@ snapshot TTL `>= 5`.
   plaintext HTTP on a public interface.
 - The adapter never logs tokens. It does log transport errors, which can include
   the request URL (host and port, not the token).
-- `apply_to_ops = true` is a deliberate break-glass path: an operator keeps `/spb`
-  access even when StonyPerms data is unavailable. Set it to `false` when
+- `apply_to_ops = true` is a deliberate break-glass path: an operator keeps
+  `/stonyperms` access even when StonyPerms data is unavailable. Set it to `false` when
   permission data must be the only authority.
 - Cached snapshots are trusted as Gate output. Treat the Gate API as a trusted
   peer and do not point `base_url` at an untrusted host.

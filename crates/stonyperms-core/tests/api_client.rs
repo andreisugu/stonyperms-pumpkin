@@ -653,7 +653,7 @@ fn editor_session_returns_the_browser_url() {
     let client = StonyPermsClient::new(transport.clone(), write_config());
 
     let session = block_on(client.create_editor_session(
-        serde_json::json!({"actor": "Console", "commandAlias": "spb"}),
+        serde_json::json!({"actor": "Console", "commandAlias": "stonyperms"}),
         Some("Console"),
     ))
     .expect("session must decode");
@@ -669,7 +669,7 @@ fn editor_session_returns_the_browser_url() {
         request.headers.get("authorization"),
         Some(&format!("Bearer {WRITE_TOKEN}"))
     );
-    assert_eq!(body_json(&request)["commandAlias"], "spb");
+    assert_eq!(body_json(&request)["commandAlias"], "stonyperms");
 }
 
 #[test]

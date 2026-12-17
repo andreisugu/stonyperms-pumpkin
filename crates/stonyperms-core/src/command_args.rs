@@ -1,4 +1,4 @@
-//! Command argument normalization and parsing helpers for `/spb`.
+//! Command argument normalization and parsing helpers for `/stonyperms`.
 //!
 //! Pumpkin hands command handlers the raw input after the command name.
 //! [`normalize_quoted_args`] splits that input the way the Paper/Fabric bridge

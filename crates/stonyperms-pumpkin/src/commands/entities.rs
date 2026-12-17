@@ -122,7 +122,7 @@ pub(crate) async fn resolve_user_id(context: &Ctx<'_>, target: &str) -> String {
     uuid.to_string()
 }
 
-/// `/spb <user|group> <target> permission info [page]`
+/// `/stonyperms <user|group> <target> permission info [page]`
 pub(crate) async fn permission_info(
     context: &Ctx<'_>,
     is_user: bool,
@@ -197,7 +197,8 @@ fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String
     (parsed, contexts)
 }
 
-/// `/spb <user|group> <target> permission set|settemp <node> [true|false] [duration] [contexts...]`
+/// `/stonyperms <user|group> <target> permission set|settemp <node> [true|false] [duration]
+/// [contexts...]`
 /// `'node' = value`, with the expiry appended when the write is temporary.
 fn permission_summary(node: &str, value: bool, duration_seconds: i64) -> String {
     if duration_seconds > 0 {
@@ -269,7 +270,7 @@ pub(crate) async fn permission_set(
     }
 }
 
-/// `/spb <user|group> <target> permission unset <node> [contexts...]`
+/// `/stonyperms <user|group> <target> permission unset <node> [contexts...]`
 pub(crate) async fn permission_unset(
     context: &Ctx<'_>,
     is_user: bool,
@@ -305,7 +306,7 @@ pub(crate) async fn permission_unset(
     }
 }
 
-/// `/spb <user|group> <target> parent info`
+/// `/stonyperms <user|group> <target> parent info`
 pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) {
     if is_user {
         match context.runtime.user(target).await {
@@ -372,7 +373,8 @@ fn parse_parent_args(action: &str, rest: &str) -> (ParentArgs, BTreeMap<String, 
     (parsed, contexts)
 }
 
-/// `/spb user <target> parent add|addtemp|accumulate|set <group> [duration] [mode] [contexts...]`
+/// `/stonyperms user <target> parent add|addtemp|accumulate|set <group> [duration] [mode]
+/// [contexts...]`
 pub(crate) async fn user_parent_add(
     context: &Ctx<'_>,
     target: &str,
@@ -418,7 +420,7 @@ pub(crate) async fn user_parent_add(
     }
 }
 
-/// `/spb user <target> parent remove|removetemp <group> [contexts...]`
+/// `/stonyperms user <target> parent remove|removetemp <group> [contexts...]`
 pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &str, rest: &str) {
     if !context.allow_write() {
         return;
@@ -436,7 +438,7 @@ pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &
     }
 }
 
-/// `/spb user <target> setprimary|primarygroup <group>`
+/// `/stonyperms user <target> setprimary|primarygroup <group>`
 pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &str) {
     if !context.allow_write() {
         return;
@@ -453,7 +455,7 @@ pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &st
     }
 }
 
-/// `/spb group <name> parent add <group> [contexts...]`
+/// `/stonyperms group <name> parent add <group> [contexts...]`
 pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
     if !context.allow_write() {
         return;
@@ -470,7 +472,7 @@ pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str
     }
 }
 
-/// `/spb group <name> parent remove <group> [contexts...]`
+/// `/stonyperms group <name> parent remove <group> [contexts...]`
 pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
     if !context.allow_write() {
         return;
@@ -487,7 +489,7 @@ pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &
     }
 }
 
-/// `/spb <user|group> <target> meta set|settemp <key> <value> [contexts...]`
+/// `/stonyperms <user|group> <target> meta set|settemp <key> <value> [contexts...]`
 pub(crate) async fn meta_set(
     context: &Ctx<'_>,
     is_user: bool,
@@ -537,7 +539,7 @@ pub(crate) async fn meta_set(
     }
 }
 
-/// `/spb <user|group> <target> meta unset <key> [contexts...]`
+/// `/stonyperms <user|group> <target> meta unset <key> [contexts...]`
 pub(crate) async fn meta_unset(
     context: &Ctx<'_>,
     is_user: bool,
@@ -576,7 +578,7 @@ pub(crate) async fn meta_unset(
     }
 }
 
-/// `/spb <user|group> <target> prefix|suffix set|add <priority> <value> [contexts...]`
+/// `/stonyperms <user|group> <target> prefix|suffix set|add <priority> <value> [contexts...]`
 pub(crate) async fn affix_set(
     context: &Ctx<'_>,
     is_user: bool,
@@ -648,7 +650,7 @@ pub(crate) async fn affix_set(
     }
 }
 
-/// `/spb <user|group> <target> prefix|suffix remove <priority> [contexts...]`
+/// `/stonyperms <user|group> <target> prefix|suffix remove <priority> [contexts...]`
 pub(crate) async fn affix_remove(
     context: &Ctx<'_>,
     is_user: bool,
@@ -936,7 +938,7 @@ async fn parent_verb(
     }
 }
 
-/// `/spb user|group <target> parent settrack <track> <group> [contexts...]`
+/// `/stonyperms user|group <target> parent settrack <track> <group> [contexts...]`
 async fn track_set(
     context: &Ctx<'_>,
     is_user: bool,
@@ -975,7 +977,7 @@ async fn track_set(
     }
 }
 
-/// `/spb user|group <target> parent cleartrack <track>`
+/// `/stonyperms user|group <target> parent cleartrack <track>`
 async fn track_clear(context: &Ctx<'_>, is_user: bool, target: &str, track: &str) {
     if !context.allow_write() {
         return;

@@ -84,7 +84,7 @@ A run asserts five things:
 | Claim | What has to appear |
 | :--- | :--- |
 | The component loads | `StonyPerms Pumpkin adapter loaded`, then `Loaded stonyperms-pumpkin` |
-| `/spb status` is usable | `Mode: <mode> \| Server: pumpkin-live-check \| Source: <source>` |
+| `/stonyperms status` is usable | `Mode: <mode> \| Server: pumpkin-live-check \| Source: <source>` |
 | A known group is visible | `StonyPerms groups (2):` and the group that mode must have |
 | Gate is reachable | `Gate health: ok schema 1 revision 7 write false sse true` (bridge only) |
 | The SQLite store is real | `<storage_dir>/stonyperms.db` with Gate's 16 prefixed tables, schema version 1 |
@@ -92,9 +92,9 @@ A run asserts five things:
 The console sequence is fixed, and every line is waited for rather than slept on:
 
 ```text
-spb status
-spb health          bridge mode only, the one command that asks Gate live
-spb group list
+stonyperms status
+stonyperms health   bridge mode only, the one command that asks Gate live
+stonyperms group list
 stop
 ```
 

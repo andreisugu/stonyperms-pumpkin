@@ -2,7 +2,7 @@
 //!
 //! Argument 1 names the plain file to write; the gzipped sibling is written next to it with
 //! `.gz` appended, so `export.json` and `export.json.gz` come out of one run. Both go through
-//! [`stonyperms_core::local::bundle::write_export`], which is the same code `/spb export`
+//! [`stonyperms_core::local::bundle::write_export`], which is the same code `/stonyperms export`
 //! uses: serializing a bundle, gzip-compressing it, and renaming the result into place.
 //!
 //! The fixture is seeded into a throwaway JSON store first and read back, so the bundle is

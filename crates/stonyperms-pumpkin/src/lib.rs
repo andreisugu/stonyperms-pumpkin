@@ -4,7 +4,7 @@
 //!
 //! 1. Answer Pumpkin permission checks from a cached Gate snapshot.
 //! 2. Keep that cache fresh from `bridge.refresh_seconds` and Gate's revision counter.
-//! 3. Expose the `/spb` and `/stonyperms` command trees for diagnostics and opt-in writes.
+//! 3. Expose the `/stonyperms` command tree for diagnostics and opt-in writes.
 //!
 //! Gate remains the single writer in bridge mode. Standalone mode loads the canonical JSON
 //! storage format through `stonyperms-core`.
@@ -35,11 +35,10 @@ use crate::runtime::Runtime;
 
 /// Node that gates the whole command tree.
 const ADMIN_PERMISSION: &str = "stonyperms-pumpkin:admin";
-const LEGACY_ADMIN_PERMISSION: &str = "stonyperms.bridge.admin";
 /// Node that can veto one sender's writes while the write tier stays on.
 pub(crate) const WRITE_PERMISSION: &str = "stonyperms-pumpkin:write";
 /// Names the command tree answers to.
-const COMMAND_NAMES: [&str; 2] = ["spb", "stonyperms"];
+const COMMAND_NAMES: [&str; 1] = ["stonyperms"];
 /// Server ticks per second, used to convert the configured interval.
 const TICKS_PER_SECOND: u64 = 20;
 
@@ -101,8 +100,11 @@ impl Plugin for StonyPermsPlugin {
         }
 
         for (node, description) in [
-            (ADMIN_PERMISSION, "Administrative access to /spb"),
-            (WRITE_PERMISSION, "StonyPerms writes issued from /spb"),
+            (ADMIN_PERMISSION, "Administrative access to /stonyperms"),
+            (
+                WRITE_PERMISSION,
+                "StonyPerms writes issued from /stonyperms",
+            ),
         ] {
             context
                 .register_permission(&Permission {

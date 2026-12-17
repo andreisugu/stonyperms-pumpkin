@@ -19,9 +19,9 @@
 #      then installs its own copy of both;
 #   5. boots the host and feeds the console:
 #
-#        spb status
-#        spb health          (bridge mode only)
-#        spb group list
+#        stonyperms status
+#        stonyperms health         (bridge mode only)
+#        stonyperms group list
 #        stop
 #
 #   6. asserts on the output, and on the sqlite file when that store is under test;
@@ -83,8 +83,8 @@ usage() {
 usage: scripts/live-check.sh [options]
 
 Boots the real Pumpkin host and checks the adapter inside it: that the component
-loads, /spb status answers, a known group is listed, and — for sqlite — that the
-database file and its tables appear.
+loads, /stonyperms status answers, a known group is listed, and — for sqlite —
+that the database file and its tables appear.
 
 Options:
   --mode bridge|standalone    run the adapter against a mock Gate, or against its own
@@ -631,15 +631,15 @@ expect_output "the host registered the plugin" "Loaded stonyperms-pumpkin" 5
 # --- the command sequence ----------------------------------------------------------------
 
 if [ "$MODE" = bridge ]; then
-    console 'spb status'
+    console 'stonyperms status'
     expect_output \
         "status reports bridge mode, the configured backend, and the Gate URL" \
         "Mode: bridge | Server: $SERVER_NAME | Source: $GATE_URL"
-    console 'spb health'
+    console 'stonyperms health'
     expect_output \
         "health reaches the mock Gate and reads its snapshot" \
         "Gate health: ok schema 1 revision 7 write false sse true"
-    console 'spb group list'
+    console 'stonyperms group list'
     expect_output \
         "group list returns the snapshot's groups" \
         "StonyPerms groups (2):"
@@ -647,7 +647,7 @@ if [ "$MODE" = bridge ]; then
         "the vip group from the mock Gate is visible" \
         "  vip (weight=10, display=VIP)"
 else
-    console 'spb status'
+    console 'stonyperms status'
     if [ "$STORAGE" = sqlite ]; then
         SOURCE=data/$STORAGE_DIR_NAME/stonyperms.db
     else
@@ -659,7 +659,7 @@ else
     expect_output \
         "status names the local engine as the policy" \
         "Policy: local engine | Stale grace: n/a"
-    console 'spb group list'
+    console 'stonyperms group list'
     expect_output \
         "group list returns the seeded store" \
         "StonyPerms groups (2):"

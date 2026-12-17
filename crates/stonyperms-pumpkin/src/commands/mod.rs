@@ -1,4 +1,4 @@
-//! `/spb` and `/stonyperms` command trees.
+//! The `/stonyperms` command tree.
 //!
 //! The tree is declared once as a [`Spec`] graph and turned into Brigadier nodes at load time, so
 //! every literal and argument name lives in exactly one place. Dispatch matches the *route* (the
@@ -6,9 +6,9 @@
 //! free of hand-rolled index arithmetic and mirrors the Paper/Fabric bridge verb groups:
 //!
 //! ```text
-//! /spb user <target> parent add <group> [duration] [contexts...]
-//! /spb group <name> permission set <node> [true|false]
-//! /spb track <name> set <group...>
+//! /stonyperms user <target> parent add <group> [duration] [contexts...]
+//! /stonyperms group <name> permission set <node> [true|false]
+//! /stonyperms track <name> set <group...>
 //! ```
 
 mod admin;
@@ -526,7 +526,7 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     }
 }
 
-/// Builds the `/spb` and `/stonyperms` command tree.
+/// Builds the `/stonyperms` command tree.
 #[must_use]
 pub fn build(runtime: Arc<Runtime>) -> Command {
     let names = crate::COMMAND_NAMES.map(str::to_owned);

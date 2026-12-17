@@ -689,7 +689,7 @@ mod tests {
     }
 
     /// Every read-only operation must agree with the path the command surface uses, because a
-    /// caller should not be able to get one answer over IPC and a different one from `/spb`.
+    /// caller should not be able to get one answer over IPC and a different one from `/stonyperms`.
     #[test]
     fn every_operation_answers_the_same_as_its_command_path() {
         let fixture = Fixture::seeded(&[SENDER]);
@@ -697,7 +697,7 @@ mod tests {
         let uuid = fixture.uuid;
         let id = uuid.to_string();
 
-        // The permission-check event and `/spb check` both resolve through this runtime.
+        // The permission-check event and `/stonyperms check` both resolve through this runtime.
         let event_decision = fixture.runtime.check_cached(uuid, GROUP_NODE, &contexts);
         let checked = fixture.result(json!({
             "v": 1, "op": "check", "uuid": uuid.to_string(), "permission": GROUP_NODE,
@@ -737,7 +737,7 @@ mod tests {
             suffix
         );
 
-        // `/spb user <id> info` reads the stored record; the resolved answers must match it.
+        // `/stonyperms user <id> info` reads the stored record; the resolved answers must match it.
         let record = block_on(fixture.runtime.user(&id));
         assert!(
             record.is_ok(),

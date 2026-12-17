@@ -1,4 +1,4 @@
-//! `/spb track ...` routing.
+//! `/stonyperms track ...` routing.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use stonyperms_core::model::MutationResponse;
@@ -8,8 +8,8 @@ use super::entities;
 use super::format;
 use super::{Ctx, records};
 
-/// Usage line shown by `/spb track` and by a name without an action.
-const USAGE: &str = "&6Usage: &f/spb track <list|<name> <info|create|delete|set>>";
+/// Usage line shown by `/stonyperms track` and by a name without an action.
+const USAGE: &str = "&6Usage: &f/stonyperms track <list|<name> <info|create|delete|set>>";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
@@ -29,7 +29,7 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
             create(context, &name, &groups).await;
         }
         ["create"] => context.send(format_args!(
-            "{}Usage: &f/spb track {name} create <group1> [group2 ...]",
+            "{}Usage: &f/stonyperms track {name} create <group1> [group2 ...]",
             format::ERROR
         )),
         ["delete"] => delete(context, &name).await,
@@ -38,7 +38,7 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
             set(context, &name, &groups).await;
         }
         ["set"] => context.send(format_args!(
-            "{}Usage: &f/spb track {name} set <group1> [group2 ...]",
+            "{}Usage: &f/stonyperms track {name} set <group1> [group2 ...]",
             format::ERROR
         )),
         _ => context.send(USAGE),

@@ -13,8 +13,8 @@ use pumpkin_plugin_api::permission::PermissionLevel;
 use pumpkin_plugin_api::{Player, Server, scheduler};
 use tracing::warn;
 
+use crate::ADMIN_PERMISSION;
 use crate::runtime::{Runtime, uuid_of};
-use crate::{ADMIN_PERMISSION, LEGACY_ADMIN_PERMISSION};
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
 pub struct PermissionCheck {
@@ -40,7 +40,8 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         let config = self.runtime.config();
 
         // Break-glass: operators always pass the admin node so a misconfigured snapshot can never
-        // lock them out of `/spb`. The Paper/Fabric bridge keeps this independent of `applyToOps`
+        // lock them out of `/stonyperms`. The Paper/Fabric bridge keeps this independent of
+        // `applyToOps`
         // for the same reason.
         if check.permission == ADMIN_PERMISSION && Self::is_operator(&check.player) {
             check.permission_result = true;
@@ -56,16 +57,9 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
-        let mut decision = self
+        let decision = self
             .runtime
             .check_cached(uuid, &check.permission, &contexts);
-        if !decision.defined() && check.permission == ADMIN_PERMISSION {
-            // Gate operators may still grant the legacy Paper/Fabric node. An unusable cache
-            // produces a defined `false` instead, so a fail-closed backend never reaches here.
-            decision = self
-                .runtime
-                .check_cached(uuid, LEGACY_ADMIN_PERMISSION, &contexts);
-        }
         // `undefined` leaves Pumpkin's own default in place rather than guessing a value.
         if let Some(value) = decision.value.as_bool() {
             check.permission_result = value;

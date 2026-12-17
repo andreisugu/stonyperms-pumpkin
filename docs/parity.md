@@ -43,15 +43,15 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Explicit denials (`false`) | Applied | Applied | **Yes** |
 | Contexts sent | `server` from config, `world` per player, plus static `chat.contexts` | `server` from `server-name`; callers pass whatever else they need | **Yes** — this adapter sends at least what the bridge sends (`StonyPermsClient.java:174` sends `server` alone) and additionally derives `world` per player, so it is not behind. Neither sibling has per-world or per-region config blocks, so there is nothing to match there |
 | Context bounds | 16 entries, key <=32 chars, value <=128 bytes | Same Gate API bounds | **Yes** |
-| Offline players | `check`/`refresh` resolve a stored UUID or name through the API | Fabric answers offline checks from cached snapshots | **Parity as far as the host allows, and the difference is host-side** — Pumpkin offers no offline surface at all: the only permission hook is `player-permission-check-event`, which carries a live `player` handle (`pumpkin-plugin-api/wit/event.wit:77`); `register-permission` declares nodes rather than registering a resolver (`context.wit:55`); and `context.wit` exposes no player lookup by UUID or name, so a plugin cannot even name an offline subject. Fabric answers offline checks because it has a snapshot cache and a resolver registry Pumpkin does not. `/spb check` against a stored record remains the only offline path, and it is diagnostics by construction |
+| Offline players | `check`/`refresh` resolve a stored UUID or name through the API | Fabric answers offline checks from cached snapshots | **Parity as far as the host allows, and the difference is host-side** — Pumpkin offers no offline surface at all: the only permission hook is `player-permission-check-event`, which carries a live `player` handle (`pumpkin-plugin-api/wit/event.wit:77`); `register-permission` declares nodes rather than registering a resolver (`context.wit:55`); and `context.wit` exposes no player lookup by UUID or name, so a plugin cannot even name an offline subject. Fabric answers offline checks because it has a snapshot cache and a resolver registry Pumpkin does not. `/stonyperms check` against a stored record remains the only offline path, and it is diagnostics by construction |
 | Periodic refresh | 30s repeating task, per-context batching | `refresh-seconds` (30) polling | **Yes** |
 | Conditional requests | `If-None-Match` / `304`, revision guard | `ETag` / `304`, revision guard | **Yes** |
 | Batch snapshots | `POST /v1/players/batch`, <=100 per call, grouped by context set | Yes | **Yes** |
 | Live updates (SSE) | One bounded `GET /v1/events` read per `api.sse_poll_seconds` (default 5s, off unless `api.sse_enabled`), body dropped after at most 250ms; no subscription is ever held open | `GET /v1/events` with 1s-30s backoff | **Partial, and a workaround rather than parity** — measured in the Pumpkin host: propagation 0.55-1.1s at a 1s poll and 2.4-2.9s at a 5s poll against 28-29s for the 30s polling baseline, with console commands still 4 of 4. The host bug that makes a subscription impossible is unchanged. See gap 1 |
 | Join warm-up | Refresh scheduled +1 tick after join | Yes | **Yes** |
-| `/spb` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
+| `/stonyperms` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
-| Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value | **Yes** |
+| Admin permission | `stonyperms-pumpkin:admin`, the only node accepted, default operator level 3. The legacy bridge-era node (`stonyperms.bridge.admin`) is no longer honoured | `stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
 | Write tier | Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default | `stonyperms.write` plus `write.enabled` | **Yes** — a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
@@ -60,18 +60,18 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata | Stored with expiry | **Yes** |
 | Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
-| Editor sessions (`/spb editor`, `/spb applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
-| Tree sessions (`/spb tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
+| Editor sessions (`/stonyperms editor`, `/stonyperms applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
+| Tree sessions (`/stonyperms tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
 | Track assignment (`settrack`, `cleartrack`) | Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does | Yes | **Yes** |
-| Audit log (`/spb log`) | `GET /v1/logs`, and the local audit trail in standalone | `/spb log`, `GET /v1/logs` | **Yes** |
-| Mass update / delete (`/spb bulkupdate`) | Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing. The preview is `POST /v1/bulkupdate` with `dryRun: true`, the write the same call with `dryRun: false` | `bulkupdate` previews with `dryRun: true`, then applies the same call with `dryRun: false`, and offers a clickable 60s `confirm <code>` over it plus the same `--confirm` flag | **Yes** — the same preview/write pair on both sides; the code is a console convenience wrapped around the two calls, not a different contract |
-| Export / import | Standalone: `/spb export [name]` and `/spb import <name> [--replace]` write and read Gate's own `ExportBundle` — `schemaVersion`, `exportedAt`, `exportedBy`, `groups`, `tracks`, `users`, with `model/*.go` json tags — under `exports/`, as `.json` or `.json.gz`, with Gate's name rules; bridge mode has no API to call | `/sp export <file>` and `/sp import <file> [--replace]` | **Yes** — the files are interchangeable in both directions, and the direction that matters was executed: Gate's own `ImportFromFile` imported an export written here, plain and `.json.gz`, restoring groups, tracks, users, priority meta entries with contexts, and affixes with priorities. This adapter also defaults to a timestamped name where Gate requires one |
-| Verbose (`/spb verbose`) | A local ring buffer of resolved decisions: `record`, `stop`, `show [n]`, `clear`, rendered with source and contexts | Gate-side recording plus the web viewer | **Partial, and the upload half is impossible** — Gate's `POST /v1/verbose/sessions` accepts only `{actor, commandAlias}` and publishes `engine.StopVerboseRecording()`, its own in-process recording (`api/web.go:212`, `engine/engine.go:202`); it has no endpoint that accepts records from a client, so this adapter cannot push its ring buffer there. What remains genuinely different is the web viewer, which needs a browser and a server neither of which a WASI plugin provides |
+| Audit log (`/stonyperms log`) | `GET /v1/logs`, and the local audit trail in standalone | `/sp log`, `GET /v1/logs` | **Yes** |
+| Mass update / delete (`/stonyperms bulkupdate`) | Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing. The preview is `POST /v1/bulkupdate` with `dryRun: true`, the write the same call with `dryRun: false` | `bulkupdate` previews with `dryRun: true`, then applies the same call with `dryRun: false`, and offers a clickable 60s `confirm <code>` over it plus the same `--confirm` flag | **Yes** — the same preview/write pair on both sides; the code is a console convenience wrapped around the two calls, not a different contract |
+| Export / import | Standalone: `/stonyperms export [name]` and `/stonyperms import <name> [--replace]` write and read Gate's own `ExportBundle` — `schemaVersion`, `exportedAt`, `exportedBy`, `groups`, `tracks`, `users`, with `model/*.go` json tags — under `exports/`, as `.json` or `.json.gz`, with Gate's name rules; bridge mode has no API to call | `/sp export <file>` and `/sp import <file> [--replace]` | **Yes** — the files are interchangeable in both directions, and the direction that matters was executed: Gate's own `ImportFromFile` imported an export written here, plain and `.json.gz`, restoring groups, tracks, users, priority meta entries with contexts, and affixes with priorities. This adapter also defaults to a timestamped name where Gate requires one |
+| Verbose (`/stonyperms verbose`) | A local ring buffer of resolved decisions: `record`, `stop`, `show [n]`, `clear`, rendered with source and contexts | Gate-side recording plus the web viewer | **Partial, and the upload half is impossible** — Gate's `POST /v1/verbose/sessions` accepts only `{actor, commandAlias}` and publishes `engine.StopVerboseRecording()`, its own in-process recording (`api/web.go:212`, `engine/engine.go:202`); it has no endpoint that accepts records from a client, so this adapter cannot push its ring buffer there. What remains genuinely different is the web viewer, which needs a browser and a server neither of which a WASI plugin provides |
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
-| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
+| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/stonyperms` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
 | Update events to plugins | None: a caller polls the `revision` every IPC response carries | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap, host-blocked** — push needs the host to deliver an event another plugin wrote, and `register-event` subscribes only to the closed `pumpkin:plugin/event` union, which nothing outside the host can extend. `ipc.wit` has no subscription, no way to enumerate recipients, and no way to address anyone but a plugin id the caller already knows, so polling the revision is the only honest change signal |
 | Failure policy | `fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise | `fail-closed` enforced | **Yes** |
 | Credential model | Inline / file / env, read + distinct write token, 16-char floor | Same model, same env names (`STONYPERMS_*`) | **Yes** |
@@ -80,7 +80,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 
 1. **Live updates need a workaround for a host bug.** Holding a `wasi:http`
    response body open across host ticks stops this plugin's own dispatch: while
-   the stream was open, `0` of `4` `/spb` commands were answered, and every
+   the stream was open, `0` of `4` `/stonyperms` commands were answered, and every
    console command queued behind them was never read. The server's own commands
    still answered (`/list` in 19ms) when one was issued before the block, so what
    dies is plugin-level command and permission dispatch, not the whole tick loop
@@ -93,7 +93,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
    arrive, and dropping the body after at most 250ms. Because a pending body read
    blocks the plugin's own dispatch for exactly as long as it is pending, the
    read budget is what bounds the delay a check can be made to wait:
-   `/spb status` answered in 0.65-0.74s under a 1s budget and 2.07-2.49s under a
+   `/stonyperms status` answered in 0.65-0.74s under a 1s budget and 2.07-2.49s under a
    2.5s budget, so the shipped budget is 250ms (worst observed delay 196ms).
 
    Measured on the local harness with a mock Gate, `refresh_seconds = 30`, no
@@ -140,7 +140,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
    imports **no `wasi:sockets` interface at all**, so it cannot express a socket
    on any host. Those engines would need an HTTP SQL gateway and Gate deployment
    would have to provide one.
-3. **Web sessions need Gate.** `/spb editor`, `/spb tree`, and `/spb applyedits`
+3. **Web sessions need Gate.** `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
 5. **No placeholder or in-process service surface.** Pumpkin has no
@@ -167,24 +167,24 @@ implemented here | **N/A** no equivalent on Pumpkin.
   `BridgeService.resolve` case for case, including the `bridge:unavailable` label.
 - **Credential model**: same precedence rules, same environment variable names,
   same distinct-write-token requirement.
-- **Command contract**: `/spb` and `/stonyperms` are registered, `/sp` is never
-  claimed, and the admin node is identical.
+- **Command contract**: `/stonyperms` is the only name registered, `/sp` is never
+  claimed, and the admin node is `stonyperms-pumpkin:admin`.
 
 ## Verifying parity yourself
 
 On a Pumpkin backend with a Gate snapshot available:
 
 ```text
-/spb status
-/spb check <player> gate.command.server
-/spb refresh <player>
-/spb search <permission>
+/stonyperms status
+/stonyperms check <player> gate.command.server
+/stonyperms refresh <player>
+/stonyperms search <permission>
 ```
 
 On a Paper or Fabric backend pointing at the same Gate instance:
 
 ```text
-/spb check <player> gate.command.server
+/stonyperms check <player> gate.command.server
 ```
 
 The `permission = value (source)` lines must match. If they do not, compare the
@@ -194,11 +194,11 @@ age — the Pumpkin adapter may simply be one refresh cycle behind.
 For standalone mode, stop Gate and compare against its own `/sp` console:
 
 ```text
-/spb status                     # Mode: standalone, Source: data/data
-/spb group list
-/spb group <name> permission set <node> true
-/spb check <uuid> <node>        # answered by the local engine
-/spb log
+/stonyperms status                                  # Mode: standalone, Source: data/data
+/stonyperms group list
+/stonyperms group <name> permission set <node> true
+/stonyperms check <uuid> <node>                     # answered by the local engine
+/stonyperms log
 ```
 
 ## Status note

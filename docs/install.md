@@ -2,7 +2,7 @@
 
 The adapter is a **WebAssembly component** loaded by [PumpkinMC](https://pumpkinmc.org).
 It answers Pumpkin permission checks from a Gate snapshot cache and adds a
-`/spb` command for diagnostics.
+`/stonyperms` command for diagnostics.
 
 ## Requirements
 
@@ -142,20 +142,26 @@ token that differs from the read token.
 | Check | Command / expectation |
 | :--- | :--- |
 | Plugin loaded | Log line `StonyPerms Pumpkin adapter loaded` |
-| Connection and cache | `/spb status` — shows mode, server name, API base URL, revision, write state, cached player count |
-| Permission resolution | `/spb check <player> <permission>` — authoritative `POST /v1/check`, not the cache |
-| Cache refresh | `/spb refresh` (all online players) or `/spb refresh <player>` |
+| Connection and cache | `/stonyperms status` — shows mode, server name, API base URL, revision, write state, cached player count |
+| Permission resolution | `/stonyperms check <player> <permission>` — authoritative `POST /v1/check`, not the cache |
+| Cache refresh | `/stonyperms refresh` (all online players) or `/stonyperms refresh <player>` |
 | API reachable | `curl -sf -H "Authorization: Bearer $(cat read.token)" http://127.0.0.1:8737/v1/health` |
 | Artifact integrity | `sha256sum -c SHA256SUMS` next to the downloaded `.wasm` |
 
-`/spb check` output includes the resolution source, for example
+`/stonyperms check` output includes the resolution source, for example
 `gate.command.server = true (group:admin)`. `undefined` means no node matched
 and Pumpkin's own default applies.
 
 ## Administration access
 
-`/spb` and `/stonyperms` are gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured) node, which
-the component registers with a default of **operator level 3**.
+`/stonyperms` is gated on the `stonyperms-pumpkin:admin` node, which the component
+registers with a default of **operator level 3**.
+
+**Upgrading:** `stonyperms.bridge.admin` is no longer accepted. It was an alias for the
+admin node, it is gone, and nothing replaces it: an operator whose groups hold
+`stonyperms.bridge.admin` loses access to `/stonyperms` until `stonyperms-pumpkin:admin`
+is granted. The same release retires the dual command name — the tree answers to
+`/stonyperms` and to nothing else.
 
 When `bridge.apply_to_ops = true` (default), players at permission level 3 or 4
 pass the admin node as a break-glass path even if the Gate snapshot has no value
@@ -171,7 +177,7 @@ StonyPerms data.
 | `bridge mode requires a read token of at least 16 characters` | Token missing, too short, or the token file is unreadable |
 | `read and write tokens must be distinct` | `write_enabled = true` with a copy of the read token |
 | `api.base_url must start with http:// or https://` | Fix the URL; a trailing `/` is stripped automatically |
-| `/spb status` shows `Last error: ...` | Gate unreachable or rejecting the token; check the URL, token, and Gate API logs |
+| `/stonyperms status` shows `Last error: ...` | Gate unreachable or rejecting the token; check the URL, token, and Gate API logs |
 | Checks silently fall back to Pumpkin defaults | No usable snapshot for that player/context, or the snapshot result is `undefined` |
 | Permission changes are slow to apply | The full refresh runs every `refresh_seconds` (default 30s). Set `api.sse_enabled = true` to poll `/v1/events` every `api.sse_poll_seconds` (default 5s) instead; that cut measured propagation from 28-29s to 0.6-1.1s at a 1s poll, at the cost of holding the plugin's own dispatch for up to 250ms per poll |
 

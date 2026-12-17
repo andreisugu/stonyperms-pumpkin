@@ -709,7 +709,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         })
     }
 
-    /// Serializes the whole store as Gate's export bundle, for `/spb export`.
+    /// Serializes the whole store as Gate's export bundle, for `/stonyperms export`.
     ///
     /// Groups, tracks, and users are sorted by name and by UUID string like `ExportToFile`,
     /// so two exports of the same store produce the same file.
@@ -731,7 +731,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         Ok(bundle)
     }
 
-    /// Loads groups, tracks, and users from Gate's export bundle, for `/spb import`.
+    /// Loads groups, tracks, and users from Gate's export bundle, for `/stonyperms import`.
     ///
     /// `replace` deletes every group, track, and user the bundle does not carry — the
     /// `default` group always survives — which is what Gate's `--replace` does. Without it

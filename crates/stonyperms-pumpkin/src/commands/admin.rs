@@ -11,11 +11,11 @@ use super::args;
 use super::{Ctx, format, records};
 
 /// Nodes this adapter answers, offered to StonyPermsWeb as editor vocabulary.
-const PLUGIN_PERMISSIONS: [&str; 2] = ["stonyperms-pumpkin:admin", "stonyperms.bridge.admin"];
+const PLUGIN_PERMISSIONS: [&str; 1] = ["stonyperms-pumpkin:admin"];
 
-/// Help lines shown by `/spb` and `/spb help`.
+/// Help lines shown by `/stonyperms` and `/stonyperms help`.
 const HELP: &[&str] = &[
-    "&6StonyPerms &7(Pumpkin) &8- &f/spb <subcommand>",
+    "&6StonyPerms &7(Pumpkin) &8- &f/stonyperms <subcommand>",
     "&7status&8, &7info &8- &fconnection, revision, cache size, refresh age",
     "&7health &8- &fGET /v1/health from Gate",
     "&7refresh &8[&fplayer&8] &8- &fre-fetch evaluated snapshots",
@@ -315,7 +315,7 @@ async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap
     Some((uuid, context.runtime.operator_contexts()))
 }
 
-/// Directory under the plugin data folder where `/spb export` writes bundles.
+/// Directory under the plugin data folder where `/stonyperms export` writes bundles.
 fn exports_dir(context: &Ctx<'_>) -> std::path::PathBuf {
     context.runtime.data_folder().join("exports")
 }
@@ -327,7 +327,7 @@ fn file_label(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Splits `/spb import <name> [--replace]` into the file name and the replace flag.
+/// Splits `/stonyperms import <name> [--replace]` into the file name and the replace flag.
 ///
 /// `--replace` deletes whatever the bundle does not carry, exactly like `/sp import
 /// <filename> --replace`; without it the bundle merges over the store.
@@ -344,7 +344,7 @@ fn split_import_args(raw: &str) -> (String, bool) {
     (name, replace)
 }
 
-/// `/spb export [name]` — writes the local store in Gate's export bundle format.
+/// `/stonyperms export [name]` — writes the local store in Gate's export bundle format.
 ///
 /// The file lands in `exports/` under the plugin data folder. `name` follows Gate's rules —
 /// a bare file name, with `.json` appended unless it already ends in `.json` or `.gz` — and
@@ -382,7 +382,7 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
     ));
 }
 
-/// `/spb import <name> [--replace]` — loads a bundle into the local store.
+/// `/stonyperms import <name> [--replace]` — loads a bundle into the local store.
 pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
@@ -393,7 +393,8 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     }
     let (name, replace) = split_import_args(raw);
     if name.is_empty() {
-        context.send("&cUsage: /spb import <name> [--replace] (a file in the exports folder)");
+        context
+            .send("&cUsage: /stonyperms import <name> [--replace] (a file in the exports folder)");
         return;
     }
     let (path, bundle) = match bundle::read_export(&exports_dir(context), &name) {
@@ -418,24 +419,26 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     }
 }
 
-/// `/spb verbose [record|stop|show [n]|clear]`
+/// `/stonyperms verbose [record|stop|show [n]|clear]`
 ///
 /// A local ring buffer of resolved decisions. Gate's own verbose viewer records inside the
 /// proxy and can only be started from its console, so this is the equivalent for one backend:
 /// turn recording on, exercise the server, then read the last decisions back.
 pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
-    let usage = "&cUsage: /spb verbose [record|stop|show [n]|clear]";
+    let usage = "&cUsage: /stonyperms verbose [record|stop|show [n]|clear]";
     let mut tokens = raw.split_whitespace();
     let action = tokens.next().unwrap_or("show").to_ascii_lowercase();
     match action.as_str() {
         "record" | "on" | "start" => {
             context.runtime.start_verbose();
-            context.send("&aRecording permission decisions. Run &f/spb verbose stop &ato end it.");
+            context.send(
+                "&aRecording permission decisions. Run &f/stonyperms verbose stop &ato end it.",
+            );
         }
         "stop" | "off" => {
             let held = context.runtime.stop_verbose();
             context.send(format_args!(
-                "&7Recording stopped; &f{held} &7decision(s) held. &f/spb verbose show &7reads them."
+                "&7Recording stopped; &f{held} &7decision(s) held. &f/stonyperms verbose show &7reads them."
             ));
         }
         "clear" => {
@@ -450,7 +453,7 @@ pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
                 .clamp(1, 200);
             let entries = context.runtime.verbose_entries(limit);
             if entries.is_empty() {
-                context.send("&7Nothing recorded yet. Start with &f/spb verbose record&7.");
+                context.send("&7Nothing recorded yet. Start with &f/stonyperms verbose record&7.");
                 return;
             }
             let mut lines = vec![format!("&6Verbose ({} recent):", entries.len())];
@@ -491,7 +494,7 @@ fn clock(at: i64) -> String {
     )
 }
 
-/// `/spb bulkupdate <scope> <update <field> <value>|delete> [where ...] [--confirm]`
+/// `/stonyperms bulkupdate <scope> <update <field> <value>|delete> [where ...] [--confirm]`
 ///
 /// Without `--confirm` the run is a preview: Gate reports the affected counts and nothing is
 /// written. The Paper/Fabric bridge hands out a short-lived code instead of a flag; this console
@@ -501,7 +504,7 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
     }
-    const USAGE: &str = "&cUsage: /spb bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm]";
+    const USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm]";
 
     let tokens: Vec<String> = raw.split_whitespace().map(str::to_owned).collect();
     let confirm = tokens
@@ -627,11 +630,11 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
     }
 }
 
-/// `/spb search <query> [page]`, matching the bridge's paged hit listing.
+/// `/stonyperms search <query> [page]`, matching the bridge's paged hit listing.
 pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
     let (query, page) = split_search_args(raw);
     if query.is_empty() {
-        context.send("&cUsage: /spb search <permission|group.<group>> [page]");
+        context.send("&cUsage: /stonyperms search <permission|group.<group>> [page]");
         return;
     }
     match context.runtime.search(&query).await {
@@ -640,7 +643,7 @@ pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
     }
 }
 
-/// Splits a trailing page number off a search query, as `/spb search vip fly 2` allows.
+/// Splits a trailing page number off a search query, as `/stonyperms search vip fly 2` allows.
 fn split_search_args(raw: &str) -> (String, usize) {
     let raw = raw.trim();
     if let Some((head, tail)) = raw.rsplit_once(' ')
@@ -693,7 +696,7 @@ fn search_lines(response: &SearchResponse, requested: usize) -> Vec<String> {
     lines
 }
 
-/// `/spb editor`, opening a StonyPermsWeb session for this sender.
+/// `/stonyperms editor`, opening a StonyPermsWeb session for this sender.
 pub(crate) async fn editor(context: &Ctx<'_>) {
     if !context.allow_write() {
         return;
@@ -701,7 +704,7 @@ pub(crate) async fn editor(context: &Ctx<'_>) {
     let actor = context.actor();
     let body = serde_json::json!({
         "actor": actor,
-        "commandAlias": "spb",
+        "commandAlias": "stonyperms",
         "extraPermissions": PLUGIN_PERMISSIONS,
     });
     match context
@@ -713,14 +716,14 @@ pub(crate) async fn editor(context: &Ctx<'_>) {
             context.send("&6[StonyPerms] &fWeb Editor link:");
             context.send(format_args!("&b{}", session.url));
             if !session.live_save {
-                context.send("&7After saving in the browser, run &f/spb applyedits <code>");
+                context.send("&7After saving in the browser, run &f/stonyperms applyedits <code>");
             }
         }
         Err(error) => context.send(format_args!("&cFailed to open web editor: {error}")),
     }
 }
 
-/// `/spb tree [root]`, opening the permission tree viewer.
+/// `/stonyperms tree [root]`, opening the permission tree viewer.
 pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
     if !context.allow_write() {
         return;
@@ -732,7 +735,7 @@ pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
     };
     let body = serde_json::json!({
         "actor": actor,
-        "commandAlias": "spb",
+        "commandAlias": "stonyperms",
         "root": root,
         "extraPermissions": PLUGIN_PERMISSIONS,
     });
@@ -754,14 +757,14 @@ pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
     }
 }
 
-/// `/spb applyedits <code>`, applying a portable `sp1_`/`sp2_` edit code.
+/// `/stonyperms applyedits <code>`, applying a portable `sp1_`/`sp2_` edit code.
 pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     if !context.allow_write() {
         return;
     }
     let code = code.trim();
     if code.is_empty() {
-        context.send("&cUsage: /spb applyedits <code>");
+        context.send("&cUsage: /stonyperms applyedits <code>");
         return;
     }
     let actor = context.actor();

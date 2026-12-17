@@ -76,7 +76,7 @@ nodes with a defined value. Unmanaged nodes keep Pumpkin's own defaults.
 ## Standalone mode
 
 `mode = "standalone"` runs the canonical engine and JSON storage in-process, with
-no Gate and no HTTP: permission checks, `/spb check`, and every `user`/`group`/
+no Gate and no HTTP: permission checks, `/stonyperms check`, and every `user`/`group`/
 `track` read and write answer from the files below. `Runtime` owns one backend, so
 the command surface is identical in both modes — see
 [crates/stonyperms-pumpkin/src/runtime.rs](crates/stonyperms-pumpkin/src/runtime.rs).
@@ -94,7 +94,8 @@ stored and used for tie-breaking, and a record whose expiry has passed is ignore
 evaluation. `unsettemp` applies to permission nodes and metadata alike, removing only an
 expiring value and leaving a permanent one in place instead of
 being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
-`/spb editor`, `/spb tree`, and `/spb applyedits` answer `Unsupported` here.
+`/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits` answer
+`Unsupported` here.
 
 The default layout is the canonical atomic JSON used by Gate and the Java bridge:
 
@@ -106,12 +107,13 @@ data/
   users/<uuid>.json
 ```
 
-`/spb export [name]` writes the whole store as Gate's own `ExportBundle` into `exports/` —
+`/stonyperms export [name]` writes the whole store as Gate's own `ExportBundle` into
+`exports/` —
 `schemaVersion`, `exportedAt`, `exportedBy`, `groups`, `tracks`, `users`, with the records and
 json tags Gate and the Java bridge already read from their files. The name follows Gate's
 rules: `.json` is appended unless it already ends in `.json` or `.gz`, a `.gz` name is
 gzip-compressed, and a name holding a path separator or `..` is refused.
-`/spb import <name> [--replace]` reads it back, trying `<name>`, `<name>.json`, then
+`/stonyperms import <name> [--replace]` reads it back, trying `<name>`, `<name>.json`, then
 `<name>.json.gz`. Without `--replace` the bundle merges over what is stored; with it, every
 group, track, and user the file does not carry is deleted, and the `default` group always
 survives. A backup therefore moves between Gate, the bridge, and this plugin with no
@@ -143,30 +145,29 @@ host. Run Gate with that backend and use `mode = "bridge"` instead.
 
 ## Commands
 
-Both modes register `/spb` and `/stonyperms`; neither claims `/sp`. The tree is
-gated on the `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also
-honoured) node, with operators at permission level 3 or 4 passing as a break-glass
-fallback when `apply_to_ops = true`:
+Both modes register `/stonyperms` only; neither claims `/sp`. The tree is gated on
+the `stonyperms-pumpkin:admin` node, with operators at permission level 3 or 4
+passing as a break-glass fallback when `apply_to_ops = true`:
 
 ```text
-/spb status | info | health | help                 connection, revision, policy
-/spb refresh [player]                              re-fetch evaluated snapshots
-/spb check <player|uuid> <permission>              authoritative single check
-/spb reload [remote] | sync | networksync          cache or Gate reload
-/spb search <query> [page]                         matching nodes and parents
-/spb bulkupdate <scope> <update|delete> ...        mass edit, preview by default
-/spb verbose [record|stop|show]                    why a node resolved the way it did
-/spb export [name] | import <name> [--replace]    Gate-format backup and restore
-/spb log [limit] [targetType=|target=|actor=]      audit trail
-/spb editor | tree [root] | applyedits <code>      StonyPermsWeb sessions (bridge only)
-/spb user <target> ...                             info|groups|parents|perms|permission|
-                                                   parent|meta|prefix|suffix|add|remove|
-                                                   setprimary|promote|demote|clear
-                                                   (parent also takes settrack|cleartrack)
-/spb group <list|name> ...                         info|members|create|delete|setweight|
-                                                   displayname|permission|parent|meta|
-                                                   prefix|suffix
-/spb track <list|name> ...                         info|create|delete|set
+/stonyperms status | info | health | help              connection, revision, policy
+/stonyperms refresh [player]                           re-fetch evaluated snapshots
+/stonyperms check <player|uuid> <permission>           authoritative single check
+/stonyperms reload [remote] | sync | networksync       cache or Gate reload
+/stonyperms search <query> [page]                      matching nodes and parents
+/stonyperms bulkupdate <scope> <update|delete> ...     mass edit, preview by default
+/stonyperms verbose [record|stop|show]                 why a node resolved the way it did
+/stonyperms export [name] | import <name> [--replace]  Gate-format backup and restore
+/stonyperms log [limit] [targetType=|target=|actor=]   audit trail
+/stonyperms editor | tree [root] | applyedits <code>   StonyPermsWeb sessions (bridge only)
+/stonyperms user <target> ...                          info|groups|parents|perms|permission|
+                                                       parent|meta|prefix|suffix|add|remove|
+                                                       setprimary|promote|demote|clear
+                                                       (parent also takes settrack|cleartrack)
+/stonyperms group <list|name> ...                      info|members|create|delete|setweight|
+                                                       displayname|permission|parent|meta|
+                                                       prefix|suffix
+/stonyperms track <list|name> ...                      info|create|delete|set
 ```
 
 Writes need `api.write_enabled` plus a write token distinct from the read token.
@@ -181,7 +182,7 @@ because the typed write client cannot express their duration, as described above
 | :--- | :--- | :--- |
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |
-| `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
+| `/stonyperms` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
 | Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
@@ -241,7 +242,7 @@ of `main`, not for production; see [docs/install.md](docs/install.md#nightly-bui
 | Crate | Purpose |
 | :--- | :--- |
 | `crates/stonyperms-core` | Models, resolver, snapshot cache, HTTP client, config, standalone engine/storage |
-| `crates/stonyperms-pumpkin` | Pumpkin plugin, WASI transport, events, `/spb` commands |
+| `crates/stonyperms-pumpkin` | Pumpkin plugin, WASI transport, events, `/stonyperms` commands |
 
 ## Community
 
