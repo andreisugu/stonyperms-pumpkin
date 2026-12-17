@@ -32,6 +32,20 @@ jobs:
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
 
+  # Gate, Java and Pumpkin release one version number, kept in VERSION at each repository
+  # root. The script reads the other two over HTTPS rather than checking those repositories
+  # out, so this job needs no sibling checkout and no Rust toolchain - which is why it is
+  # next to `spec` rather than beside the build jobs. It can only pass once all three bumps
+  # are on main; run `scripts/check-version.sh --local` before that. See docs/versioning.md.
+  version:
+    name: Lockstep version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare VERSION with gate-stonyperms and stonyperms-java
+        run: ./scripts/check-version.sh
+
   lint:
     name: Format and clippy
     runs-on: ubuntu-latest

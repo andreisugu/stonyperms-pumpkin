@@ -776,7 +776,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stonyperms-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "http",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "stonyperms-pumpkin"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "http",
  "pumpkin-plugin-api",
