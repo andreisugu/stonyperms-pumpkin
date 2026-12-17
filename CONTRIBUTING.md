@@ -1,0 +1,117 @@
+# Contributing
+
+`stonyperms-pumpkin` is the StonyPerms adapter for
+[PumpkinMC](https://github.com/Pumpkin-MC/Pumpkin), compiled to a WebAssembly component. The
+other two members of the family are
+[`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms), the Go reference
+implementation this one mirrors, and [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java).
+
+## Requirements
+
+- **Rust 1.100.1**, pinned by `rust-toolchain.toml`; `rustup` picks it up. `rustfmt` and
+  `clippy` are needed for the lint job, and the **`wasm32-wasip3`** target for the component
+  build.
+- **`shellcheck`**, for `scripts/*.sh`.
+- **`sha256sum`** from coreutils, for the spec checksums.
+
+Three checks need more, and each one skips cleanly when what it needs is absent:
+
+| Check | Needs |
+| :--- | :--- |
+| `scripts/interop-check.sh` | Go 1.26.x and a `gate-stonyperms` checkout (`GATE_DIR`, defaulting to `../gate-stonyperms`) |
+| `scripts/live-check.sh` | the Pumpkin release binary at `.test/pumpkin` (or `PUMPKIN_BIN`), a server directory, and `script` from util-linux, because Pumpkin's console reads a TTY |
+| the `sqlite` feature's wasm build | wasi-sdk 35 or newer, at `$HOME/wasi-sdk-35` by default |
+
+## Build and test
+
+```bash
+./scripts/git-version.sh
+(cd spec && sha256sum -c SHA256SUMS)
+cargo fmt --all -- --check
+cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3
+```
+
+`./scripts/git-version.sh` prints the version this checkout is, derived from git: `0.4.0`
+exactly on a tag, `0.4.0-dev.N+g<sha>` after one, `0.0.0-dev+g<sha>` when no tag is reachable,
+and `-dirty` for a tree with changes to tracked files. `build.rs` embeds the same string as
+`stonyperms_core::VERSION`, which is what the component reports to Pumpkin, so a shallow clone
+compiles a component that claims `0.0.0-dev`; workflows therefore check out with
+`fetch-depth: 0`. See [`docs/versioning.md`](docs/versioning.md).
+
+The component lands at `target/wasm32-wasip3/release/stonyperms_pumpkin.wasm`. `cargo test
+--workspace` runs on the host target, not in wasm, so the suite never needs a host binary.
+
+`(cd spec && sha256sum -c SHA256SUMS)` is not a formality: `spec/` is shared byte for byte with
+the other two repositories and is canonical in `gate-stonyperms`.
+`scripts/sync-spec.sh` mirrors it here and regenerates `spec/SHA256SUMS`, so update the
+checksums with that script rather than by hand.
+
+## The checks CI runs
+
+`.github/workflows/ci.yml`, in the order the file declares them:
+
+| Job | What it runs |
+| :--- | :--- |
+| `spec` | `(cd spec && sha256sum -c SHA256SUMS)` |
+| `version` | `./scripts/git-version.sh`, and on a tag build `./scripts/git-version.sh --tag "$GITHUB_REF_NAME"` |
+| `lint` | `cargo fmt --all -- --check`, then `cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings`, after checking `rust-toolchain.toml` matches the workflow's pin |
+| `shell` | `shellcheck scripts/*.sh` |
+| `test` | `cargo test --workspace --locked` |
+| `interop` | `GATE_DIR=<a gate-stonyperms clone> ./scripts/interop-check.sh --require` |
+| `sqlite` | `cargo test --workspace --features sqlite --locked`, clippy with `--features sqlite`, then the wasm build with `--features sqlite` and wasi-sdk's `clang` |
+| `wasm` | `cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3`, and it asserts the `.wasm` is non-empty |
+| `nightly` | publishes the rolling `nightly` prerelease from a green `main` build; there is nothing to run locally |
+
+The two checks that need more than a toolchain:
+
+```bash
+# Needs Go and a gate-stonyperms checkout. --require turns a missing prerequisite
+# into a failure, which is what CI passes; without it the script skips and exits 0.
+GATE_DIR=../gate-stonyperms ./scripts/interop-check.sh --require
+
+# Boots the real Pumpkin host. Needs .test/pumpkin, .test/server and `script`;
+# without them it skips and exits 0. --mode and --storage pick what is exercised,
+# and --keep leaves the work directory behind for inspection.
+./scripts/live-check.sh
+```
+
+`scripts/live-check.sh` is not a CI job and will not become one: it needs a 226 MB Pumpkin
+release binary and a generated world. Run it before a release, or after a change to the command
+tree, the config schema or a store; [`docs/testing.md`](docs/testing.md) lists what each check
+proves and what it deliberately does not.
+
+## Commit messages
+
+A subject line, imperative, one change:
+
+```text
+sqlite: compare the two backends on everything but the clock
+```
+
+A `scope:` prefix is common here (`core:`, `pumpkin:`, `sqlite:`, `ci:`, `version:`,
+`docs:`) but is not enforced. Add a body when the reason for the change is not obvious from the
+diff, and say why rather than what.
+
+**Never add a trailer.** No `Co-Authored-By`, no `Generated by`, no `Signed-off-by`, nothing
+similar, whether you wrote the commit by hand or a tool wrote it for you. This is a hard rule
+for all three repositories, not a preference, and a pull request whose commits carry one is
+asked to rewrite them before review. The commit is the record of the change; a signature block
+is not part of it.
+
+## What a pull request should contain
+
+- **One change**, and a description of why it is needed. A rename and a behaviour fix in one
+  pull request cannot be reviewed or reverted separately.
+- **Tests for the behaviour you changed.** `cargo test --workspace --locked` is what review
+  expects to pass. If the change is only reachable in a live host, say so and say what you ran,
+  because CI will not run it for you.
+- **No hand-edited `CHANGELOG.md`.** The entry is written at release time from the commit
+  history, so editing it by hand creates a second record that goes stale.
+- **The spec, if you touched it.** A change to the data model, the export bundle or the SQLite
+  schema is a change to what the other two speak, and `spec/` is canonical in
+  `gate-stonyperms`: open the sibling pull request, or say in the description what the other two
+  will need.
+- **No secrets, and no logs that still contain them.** Tokens are the one thing this repository
+  handles that must never appear in a diff.

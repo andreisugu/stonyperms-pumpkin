@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/andreisugu/stonyperms-pumpkin/security/advisories/new
+    about: Report it privately here. Never as a public issue, and never in the Discord.
+  - name: Setup help and questions
+    url: https://discord.gg/hMpK3QpXKn
+    about: The shared Discord for the StonyPerms family is the fastest place for installation and configuration questions.
+  - name: Documentation
+    url: https://github.com/andreisugu/stonyperms-pumpkin/blob/main/docs/install.md
+    about: Installation, configuration, testing and parity, before opening an issue.

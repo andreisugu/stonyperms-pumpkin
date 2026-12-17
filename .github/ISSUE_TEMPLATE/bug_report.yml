@@ -1,0 +1,113 @@
+name: Bug report
+description: Something behaves differently from what the documentation says.
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to write this up. If what you have is a **security
+        vulnerability**, stop here and use
+        [the private advisory form](https://github.com/andreisugu/stonyperms-pumpkin/security/advisories/new)
+        instead — see [SECURITY.md](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/SECURITY.md).
+        Extract tokens, addresses and player data before pasting anything below.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: |
+        Run `./scripts/git-version.sh` in a checkout, or read the component's version from
+        Pumpkin's plugin list. Say which file you installed: `stonyperms_pumpkin.wasm`, or the
+        `sqlite` build, and whether it came from a release or from the rolling `nightly`.
+      placeholder: 0.4.0, stonyperms_pumpkin.wasm from the v0.4.0 release
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Pumpkin version
+      description: The harness version the component runs inside, and the Gate version if the report is about bridge mode.
+      placeholder: Pumpkin 26.4x, Gate 0.6x
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      description: The `mode` in effect in `config.toml`.
+      options:
+        - bridge (Gate over HTTP)
+        - standalone (local store)
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage
+      description: The store in effect, which for standalone mode is the `storage_type` in `config.toml`.
+      options:
+        - JSON file
+        - SQLite
+        - Not applicable to this report
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that still shows the problem. A config fragment helps more than a description of one.
+      placeholder: |
+        1. Set `mode = "standalone"` and `storage_type = "sqlite"`.
+        2. Restart the server.
+        3. Run `stonyperms group list` from the console.
+        4. ...
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What you expected, and the documentation that says so, if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened instead. An error code or a log line is worth more than a summary of them.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and configuration
+      description: |
+        The relevant server log lines and the `config.toml` that produced them. Redact tokens,
+        addresses and player data; a leaked write token has to be rotated, so do not send one.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I read docs/testing.md, and this is not a check that is expected to skip locally.
+          required: false
+        - label: I searched the existing issues and the documentation.
+          required: true
+        - label: I removed tokens, addresses and player data from this report.
+          required: true
+        - label: This is not a security vulnerability, which belongs in the private advisory form.
+          required: true
