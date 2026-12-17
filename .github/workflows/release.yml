@@ -192,4 +192,4 @@ jobs:
           fi
 
           gh release view "$TAG" --json tagName,isPrerelease,targetCommitish,url,assets \
-            --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(\",\"))"'
+            --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
