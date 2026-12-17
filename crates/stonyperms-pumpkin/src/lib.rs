@@ -57,7 +57,7 @@ impl Plugin for StonyPermsPlugin {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "stonyperms-pumpkin".to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: stonyperms_core::VERSION.to_owned(),
             authors: vec!["ChaoniusMC".to_owned()],
             description: "StonyPerms bridge and standalone permission adapter for PumpkinMC"
                 .to_owned(),

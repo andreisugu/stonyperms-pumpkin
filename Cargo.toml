@@ -6,11 +6,12 @@ members = [
 ]
 
 [workspace.package]
-# One number for the whole family: this is VERSION at the repository root, which both crates
-# inherit through `version.workspace = true`. crates/stonyperms-core/tests/version.rs keeps
-# the two equal; scripts/check-version.sh keeps it equal to gate-stonyperms and
-# stonyperms-java. See docs/versioning.md.
-version = "0.4.0"
+# Neutral on purpose: it is not the version a build reports. Cargo cannot derive a crate
+# version from a git tag, so this literal is a placeholder that means nothing and
+# crates/stonyperms-core/build.rs derives the real number at build time, passing it to the
+# code as STONYPERMS_VERSION (stonyperms_core::VERSION). The tag is the source of truth for
+# the whole family; see docs/versioning.md.
+version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/andreisugu/stonyperms-pumpkin"

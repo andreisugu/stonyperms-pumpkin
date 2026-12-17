@@ -59,14 +59,13 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "TAG=$tag" >> "$GITHUB_ENV"
 
-      - name: Check tag against workspace version
-        shell: bash
-        run: |
-          set -euo pipefail
-          manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [[ "$manifest_version" != "$VERSION" ]]; then
-            echo "::warning::tag $TAG does not match the workspace version '$manifest_version' in Cargo.toml"
-          fi
+      # There is no file to compare the tag with any more: the build derives its number from
+      # git, and Cargo.toml holds a neutral placeholder. This asserts that the tag being
+      # released is the version this commit reports, so a component cannot be published under
+      # a name its own metadata disagrees with. ci.yml's `version` job makes the same
+      # assertion on every tag build.
+      - name: Assert the tag names the version this commit reports
+        run: ./scripts/git-version.sh --tag "$TAG"
 
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
@@ -104,6 +103,18 @@ jobs:
           built_at=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
+          # The change history `--generate-notes` used to supply, one click away. The tag
+          # before this one is whatever `git describe` finds behind the tagged commit; a first
+          # release has none, and then the line is left out rather than left empty.
+          previous_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)
+          if [[ -z "$previous_tag" ]]; then
+            # A rewritten history can leave the previous release on a commit this tag does not
+            # descend from, and GitHub compares any two refs, so the tag itself still names it:
+            # fall back to the highest v tag that is not this one.
+            previous_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname |
+              awk -v current="$TAG" '$0 != current { print; exit }' || true)
+          fi
+
           # Only push events carry head_commit, and a tag push carries one without a message,
           # so the payload is tried first and the API answers for everything else. The subject
           # is read as JSON rather than interpolated into this script, so a commit message
@@ -138,6 +149,10 @@ jobs:
             printf "The component was built by \`.github/workflows/release.yml\` from this tag.\n"
             printf "\`SHA256SUMS\` in the same release repeats every digest above, so\n"
             printf "\`sha256sum -c SHA256SUMS\` verifies a download.\n"
+            if [[ -n "$previous_tag" ]]; then
+              printf '\n**Full changelog**: %s/%s/compare/%s...%s\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous_tag" "$TAG"
+            fi
           } > body.md
           cat body.md
 

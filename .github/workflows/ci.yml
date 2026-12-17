@@ -3,6 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    # The tag is the version, so the `version` job has to see tag builds: that is where it
+    # asserts that a tag reports its own number, which replaced keeping three VERSION files
+    # equal. See docs/versioning.md.
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -32,19 +36,31 @@ jobs:
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
 
-  # Gate, Java and Pumpkin release one version number, kept in VERSION at each repository
-  # root. The script reads the other two over HTTPS rather than checking those repositories
-  # out, so this job needs no sibling checkout and no Rust toolchain - which is why it is
-  # next to `spec` rather than beside the build jobs. It can only pass once all three bumps
-  # are on main; run `scripts/check-version.sh --local` before that. See docs/versioning.md.
+  # The tag is the version: nothing in this repository stores the number, so this job derives
+  # it from git, prints it, and validates that what came out is a version at all. On a tag
+  # build it also requires the derived version to be the tag's own, which is the enforcement
+  # that replaced comparing VERSION files across the three repositories. It needs no Rust
+  # toolchain, which is why it sits next to `spec` rather than beside the build jobs. See
+  # docs/versioning.md.
   version:
-    name: Lockstep version
+    name: Version from git
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Compare VERSION with gate-stonyperms and stonyperms-java
-        run: ./scripts/check-version.sh
+        with:
+          # git describe needs the tags and the history behind HEAD. A shallow checkout
+          # cannot answer, and scripts/git-version.sh says so instead of returning a 0.0.0
+          # that would look like an untagged build.
+          fetch-depth: 0
+      - name: Derive the version from git
+        run: |
+          set -euo pipefail
+          version=$(./scripts/git-version.sh)
+          echo "version: $version"
+      - name: A tag build reports the version its tag names
+        if: github.ref_type == 'tag'
+        run: ./scripts/git-version.sh --tag "$GITHUB_REF_NAME"
 
   lint:
     name: Format and clippy
@@ -52,6 +68,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          # build.rs derives the version from git, so the tag has to be in the checkout;
+          # a shallow one would compile a component that reports 0.0.0-dev.
+          fetch-depth: 0
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
         run: |
@@ -109,6 +129,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          # build.rs derives the version from git, so the tag has to be in the checkout;
+          # a shallow one would compile a component that reports 0.0.0-dev.
+          fetch-depth: 0
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
         run: |
@@ -131,6 +155,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          # build.rs derives the version from git, so the tag has to be in the checkout;
+          # a shallow one would compile a component that reports 0.0.0-dev.
+          fetch-depth: 0
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
         run: |
@@ -171,6 +199,10 @@ jobs:
       WASI_SDK_VERSION: "35.0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          # build.rs derives the version from git, so the tag has to be in the checkout;
+          # a shallow one would compile a component that reports 0.0.0-dev.
+          fetch-depth: 0
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
         run: |
@@ -235,6 +267,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          # build.rs derives the version from git, so the tag has to be in the checkout;
+          # a shallow one would compile a component that reports 0.0.0-dev.
+          fetch-depth: 0
 
       - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and ${{ env.WASM_TARGET }}
         run: |

@@ -39,7 +39,7 @@ The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 | [docs/configuration.md](docs/configuration.md) | Every config key with type/default/meaning, bridge vs standalone, credential resolution order, security notes |
 | [docs/architecture.md](docs/architecture.md) | Component diagram, request/permission flow, cache and stale policy, command flow, limitations |
 | [docs/parity.md](docs/parity.md) | Capability matrix against the Paper/Fabric bridge, including every current gap |
-| [docs/versioning.md](docs/versioning.md) | The one version number shared with `gate-stonyperms` and `stonyperms-java`, where it lives, and how to bump it |
+| [docs/versioning.md](docs/versioning.md) | The one version number shared with `gate-stonyperms` and `stonyperms-java`: derived from the tag, never stored, and how to release it |
 
 ## Bridge mode
 

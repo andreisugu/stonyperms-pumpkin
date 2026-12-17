@@ -1,30 +1,13 @@
-//! The workspace version and `VERSION` are one number.
+//! The version a build reports is the version git says.
 //!
-//! Both crates inherit `version` from `[workspace.package]`, so the manifest at the
-//! repository root is what names a build. `VERSION` is what `scripts/check-version.sh`
-//! compares across `gate-stonyperms`, `stonyperms-pumpkin` and `stonyperms-java`. If the
-//! two disagreed, a release would carry one number in Cargo and another everywhere else,
-//! so this test reads both and compares them.
+//! Nothing in this repository stores the version: `Cargo.toml` carries a neutral placeholder
+//! and `build.rs` derives the real number from the tag, handing it to the code as
+//! `STONYPERMS_VERSION`. This test is what keeps that derivation honest - it asks the same
+//! checkout with `scripts/git-version.sh`, the reference implementation CI runs, and fails when
+//! the compiled-in number and git disagree. See `docs/versioning.md`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct Manifest {
-    workspace: Workspace,
-}
-
-#[derive(Deserialize)]
-struct Workspace {
-    package: Package,
-}
-
-#[derive(Deserialize)]
-struct Package {
-    version: String,
-}
+use std::process::Command;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -35,32 +18,44 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn workspace_version_matches_version_file() {
+fn reported_version_matches_git() {
     let root = repo_root();
+    let script = root.join("scripts/git-version.sh");
+    assert!(script.is_file(), "{} is missing", script.display());
 
-    let manifest_path = root.join("Cargo.toml");
-    let manifest_text = fs::read_to_string(&manifest_path)
-        .unwrap_or_else(|error| panic!("could not read {}: {error}", manifest_path.display()));
-    let manifest: Manifest = toml::from_str(&manifest_text)
-        .unwrap_or_else(|error| panic!("{} does not parse: {error}", manifest_path.display()));
+    let output = match Command::new("bash")
+        .arg(&script)
+        .current_dir(&root)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "skipping: bash is not installed, so {} cannot be asked",
+                script.display()
+            );
+            return;
+        }
+        Err(error) => panic!("could not run {}: {error}", script.display()),
+    };
 
-    let version_path = root.join("VERSION");
-    let version_text = fs::read_to_string(&version_path)
-        .unwrap_or_else(|error| panic!("could not read {}: {error}", version_path.display()));
-    let file_version = version_text.trim();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // A source tarball has no commits and no tags to ask about, which is not a
+        // disagreement about a version; there is simply no git to derive one from.
+        if stderr.contains("is not a git checkout") {
+            eprintln!("skipping: {stderr}");
+            return;
+        }
+        panic!("{} failed: {stderr}", script.display());
+    }
 
+    let expected = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     assert_eq!(
-        manifest.workspace.package.version, file_version,
-        "Cargo.toml names version {}, VERSION names {file_version}; edit both in one change set",
-        manifest.workspace.package.version,
-    );
-
-    // The manifest is only the source of truth if the compiler read it: this is the version
-    // the crate was actually built as.
-    assert_eq!(
-        env!("CARGO_PKG_VERSION"),
-        file_version,
-        "this crate compiled as version {} but VERSION names {file_version}",
-        env!("CARGO_PKG_VERSION"),
+        stonyperms_core::VERSION,
+        expected,
+        "this build reports {} but git says {expected}: build.rs derives the version when the \
+         crate is compiled, so a stale build is as wrong as a bad derivation",
+        stonyperms_core::VERSION,
     );
 }

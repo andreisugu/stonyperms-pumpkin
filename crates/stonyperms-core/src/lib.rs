@@ -26,3 +26,10 @@ pub use cache::{CachedSnapshot, Lookup, SnapshotCache};
 pub use config::Config;
 pub use error::{Error, Result};
 pub use model::{CheckResponse, Snapshot, Tri};
+
+/// The version this build reports, derived from git at build time by `build.rs`.
+///
+/// `Cargo.toml` carries a neutral placeholder because Cargo cannot derive a version from a
+/// tag; this constant is the number that means something, and it is what the plugin reports to
+/// Pumpkin. See `docs/versioning.md`.
+pub const VERSION: &str = env!("STONYPERMS_VERSION");
