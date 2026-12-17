@@ -1,8 +1,9 @@
 <div align="center">
 
-<img src="docs/assets/golem-gem.svg" alt="StonyPerms golem gem" width="160" height="160" />
-
-# StonyPerms Pumpkin
+<h1>
+  <img src="docs/assets/golem-gem.svg" alt="StonyPerms golem gem" width="160" height="160" /><br />
+  StonyPerms Pumpkin
+</h1>
 
 **StonyPerms adapter for [PumpkinMC](https://pumpkinmc.org) — answer Pumpkin permission checks from Gate over HTTP, or from the canonical JSON or SQLite backend in standalone mode.**
 
