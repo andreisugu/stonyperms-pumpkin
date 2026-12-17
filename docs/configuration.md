@@ -274,8 +274,10 @@ snapshot TTL `>= 5`.
   component cannot chmod them; that is the operator's job.
 - Use **different** tokens for read and write. Configuration validation rejects
   equality, and Gate rejects a write call signed with the read token.
-- Keep `write_enabled = false` unless a write path is actually needed; this
-  release has no write subcommand at all, so the safest setting is the default.
+- Keep `write_enabled = false` unless a write path is actually needed. Writes are
+  opt-in and default off, and enabling them opens the command tree without opening
+  it to everyone: a player must also hold `stonyperms-pumpkin:write`, because
+  `require_write_node` defaults to `true`. Both gates have to be open.
 - Gate traffic is bearer-authenticated but not encrypted unless `base_url` uses
   `https://`. On a single host, bind Gate's API to loopback rather than exposing
   plaintext HTTP on a public interface.
