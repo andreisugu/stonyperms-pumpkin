@@ -20,8 +20,8 @@ we cannot proactively tell anyone that something changed, and the caller must kn
 our plugin id (`stonyperms-pumpkin`). Note also that the sender is *awaiting* our
 reply, so a slow handler stalls the caller.
 
-The siblings expose a typed in-process API instead — `StonyPermsBridgeAPI` with
-`ServicesManager` registration on Paper, `StonyPermsBridgeMod.api()` on Fabric,
+The siblings expose a typed in-process API instead — `StonyPermsAPI` with
+`ServicesManager` registration on Paper, `StonyPermsFabricMod.api()` on Fabric,
 plus `StonyPermsUserUpdateEvent` / `StonyPermsEvents.CHANGE_RECEIVED` for pushes.
 `ipc.wit` closes the first half of that and not the second.
 

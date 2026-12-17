@@ -71,7 +71,7 @@ has two modes:
   Complete, shipped, and it is the mode this question is about.
 
 The gap: standalone mode can only use JSON. Gate and the Java sibling
-(`stonyperms-bridge`, HikariCP) also support SQL. Matching that means adding `sqlite`,
+(`stonyperms-java`, HikariCP) also support SQL. Matching that means adding `sqlite`,
 `mysql`, `mariadb`, and `postgres` to a component that has no sockets.
 
 **Parity has a specific meaning here.** The value is not "the adapter can speak
@@ -338,7 +338,7 @@ file, `sync_all` succeeded, `remove` cleaned up. So **random-access file I/O is
 available**, which is the assumption both SQLite approaches rest on. A custom
 SQLite VFS is therefore viable in principle; only the engine is missing.
 
-**Q12 answered from the local Java sources.** `stonyperms-bridge`'s
+**Q12 answered from the local Java sources.** `stonyperms-java`'s
 `SqlLocalStorage.java` and Gate's `storage/sql.go` both emit **16**
 `CREATE TABLE IF NOT EXISTS` statements, with the same base table names
 (`groups`, `group_nodes`, `group_parents`, `group_meta`, `group_meta_entries`,
@@ -604,8 +604,8 @@ Q10–Q12 are the fallbacks.
 ### Q12. What does the Java bridge actually accept for SQL, and does it share Gate's schema exactly?
 
 - **Why** — if the three implementations must open one database, the schema is a
-  three-way contract, not a two-way one. `stonyperms-bridge` uses HikariCP.
-- **Search** — `HikariCP sqlite support`, `stonyperms-bridge storage sql`
+  three-way contract, not a two-way one. `stonyperms-java` uses HikariCP.
+- **Search** — `HikariCP sqlite support`, `stonyperms-java storage sql`
   (likely nothing public — this may only be answerable from the repo).
 - **Yes unlocks** — confidence that "sqlite file compatibility" is the right
   target at all.

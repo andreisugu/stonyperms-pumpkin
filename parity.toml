@@ -50,7 +50,7 @@ Three things bound what "parity" can mean:
    `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
    possible nor desirable.
 
-The comparison target is [`stonyperms-bridge`](https://github.com/andreisugu/stonyperms-bridge)
+The comparison target is [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java)
 in **bridge mode**, as documented in its README.
 
 Legend: **Yes** implemented | **Partial** works with limits | **Gap** not
@@ -329,10 +329,10 @@ evidence = [
 id = "write-tier"
 capability = "Write tier"
 pumpkin = "Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default"
-siblings = "`stonyperms.bridge.write` plus `write.enabled`"
+siblings = "`stonyperms.write` plus `write.enabled`"
 status = "parity"
 assessment = "Yes"
-note = "— a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`BridgeCommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
+note = "— a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
 evidence = [
     "file:crates/stonyperms-core/src/config.rs",
     "test:rejects_write_without_distinct_token",
@@ -576,7 +576,7 @@ evidence = [
 id = "third-party-api"
 capability = "Third-party API surface"
 pumpkin = "A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller"
-siblings = "`StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()`"
+siblings = "`StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()`"
 status = "partial"
 assessment = "Partial"
 note = "— request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map"
@@ -690,7 +690,7 @@ body = '''
 `storage_type = "sqlite"` writes Gate's relational schema — the same 16
 prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`
 encoding that `gate-stonyperms/storage/sql.go` and the Java `SqlLocalStorage`
-emit — so Gate and `stonyperms-bridge` can open the file this plugin wrote.
+emit — so Gate and `stonyperms-java` can open the file this plugin wrote.
 The store is opened with `journal_mode=DELETE` and `locking_mode=NORMAL`
 (never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not
 have), which is the configuration measured in

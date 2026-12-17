@@ -24,7 +24,7 @@ This repository is the Pumpkin member of the StonyPerms family:
 | Repository | Platform | Runtime |
 | :--- | :--- | :--- |
 | [`gate-stonyperms`](https://github.com/andreisugu/gate-stonyperms) | Minekube Gate | Go plugin, source of truth |
-| [`stonyperms-bridge`](https://github.com/andreisugu/stonyperms-bridge) | Paper / Fabric | Java 25 |
+| [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) | Paper / Fabric | Java 25 |
 | **`stonyperms-pumpkin`** | **PumpkinMC** | **Rust → WebAssembly component** |
 
 The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
@@ -182,7 +182,7 @@ because the typed write client cannot express their duration, as described above
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |
 | `/spb` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
-| Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.bridge.write` node |
+| Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write` veto | Yes, plus a `stonyperms.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
@@ -219,7 +219,7 @@ cargo build -p stonyperms-pumpkin --release --target wasm32-wasip3 --features sq
 
 Run host-side tests with `cargo test --workspace`, and add `--features sqlite` to exercise
 the SQLite store against a real database file (bundled SQLite compiles for the host too). The conformance fixtures in
-`spec/` are shared with `gate-stonyperms` and `stonyperms-bridge`; keep
+`spec/` are shared with `gate-stonyperms` and `stonyperms-java`; keep
 `spec/SHA256SUMS` verified in CI.
 
 CI (`.github/workflows/ci.yml`) enforces `cargo fmt --check`,

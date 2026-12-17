@@ -26,7 +26,7 @@ Three things bound what "parity" can mean:
    `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
    possible nor desirable.
 
-The comparison target is [`stonyperms-bridge`](https://github.com/andreisugu/stonyperms-bridge)
+The comparison target is [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java)
 in **bridge mode**, as documented in its README.
 
 Legend: **Yes** implemented | **Partial** works with limits | **Gap** not
@@ -53,7 +53,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | `/sp` command | Never claimed | Never claimed in bridge mode | **Yes** |
 | Admin permission | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default operator level 3 | `stonyperms-pumpkin:admin` (legacy `stonyperms.bridge.admin` is also honoured), default op | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4 | `apply-to-ops` | **Yes** |
-| Write tier | Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default | `stonyperms.bridge.write` plus `write.enabled` | **Yes** — a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`BridgeCommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three |
+| Write tier | Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default | `stonyperms.write` plus `write.enabled` | **Yes** — a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
 | Standalone SQL (SQLite) | `storage_type = "sqlite"` on Gate's exact 16-table schema, behind the optional `sqlite` feature | Via HikariCP | **Done** — the database file is interchangeable with Gate's in both directions: Gate's own `NewSQLStorage`/`manager.New` reads and writes a file this plugin created, and this plugin runs in the Pumpkin host against its own. Same DDL, columns and context encoding. Needs wasi-sdk at build time, and a file Gate left in WAL mode needs one `PRAGMA journal_mode=DELETE` first |
 | Standalone SQL (MariaDB/MySQL, PostgreSQL) | Rejected with an explicit error | Both via HikariCP | **Gap, closed as impossible** — the component imports no `wasi:sockets` interface, so no TCP connection can exist on any host |
@@ -71,7 +71,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
-| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsBridgeAPI`, `ServicesManager`, Fabric `StonyPermsBridgeMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
+| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/spb` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
 | Update events to plugins | None: a caller polls the `revision` every IPC response carries | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap, host-blocked** — push needs the host to deliver an event another plugin wrote, and `register-event` subscribes only to the closed `pumpkin:plugin/event` union, which nothing outside the host can extend. `ipc.wit` has no subscription, no way to enumerate recipients, and no way to address anyone but a plugin id the caller already knows, so polling the revision is the only honest change signal |
 | Failure policy | `fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise | `fail-closed` enforced | **Yes** |
 | Credential model | Inline / file / env, read + distinct write token, 16-char floor | Same model, same env names (`STONYPERMS_*`) | **Yes** |
@@ -117,7 +117,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
    `storage_type = "sqlite"` writes Gate's relational schema — the same 16
    prefixed tables, columns, `position` ordering, and `{}`-or-JSON `contexts`
    encoding that `gate-stonyperms/storage/sql.go` and the Java `SqlLocalStorage`
-   emit — so Gate and `stonyperms-bridge` can open the file this plugin wrote.
+   emit — so Gate and `stonyperms-java` can open the file this plugin wrote.
    The store is opened with `journal_mode=DELETE` and `locking_mode=NORMAL`
    (never WAL: WAL needs `mmap` on a `-shm` file, which a WASI guest does not
    have), which is the configuration measured in

@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The canonical fixtures in spec/ are shared with gate-stonyperms and
-      # stonyperms-bridge; a mismatch means the spec was edited without
+      # stonyperms-java; a mismatch means the spec was edited without
       # regenerating spec/SHA256SUMS. Use scripts/sync-spec.sh.
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)

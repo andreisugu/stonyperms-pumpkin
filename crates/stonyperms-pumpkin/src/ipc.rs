@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn an_empty_allowlist_refuses_every_caller() {
         let fixture = Fixture::seeded(&[]);
-        for sender in ["stonyperms-web", "stonyperms-bridge"] {
+        for sender in ["stonyperms-web", "stonyperms-java"] {
             let response = ask(
                 &fixture.runtime,
                 sender,

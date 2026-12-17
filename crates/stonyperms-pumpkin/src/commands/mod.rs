@@ -80,7 +80,7 @@ impl Ctx<'_> {
             return false;
         }
         // A player sender must hold the write node, exactly as both Java siblings require
-        // `stonyperms.bridge.write` with no toggle. `bridge.require_write_node = false`
+        // `stonyperms.write` with no toggle. `bridge.require_write_node = false`
         // restores the older veto-only behaviour, where only an explicit denial stops a
         // player. A console sender has no player to evaluate, so it is gated by
         // `api.write_enabled` alone, which is how Bukkit's console also bypasses

@@ -3,7 +3,7 @@
 //! Gate has already sorted nodes by source and specificity. The resolver only
 //! has to preserve that order, filter expired/context-mismatched nodes, and
 //! choose the first matching node per source. This mirrors
-//! `stonyperms-bridge/core PermissionResolver` and `engine.Evaluate`.
+//! `stonyperms-java/core PermissionResolver` and `engine.Evaluate`.
 
 use std::collections::BTreeMap;
 

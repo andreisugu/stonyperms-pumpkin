@@ -3,7 +3,7 @@
 # sync-spec.sh - mirror the canonical StonyPerms spec into this repository.
 #
 # The conformance fixtures in spec/ are shared verbatim with gate-stonyperms
-# (Go reference implementation) and stonyperms-bridge (Java standalone). This
+# (Go reference implementation) and stonyperms-java (Java standalone). This
 # script copies the canonical directory, rebuilds spec/SHA256SUMS, and verifies
 # the result. CI re-verifies the checksums on every push.
 #

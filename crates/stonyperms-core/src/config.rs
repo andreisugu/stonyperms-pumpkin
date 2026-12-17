@@ -1,6 +1,6 @@
 //! TOML configuration and credential resolution.
 //!
-//! The on-disk shape intentionally follows `stonyperms-bridge` so operators can
+//! The on-disk shape intentionally follows `stonyperms-java` so operators can
 //! copy bridge-mode settings between Paper, Fabric, and Pumpkin with minimal
 //! edits.
 
@@ -87,8 +87,8 @@ pub struct BridgeSettings {
     pub apply_to_ops: bool,
     /// Require `stonyperms-pumpkin:write` to be granted before a player may write.
     ///
-    /// On by default, matching both Java siblings, which enforce `stonyperms.bridge.write`
-    /// unconditionally and with no toggle (`BridgeCommandHandler.java` gates every mutating
+    /// On by default, matching both Java siblings, which enforce `stonyperms.write`
+    /// unconditionally and with no toggle (`CommandHandler.java` gates every mutating
     /// command on `hasAdminPermission || hasWritePermission`). An undefined node therefore
     /// denies a player write, the same as the siblings; set this to `false` for the older
     /// veto-only behaviour, where only an explicit denial stops a player.

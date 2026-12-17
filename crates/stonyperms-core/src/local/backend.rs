@@ -3359,7 +3359,7 @@ fn search_hit(target_type: &str, target: &str, uuid: Option<Uuid>, node: &Node) 
 /// Offline identifier for a username, matching Gate's `createOffline` derivation.
 ///
 /// Gate hashes `"OfflinePlayer:" + lowercase(username)` with MD5 into a v3 UUID in the DNS
-/// namespace, and `stonyperms-bridge` builds the identical value, so a record created here is
+/// namespace, and `stonyperms-java` builds the identical value, so a record created here is
 /// the same record either implementation would have created.
 fn offline_player_uuid(username: &str) -> Uuid {
     Uuid::new_v3(

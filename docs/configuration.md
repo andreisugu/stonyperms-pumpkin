@@ -7,7 +7,7 @@ The adapter reads a single TOML file:
 ```
 
 It is created with defaults on first load and never rewritten afterwards. The
-on-disk shape intentionally mirrors `stonyperms-bridge` so bridge-mode settings
+on-disk shape intentionally mirrors `stonyperms-java` so bridge-mode settings
 can be copied between Paper, Fabric, and Pumpkin with minimal edits.
 
 Behaviour worth knowing before reading the tables:
@@ -103,7 +103,7 @@ Gate's relational schema — `schema_meta`, `groups`, `group_*`, `users`, `user_
 `tracks`, `track_groups`, and `logs`, 16 tables behind `table_prefix` — with the same
 columns, the same `position` ordering for child records, and the same `contexts`
 encoding (`{}`, or a compact JSON object of trimmed, lowercased keys). A file written
-here is meant to be opened by `gate-stonyperms` and `stonyperms-bridge` as well, so an
+here is meant to be opened by `gate-stonyperms` and `stonyperms-java` as well, so an
 operator can stop Gate and let the plugin own the database, or the other way round.
 
 ```toml

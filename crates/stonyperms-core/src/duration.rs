@@ -1,6 +1,6 @@
 //! Bridge-compatible duration parsing for `/spb` commands.
 //!
-//! The grammar mirrors `dev.stonyperms.bridge.core.DurationParser` so an
+//! The grammar mirrors `dev.stonyperms.core.DurationParser` so an
 //! operator sees the same accepted syntax on Paper, Fabric, and Pumpkin:
 //! `s`, `m`, `h`, `d`, `w`, `mo` (30 days), `y` (365 days), compound tokens
 //! such as `30d12h`, and the `permanent` keyword. Parsed values are capped at
