@@ -7,6 +7,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "scripts/smoke-test.sh"
       - "scripts/generate-storefronts.sh"
       - ".github/workflows/storefront-sync.yml"
   workflow_dispatch:

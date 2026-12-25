@@ -10,7 +10,8 @@
 #   3. StoreFront descriptions and PNG assets across all 6 variants (Gate, Velocity, Paper, Fabric, NeoForge, Pumpkin).
 #   4. Governance parity: AGENTS.md present in all three repos; docs/updater-playbook.md and
 #      check-family-parity.sh byte-for-byte in sync.
-#   5. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
+#   5. Upstream watcher unit tests (test_check_upstream.py) and shellcheck (when available).
+#   6. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
 #
 # Usage:
 #   scripts/check-family-parity.sh [--with-tests]
@@ -128,8 +129,20 @@ cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$PUMPKIN_DIR/scripts/check-fa
     fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-pumpkin"
 printf '  AGENTS.md, docs/updater-playbook.md & parity scripts: OK\n'
 
+printf '=== 5. Upstream watcher unit tests & shellcheck ===\n'
+for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
+    [[ -f "$repo_dir/scripts/test_check_upstream.py" ]] || fail "missing scripts/test_check_upstream.py in $repo_dir"
+    (cd "$repo_dir" && python3 -B -m unittest discover -s scripts -p 'test_check_upstream.py' >/dev/null) ||
+        fail "test_check_upstream.py failed in $repo_dir"
+    if command -v shellcheck >/dev/null 2>&1; then
+        (cd "$repo_dir" && shellcheck scripts/*.sh) ||
+            fail "shellcheck failed in $repo_dir"
+    fi
+done
+printf '  watcher unit tests & shellcheck: OK across all 3 repositories\n'
+
 if [[ "$WITH_TESTS" == true ]]; then
-    printf '=== 5. Running test suites across all 3 repositories ===\n'
+    printf '=== 6. Running test suites across all 3 repositories ===\n'
     (cd "$GATE_DIR" && go test -race -count=1 ./...)
     (cd "$JAVA_DIR" && ./gradlew check --no-daemon)
     (cd "$PUMPKIN_DIR" && cargo test --workspace --locked)

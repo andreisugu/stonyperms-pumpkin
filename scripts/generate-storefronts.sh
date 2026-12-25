@@ -53,6 +53,14 @@ PUMPKIN_API_VER=$(awk '
 ' "$REPO_ROOT/Cargo.lock")
 
 PUMPKIN_HOST_VER=$(sed -nE 's/^PUMPKIN_VERSION="\$\{PUMPKIN_VERSION:-([^}]+)\}"/\1/p' "$REPO_ROOT/scripts/smoke-test.sh" | head -n 1)
+PUMPKIN_MC_META="${PUMPKIN_HOST_VER#*+}"
+PUMPKIN_MC_JAVA="${PUMPKIN_MC_META%%-*}"
+PUMPKIN_MC_BEDROCK_RAW="${PUMPKIN_MC_META#*-}"
+if [[ "$PUMPKIN_MC_BEDROCK_RAW" == 1.* ]]; then
+    PUMPKIN_MC_BEDROCK="$PUMPKIN_MC_BEDROCK_RAW"
+else
+    PUMPKIN_MC_BEDROCK="1.${PUMPKIN_MC_BEDROCK_RAW}"
+fi
 
 PUMPKIN_API_BADGE=$(printf '%s' "$PUMPKIN_API_VER" | sed 's/-/--/g; s/+/%2B/g')
 PUMPKIN_HOST_BADGE=$(printf '%s' "$PUMPKIN_HOST_VER" | sed 's/-/--/g; s/+/%2B/g')
@@ -60,7 +68,7 @@ RUST_CHANNEL=$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$R
 RUST_EDITION=$(sed -nE 's/^edition[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)
 WASM_TARGET=$(sed -nE 's/^targets[[:space:]]*=[[:space:]]*\["([^"]+)".*/\1/p' "$REPO_ROOT/rust-toolchain.toml" | head -n 1)
 
-for var_name in PUMPKIN_API_VER PUMPKIN_HOST_VER RUST_CHANNEL RUST_EDITION WASM_TARGET; do
+for var_name in PUMPKIN_API_VER PUMPKIN_HOST_VER PUMPKIN_MC_JAVA PUMPKIN_MC_BEDROCK RUST_CHANNEL RUST_EDITION WASM_TARGET; do
     if [[ -z "${!var_name}" ]]; then
         printf 'generate-storefronts: failed to extract %s from project metadata\n' "$var_name" >&2
         exit 1
@@ -97,7 +105,7 @@ cat > "$STAGE/pumpkin.md" <<EOF
 
 ## Key Features
 
-- **Native Pumpkin WASM Component:** Built cleanly for \`${WASM_TARGET}\` against \`pumpkin-plugin-api ${PUMPKIN_API_VER}\` and verified on Pumpkin \`${PUMPKIN_HOST_VER}\` (Minecraft \`26.4.1\` Java / \`1.26.70\` Bedrock). Requests only minimal host capabilities: \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`.
+- **Native Pumpkin WASM Component:** Built cleanly for \`${WASM_TARGET}\` against \`pumpkin-plugin-api ${PUMPKIN_API_VER}\` and verified on Pumpkin \`${PUMPKIN_HOST_VER}\` (Minecraft \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock). Requests only minimal host capabilities: \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`.
 - **Full Spec Conformance:** Evaluates exact nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, shorthand expansion, regex (\`r=...\`), per-server/world contexts, inheritance weights, expiry, and tracks — verified against the shared cross-language conformance spec in CI.
 - **Complete \`/stonyperms\` CLI:** Diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`bulkupdate\` with preview, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
 - **StonyPermsWeb Integration (Bridge Mode):** \`/stonyperms editor\`, \`/stonyperms tree\`, and \`/stonyperms applyedits\` work through your Gate or Velocity hub to open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with Live Save.
