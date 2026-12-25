@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '17 13 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (log findings without opening issues)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,13 +16,22 @@ permissions:
 
 jobs:
   check:
-    name: Check Pumpkin Plugin API & Releases
+    name: Check Pumpkin Plugin API & Host Releases
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check upstream Pumpkin API and host releases
+      - name: Run upstream watcher unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_check_upstream.py' -v
+
+      - name: Check upstream Pumpkin API and host full releases
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/check-upstream.py
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            python3 scripts/check-upstream.py --dry-run
+          else
+            python3 scripts/check-upstream.py
+          fi
