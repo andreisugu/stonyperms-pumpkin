@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+#
+# check-family-parity.sh - verify cross-repository parity across the StonyPerms family.
+#
+# Expects sibling checkouts of stonyperms-gate, stonyperms-java, and stonyperms-pumpkin
+# next to this repository. Checks:
+#   1. spec/ checksums and byte-for-byte parity across all three repositories.
+#   2. StonyPermsWeb static asset parity between stonyperms-gate/web and Velocity's bundle,
+#      plus static route list parity across Gate web.go, Java StonyPermsHttpServer, and sync-web-assets.sh.
+#   3. Governance parity: AGENTS.md present in all three repos and check-family-parity.sh in sync.
+#   4. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
+#
+# Usage:
+#   scripts/check-family-parity.sh [--with-tests]
+#
+# Exit status: 0 all checks pass; 1 parity drift or test failure; 2 bad usage.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SIBLINGS=$(dirname "$REPO_ROOT")
+
+GATE_DIR="$SIBLINGS/stonyperms-gate"
+JAVA_DIR="$SIBLINGS/stonyperms-java"
+PUMPKIN_DIR="$SIBLINGS/stonyperms-pumpkin"
+
+WITH_TESTS=false
+
+usage() {
+    cat <<'USAGE'
+usage: scripts/check-family-parity.sh [--with-tests]
+
+Verifies spec/, StonyPermsWeb, static asset route, and governance parity across
+../stonyperms-gate, ../stonyperms-java, and ../stonyperms-pumpkin.
+
+  --with-tests  also run go test, ./gradlew check, and cargo test across all three repos
+  -h, --help    show this message
+USAGE
+}
+
+fail() {
+    printf 'check-family-parity: %s\n' "$*" >&2
+    exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --with-tests)
+            WITH_TESTS=true
+            shift
+            ;;
+        *)
+            printf 'check-family-parity: unknown argument %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+for dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
+    [[ -d "$dir" ]] || fail "missing sibling checkout: $dir"
+done
+
+printf '=== 1. Spec parity (Gate == Java == Pumpkin) ===\n'
+(cd "$GATE_DIR/spec" && sha256sum -c SHA256SUMS >/dev/null)
+(cd "$JAVA_DIR/core/src/test/resources/spec" && sha256sum -c SHA256SUMS >/dev/null)
+(cd "$PUMPKIN_DIR/spec" && sha256sum -c SHA256SUMS >/dev/null)
+
+diff -u "$GATE_DIR/spec/SHA256SUMS" "$JAVA_DIR/core/src/test/resources/spec/SHA256SUMS" ||
+    fail "spec/SHA256SUMS drifted between stonyperms-gate and stonyperms-java"
+diff -u "$GATE_DIR/spec/SHA256SUMS" "$PUMPKIN_DIR/spec/SHA256SUMS" ||
+    fail "spec/SHA256SUMS drifted between stonyperms-gate and stonyperms-pumpkin"
+printf '  spec/: OK across all 3 repositories\n'
+
+printf '=== 2. StonyPermsWeb asset & route parity (Gate == Velocity) ===\n'
+"$JAVA_DIR/scripts/sync-web-assets.sh" --check-upstream --from "$GATE_DIR/web" >/dev/null
+
+gate_assets=$(grep -oE 'serveWebAsset\("[^"]+"' "$GATE_DIR/api/web.go" | sed -E 's/^serveWebAsset\("([^"]+)"$/\1/' | LC_ALL=C sort)
+java_assets=$(grep -oE 'Map\.entry\("/[^"]+", "[^"|]+\|' "$JAVA_DIR/core/src/main/java/dev/stonyperms/core/server/StonyPermsHttpServer.java" | sed -E 's/^Map\.entry\("\/[^"]+", "([^|]+)\|$/\1/' | LC_ALL=C sort)
+if [[ "$gate_assets" != "$java_assets" ]]; then
+    diff -u <(printf '%s\n' "$gate_assets") <(printf '%s\n' "$java_assets") || true
+    fail "static web asset route list drifted between stonyperms-gate/api/web.go and StonyPermsHttpServer.java"
+fi
+printf '  web/ assets and static routes: OK\n'
+
+printf '=== 3. Governance & parity script sync ===\n'
+for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
+    [[ -f "$repo_dir/AGENTS.md" ]] || fail "missing AGENTS.md in $repo_dir"
+    [[ -f "$repo_dir/scripts/check-family-parity.sh" ]] || fail "missing scripts/check-family-parity.sh in $repo_dir"
+done
+cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$JAVA_DIR/scripts/check-family-parity.sh" ||
+    fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-java"
+cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$PUMPKIN_DIR/scripts/check-family-parity.sh" ||
+    fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-pumpkin"
+printf '  AGENTS.md & parity scripts: OK\n'
+
+if [[ "$WITH_TESTS" == true ]]; then
+    printf '=== 4. Running test suites across all 3 repositories ===\n'
+    (cd "$GATE_DIR" && go test -race -count=1 ./...)
+    (cd "$JAVA_DIR" && ./gradlew check --no-daemon)
+    (cd "$PUMPKIN_DIR" && cargo test --workspace --locked)
+fi
+
+printf 'check-family-parity: ALL PARITY CHECKS PASSED\n'
