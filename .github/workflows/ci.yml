@@ -35,6 +35,8 @@ jobs:
       # regenerating spec/SHA256SUMS. Use scripts/sync-spec.sh.
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
+      - name: Verify StoreFront READMEs
+        run: ./scripts/generate-storefronts.sh --check
 
   # The tag is the version: nothing in this repository stores the number, so this job derives
   # it from git, prints it, and validates that what came out is a version at all. On a tag

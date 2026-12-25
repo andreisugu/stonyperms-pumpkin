@@ -34,7 +34,8 @@ Whenever you touch any shared surface, keep the sibling repositories in lockstep
 | :--- | :--- | :--- |
 | **`spec/`** (data model, evaluation rules, SQLite schema, export format, conformance vectors) | **Never edit `spec/` here independently.** Author changes in `../stonyperms-gate/spec/` first, run `./scripts/sync-spec.sh` here to mirror and regenerate `spec/SHA256SUMS`, and mirror into `../stonyperms-java/core/src/test/resources/spec/` as well. | `(cd spec && sha256sum -c SHA256SUMS)` + `cargo test --workspace --locked` + `GATE_DIR=../stonyperms-gate ./scripts/interop-check.sh --require` |
 | **Bridge HTTP/SSE client (`crates/stonyperms-pumpkin/`)** | Keep wire parity with both hubs: `../stonyperms-gate/api/` and `../stonyperms-java/core/src/main/java/dev/stonyperms/core/server/`. | `cargo test --workspace --locked` + `GATE_DIR=../stonyperms-gate ./scripts/interop-check.sh --require` |
-| **Pumpkin / Minecraft version pins (`Cargo.toml`, `Cargo.lock`)** | Update docs here (`README.md`, `docs/`) and keep `../stonyperms-gate/web/{app.js,wiki-data.js}` (then `../stonyperms-java/scripts/sync-web-assets.sh`) and `../stonyperms-java` aligned on what versions are supported. | `cargo test --workspace --locked` + `cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3` |
+| **Pumpkin / Minecraft version pins (`Cargo.toml`, `Cargo.lock`)** | Update docs here (`README.md`, `docs/`), regenerate `docs/storefront/` (`./scripts/generate-storefronts.sh`), and keep `../stonyperms-gate/web/{app.js,wiki-data.js}` (then `../stonyperms-java/scripts/sync-web-assets.sh`) and `../stonyperms-java` aligned on what versions are supported. | `./scripts/generate-storefronts.sh --check` + `cargo test --workspace --locked` + `cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3` |
+| **StoreFront descriptions (`docs/storefront/`)** | **Never hand-edit generated files in `docs/storefront/`.** Edit `scripts/generate-storefronts.sh` (or Cargo/toolchain pins) and run `./scripts/generate-storefronts.sh`. Keep `pumpkin.md` aligned with `../stonyperms-gate` and `../stonyperms-java`. | `./scripts/generate-storefronts.sh --check` and `./scripts/check-family-parity.sh` |
 | **Versioned release (`vX.Y.Z`)** | Tag all three repositories together (`stonyperms-gate`, `stonyperms-java`, `stonyperms-pumpkin`). Versions derive from git tags (`build.rs` / `./scripts/git-version.sh`); `Cargo.toml` keeps placeholder `0.0.0`. | `./scripts/check-release-parity.sh --local vX.Y.Z` before pushing, `./scripts/check-release-parity.sh vX.Y.Z` after |
 | **`AGENTS.md` or `scripts/check-family-parity.sh`** | Update all three repositories together so every repo enforces the same parity contract. | `./scripts/check-family-parity.sh` |
 
@@ -49,6 +50,7 @@ Whenever you touch any shared surface, keep the sibling repositories in lockstep
 ```bash
 ./scripts/git-version.sh
 (cd spec && sha256sum -c SHA256SUMS)
+./scripts/generate-storefronts.sh --check
 cargo fmt --all -- --check
 cargo clippy -p stonyperms-core -p stonyperms-pumpkin --all-targets --locked -- -D warnings
 cargo test --workspace --locked

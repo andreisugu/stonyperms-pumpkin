@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+#
+# generate-storefronts.sh - generate auto-updated storefront description READMEs for stonyperms-pumpkin.
+#
+# Reads live Pumpkin plugin API and Rust toolchain pins directly from Cargo.lock, Cargo.toml,
+# and rust-toolchain.toml so Pumpkin Market and storefront descriptions never drift.
+#
+# Usage:
+#   scripts/generate-storefronts.sh           # regenerate docs/storefront/ in place
+#   scripts/generate-storefronts.sh --check   # verify committed files match generated output
+#
+# Exit status: 0 up to date / generated; 1 drift detected in --check mode; 2 bad usage.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+OUT_DIR="$REPO_ROOT/docs/storefront"
+CHECK=false
+
+usage() {
+    cat <<'USAGE'
+usage: scripts/generate-storefronts.sh [--check]
+
+Generates storefront-ready Markdown descriptions under docs/storefront/ using live
+dependency pins from Cargo.lock, Cargo.toml, and rust-toolchain.toml.
+
+  --check     exit 1 if committed files under docs/storefront/ differ from generated output
+  -h, --help  show this message
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK=true
+            shift
+            ;;
+        *)
+            printf 'generate-storefronts: unknown argument %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+PUMPKIN_API_VER=$(awk '
+    /^\[\[package\]\]$/ { in_pkg = 0 }
+    /^name = "pumpkin-plugin-api"$/ { in_pkg = 1; next }
+    in_pkg && /^version = / { gsub(/^version = "|"/, ""); print; exit }
+' "$REPO_ROOT/Cargo.lock")
+
+PUMPKIN_API_BADGE=$(printf '%s' "$PUMPKIN_API_VER" | sed 's/-/--/g; s/+/%2B/g')
+RUST_CHANNEL=$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$REPO_ROOT/rust-toolchain.toml" | head -n 1)
+RUST_EDITION=$(sed -nE 's/^edition[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)
+WASM_TARGET=$(sed -nE 's/^targets[[:space:]]*=[[:space:]]*\["([^"]+)".*/\1/p' "$REPO_ROOT/rust-toolchain.toml" | head -n 1)
+
+for var_name in PUMPKIN_API_VER RUST_CHANNEL RUST_EDITION WASM_TARGET; do
+    if [[ -z "${!var_name}" ]]; then
+        printf 'generate-storefronts: failed to extract %s from Cargo metadata\n' "$var_name" >&2
+        exit 1
+    fi
+done
+
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+
+cat > "$STAGE/pumpkin.md" <<EOF
+![StonyPerms Pumpkin](https://raw.githubusercontent.com/andreisugu/stonyperms-pumpkin/main/docs/assets/storefront-banner-pumpkin.png)
+
+[![Latest Release](https://img.shields.io/github/v/release/andreisugu/stonyperms-pumpkin?style=flat-square&label=Release)](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest)
+[![Pumpkin API](https://img.shields.io/badge/Pumpkin_API-${PUMPKIN_API_BADGE}-f97316?style=flat-square)](https://pumpkinmc.org/)
+[![Rust](https://img.shields.io/badge/Rust_${RUST_EDITION}-${RUST_CHANNEL}-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![WASM Target](https://img.shields.io/badge/Target-${WASM_TARGET//-/--}-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
+[![StonyPermsWeb](https://img.shields.io/badge/StonyPermsWeb-Live_Demo-94df03?style=flat-square&logoColor=181a1f)](https://stonyperms.192015145.xyz/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-Join_Support-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/hMpK3QpXKn)
+
+**StonyPerms Pumpkin** is a WebAssembly permissions plugin (\`${WASM_TARGET}\`, Pumpkin plugin API \`${PUMPKIN_API_VER}\`) for **[PumpkinMC](https://pumpkinmc.org/)**. Run it **standalone** with canonical JSON or SQLite storage, or connect it in **bridge mode** to **StonyPerms Gate** or **StonyPerms Velocity** over HTTP.
+
+---
+
+## Two Operating Modes
+
+| Mode | Best For | Storage / Source of Truth |
+| :--- | :--- | :--- |
+| **\`bridge\`** *(default)* | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Fetches evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
+| **\`standalone\`** | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms_pumpkin-sqlite.wasm\` artifact) |
+
+---
+
+## Key Features
+
+- **Native Pumpkin WASM Component:** Built cleanly for \`${WASM_TARGET}\` against \`pumpkin-plugin-api ${PUMPKIN_API_VER}\`. Requests only minimal host capabilities: \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`.
+- **Full Spec Conformance:** Evaluates exact nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, shorthand expansion, regex (\`r=...\`), per-server/world contexts, inheritance weights, expiry, and tracks — verified against the shared cross-language conformance spec in CI.
+- **Complete \`/stonyperms\` CLI:** Diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`bulkupdate\` with preview, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
+- **StonyPermsWeb Integration (Bridge Mode):** \`/stonyperms editor\`, \`/stonyperms tree\`, and \`/stonyperms applyedits\` work through your Gate or Velocity hub to open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with Live Save.
+- **Two Ready-to-Drop Artifacts:**
+  - \`stonyperms_pumpkin.wasm\` — pure Rust, supports \`bridge\` and \`standalone\` JSON.
+  - \`stonyperms_pumpkin-sqlite.wasm\` — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
+
+---
+
+## Installation & Quick Start
+
+1. Download \`stonyperms_pumpkin.wasm\` (or \`stonyperms_pumpkin-sqlite.wasm\` if you want standalone SQLite) from [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) (or the [rolling nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)).
+2. Copy the \`.wasm\` file into your Pumpkin server's \`plugins/\` directory.
+3. Start Pumpkin once to generate \`plugins/data/stonyperms-pumpkin/config.toml\`.
+
+### Bridge Example (\`plugins/data/stonyperms-pumpkin/config.toml\`)
+
+\`\`\`toml
+mode = "bridge"
+server_name = "pumpkin"
+
+[api]
+base_url = "http://127.0.0.1:8737"
+token_file = "/etc/stonyperms/read.token"
+write_enabled = false
+sse_enabled = false
+sse_poll_seconds = 5
+
+[bridge]
+fail_closed = true
+use_stale_on_error = true
+refresh_seconds = 30
+stale_grace_seconds = 300
+\`\`\`
+
+### Standalone Example (\`plugins/data/stonyperms-pumpkin/config.toml\`)
+
+\`\`\`toml
+mode = "standalone"
+
+[standalone]
+storage_type = "json" # or "sqlite" with stonyperms_pumpkin-sqlite.wasm
+storage_dir = "data"
+\`\`\`
+
+---
+
+## StonyPerms Family
+
+| Variant | Platform | Downloads |
+| :--- | :--- | :--- |
+| **StonyPerms Pumpkin** *(this listing)* | PumpkinMC (\`${PUMPKIN_API_VER}\`, Rust WASM) | [Latest](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) · [Nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly) |
+| **StonyPerms Gate** | Minekube Gate Proxy Hub (Go) | [Latest](https://github.com/andreisugu/stonyperms-gate/releases/latest) |
+| **StonyPerms Velocity** | Velocity Proxy Hub & Bridge (Java) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms Paper** | Paper Server (Vault + PlaceholderAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms Fabric** | Fabric Server (\`fabric-permissions-api\`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+
+---
+
+## Links & Support
+
+- **Web Editor & Wiki:** [stonyperms.192015145.xyz](https://stonyperms.192015145.xyz/)
+- **Source & Docs:** [github.com/andreisugu/stonyperms-pumpkin](https://github.com/andreisugu/stonyperms-pumpkin)
+- **Install & Parity Matrix:** [docs/install.md](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/docs/install.md) · [docs/parity.md](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/docs/parity.md)
+- **Community Discord:** [discord.gg/hMpK3QpXKn](https://discord.gg/hMpK3QpXKn)
+EOF
+
+cat > "$STAGE/README.md" <<'EOF'
+# StoreFront Descriptions (`stonyperms-pumpkin`)
+
+Auto-generated, storefront-ready Markdown descriptions using pure GitHub-Flavored Markdown (no raw HTML wrappers) and absolute HTTPS PNG banners + dynamic Shields.io badges.
+
+| Variant | Description File | Recommended Storefronts | Project Icon (`512x512` PNG) | Banner (`1200x320` PNG) |
+| :--- | :--- | :--- | :--- | :--- |
+| **StonyPerms Pumpkin** | [`pumpkin.md`](pumpkin.md) | Pumpkin Market (`market.pumpkinmc.org`), Modrinth, GitHub | [`docs/assets/storefront-icon.png`](../assets/storefront-icon.png) | [`docs/assets/storefront-banner-pumpkin.png`](../assets/storefront-banner-pumpkin.png) |
+
+## Format Notes
+
+- **Descriptions:** Copy the contents of [`pumpkin.md`](pumpkin.md) directly into Pumpkin Market (`market.pumpkinmc.org`) or any Markdown storefront description editor.
+- **Images:** Uses `PNG` banners hosted from `raw.githubusercontent.com` plus `img.shields.io` dynamic release/platform badges for universal storefront rendering. Upload [`docs/assets/storefront-icon.png`](../assets/storefront-icon.png) (`512x512` PNG) as the project icon/avatar.
+- **Auto-updated:** Regenerated from `Cargo.lock`, `Cargo.toml`, and `rust-toolchain.toml` by `./scripts/generate-storefronts.sh` and verified in CI (`--check`) plus `.github/workflows/storefront-sync.yml`.
+EOF
+
+if [[ "$CHECK" == true ]]; then
+    drift=0
+    for f in pumpkin.md README.md; do
+        if [[ ! -f "$OUT_DIR/$f" ]] || ! cmp -s "$STAGE/$f" "$OUT_DIR/$f"; then
+            printf 'generate-storefronts: drift detected in docs/storefront/%s\n' "$f" >&2
+            diff -u "$OUT_DIR/$f" "$STAGE/$f" >&2 || true
+            drift=1
+        fi
+    done
+    if [[ "$drift" -ne 0 ]]; then
+        printf 'generate-storefronts: run ./scripts/generate-storefronts.sh to refresh docs/storefront/\n' >&2
+        exit 1
+    fi
+    printf 'generate-storefronts: docs/storefront/ is up to date\n'
+    exit 0
+fi
+
+mkdir -p "$OUT_DIR"
+cp "$STAGE/pumpkin.md" "$OUT_DIR/pumpkin.md"
+cp "$STAGE/README.md" "$OUT_DIR/README.md"
+printf 'generate-storefronts: wrote docs/storefront/{pumpkin.md,README.md}\n'

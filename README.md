@@ -50,6 +50,7 @@ The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 | [docs/architecture.md](docs/architecture.md) | Component diagram, request/permission flow, cache and stale policy, command flow, limitations |
 | [docs/parity.md](docs/parity.md) | Capability matrix against the Paper/Fabric bridge, including every current gap |
 | [docs/versioning.md](docs/versioning.md) | The one version number shared with `stonyperms-gate` and `stonyperms-java`: derived from the tag, never stored, and how to release it |
+| [docs/storefront/README.md](docs/storefront/README.md) | Auto-updated Pumpkin Market / storefront description (`pumpkin.md`) and PNG icon/banner assets |
 
 ## Bridge mode
 
