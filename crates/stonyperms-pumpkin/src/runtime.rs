@@ -522,8 +522,7 @@ impl Runtime {
         etag: Option<String>,
     ) {
         let ttl = self.snapshot_ttl(snapshot.ttl_seconds);
-        let revision = snapshot.revision;
-        {
+        let cache_revision = {
             let mut cache = self
                 .cache
                 .lock()
@@ -536,12 +535,13 @@ impl Runtime {
                 self.config.stale_grace(),
                 etag,
             );
-        }
+            cache.revision()
+        };
         let mut status = self
             .status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        status.revision = status.revision.max(revision);
+        status.revision = cache_revision;
         status.last_refresh = Some(Instant::now());
         status.last_error = None;
     }
@@ -629,7 +629,14 @@ impl Runtime {
                 None
             }
         };
-        let moved = polled.is_some_and(|revision| revision > self.current_revision());
+        let restarted = polled.is_some_and(|rev| {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.observe_hub_state(None, Some(rev))
+        });
+        let moved = restarted || polled.is_some_and(|revision| revision != self.current_revision());
         if due || moved {
             self.refresh_all(server).await?;
         }
@@ -675,7 +682,15 @@ impl Runtime {
         }
         let read = outcome?;
         let revision = read.max_revision();
+        let connected_gen = read.connected_generation();
         let changes = read.change_frames().count();
+        let restarted = {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.observe_hub_state(connected_gen.as_deref(), revision)
+        };
         {
             let mut status = self
                 .status
@@ -686,7 +701,11 @@ impl Runtime {
                 status.last_event = Some(Instant::now());
             }
             if let Some(revision) = revision {
-                status.polled_revision = status.polled_revision.max(revision);
+                status.polled_revision = if restarted {
+                    revision
+                } else {
+                    status.polled_revision.max(revision)
+                };
                 status.last_poll = Some(Instant::now());
             }
         }
@@ -696,7 +715,8 @@ impl Runtime {
             // thrown away with the body.
             debug!(%error, stop = read.stop.as_str(), "stonyperms event read stopped early");
         }
-        let moved = revision.is_some_and(|revision| revision > self.current_revision());
+        let moved =
+            restarted || revision.is_some_and(|revision| revision > self.current_revision());
         if !moved {
             return Ok(0);
         }
@@ -844,7 +864,7 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         status.last_refresh = Some(Instant::now());
         status.last_error = None;
-        status.revision = status.revision.max(revision);
+        status.revision = revision;
         if refreshed > 0 {
             status.last_player_count = refreshed;
         }

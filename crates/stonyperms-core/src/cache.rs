@@ -55,6 +55,21 @@ pub enum Lookup {
 pub struct SnapshotCache {
     entries: BTreeMap<(Uuid, String), CachedSnapshot>,
     revision: u64,
+    generation: Option<String>,
+}
+
+/// Extracts the process generation token from a `"sp-<generation>-<revision>..."` ETag.
+#[must_use]
+pub fn etag_generation(etag: Option<&str>) -> Option<&str> {
+    let raw = etag?.trim();
+    let unweak = raw.strip_prefix("W/").map_or(raw, str::trim);
+    let inner = unweak
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(unweak);
+    let rest = inner.strip_prefix("sp-")?;
+    let dash = rest.find('-')?;
+    (dash > 0).then_some(&rest[..dash])
 }
 
 impl SnapshotCache {
@@ -64,13 +79,38 @@ impl SnapshotCache {
         Self::default()
     }
 
-    /// Returns the highest revision observed so far.
+    /// Returns the highest revision observed so far for the current hub generation.
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Stores a fresh snapshot, ignoring revisions older than the current one.
+    /// Resets the revision guard when the hub restarts (new generation or lower polled revision)
+    /// while preserving existing cached entries so stale-grace stays active until fresh snapshots
+    /// arrive.
+    ///
+    /// Returns `true` when a hub restart / generation change was detected.
+    pub fn observe_hub_state(&mut self, generation: Option<&str>, revision: Option<u64>) -> bool {
+        let gen_changed = match (self.generation.as_deref(), generation) {
+            (Some(current), Some(incoming)) => current != incoming,
+            _ => false,
+        };
+        let rev_regressed = revision.is_some_and(|r| r < self.revision);
+        if let Some(incoming) = generation
+            && self.generation.as_deref() != Some(incoming)
+        {
+            self.generation = Some(incoming.to_owned());
+        }
+        if gen_changed || rev_regressed {
+            self.revision = 0;
+            return true;
+        }
+        false
+    }
+
+    /// Stores a fresh snapshot, ignoring older revisions from the same hub generation.
+    /// When the hub restarts, its ETag generation token changes (`"sp-<generation>-..."`),
+    /// resetting the revision floor so the restarted hub's state is accepted immediately.
     pub fn put(
         &mut self,
         uuid: Uuid,
@@ -80,6 +120,18 @@ impl SnapshotCache {
         stale_grace: Duration,
         etag: Option<String>,
     ) {
+        if let Some(incoming_gen) = etag_generation(etag.as_deref()) {
+            if self
+                .generation
+                .as_deref()
+                .is_some_and(|current| current != incoming_gen)
+            {
+                self.revision = 0;
+            }
+            if self.generation.as_deref() != Some(incoming_gen) {
+                self.generation = Some(incoming_gen.to_owned());
+            }
+        }
         if snapshot.revision < self.revision {
             return;
         }
@@ -197,6 +249,46 @@ mod tests {
             revision,
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn hub_restart_new_generation_replaces_higher_revision() {
+        let mut cache = SnapshotCache::new();
+        let uuid = Uuid::nil();
+        let contexts = BTreeMap::new();
+        cache.put(
+            uuid,
+            &contexts,
+            snapshot(65),
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+            Some("\"sp-genA-65-deadbeef\"".to_owned()),
+        );
+        // Same generation still rejects older revisions.
+        cache.put(
+            uuid,
+            &contexts,
+            snapshot(3),
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+            Some("\"sp-genA-3-cafebabe\"".to_owned()),
+        );
+        assert_eq!(cache.revision(), 65);
+
+        // New generation from a restarted hub replaces pre-restart state cleanly.
+        cache.put(
+            uuid,
+            &contexts,
+            snapshot(3),
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+            Some("\"sp-genB-3-cafebabe\"".to_owned()),
+        );
+        assert_eq!(cache.revision(), 3);
+        assert!(matches!(
+            cache.lookup(uuid, &contexts, Instant::now()),
+            Lookup::Fresh(entry) if entry.snapshot.revision == 3
+        ));
     }
 
     #[test]

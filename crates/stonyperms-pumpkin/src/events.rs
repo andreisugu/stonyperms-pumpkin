@@ -119,9 +119,8 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         let name = chat.player.get_name();
         let message = chat.message.clone();
         // The host re-broadcasts `message` as written, so the formatted line replaces it wholesale.
-        chat.message = crate::chat::section_codes(&crate::chat::format_line(
-            config, &prefix, &name, &suffix, &message,
-        ));
+        // Only trusted format/prefix/suffix segments translate `&` codes; player text stays verbatim.
+        chat.message = crate::chat::format_chat_line(config, &prefix, &name, &suffix, &message);
         let _ = event.set(chat);
     }
 }

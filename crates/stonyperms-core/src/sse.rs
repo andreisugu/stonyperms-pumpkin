@@ -315,6 +315,26 @@ impl BoundedRead {
             .map(|event| event.revision)
             .max()
     }
+
+    /// Process generation string carried by Gate's `connected` handshake frame, if present.
+    #[must_use]
+    pub fn connected_generation(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct ConnectedPayload {
+            #[serde(default)]
+            generation: String,
+        }
+        self.frames
+            .iter()
+            .rev()
+            .filter(|frame| frame.is_connected())
+            .find_map(|frame| {
+                serde_json::from_str::<ConnectedPayload>(&frame.data)
+                    .ok()
+                    .filter(|p| !p.generation.is_empty())
+                    .map(|p| p.generation)
+            })
+    }
 }
 
 /// One bounded `GET /v1/events` request per call, with no connection kept alive.

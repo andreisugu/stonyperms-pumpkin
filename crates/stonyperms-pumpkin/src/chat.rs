@@ -15,7 +15,45 @@ const SUFFIX: &str = "{suffix}";
 /// Placeholder replaced by the chat message.
 const MESSAGE: &str = "{message}";
 
-/// Renders a chat line with the resolved prefix and suffix.
+/// Renders a chat line with legacy `&` codes translated ONLY in trusted format/prefix/suffix
+/// segments — untrusted player chat text is inserted verbatim so players cannot inject color or
+/// formatting codes (`§`) into global chat.
+#[must_use]
+pub(crate) fn format_chat_line(
+    config: &Config,
+    prefix: &str,
+    name: &str,
+    suffix: &str,
+    message: &str,
+) -> String {
+    let format = config.chat.format.as_str();
+    let template = if format.contains(MESSAGE) {
+        format.to_owned()
+    } else if format.ends_with(char::is_whitespace) {
+        format!("{format}{MESSAGE}")
+    } else {
+        format!("{format} {MESSAGE}")
+    };
+    let mut out = String::with_capacity(
+        template.len() + prefix.len() + name.len() + suffix.len() + message.len(),
+    );
+    let mut first = true;
+    for chunk in template.split(MESSAGE) {
+        if !first {
+            out.push_str(message);
+        }
+        first = false;
+        let rendered = chunk
+            .replace(PREFIX, prefix)
+            .replace(SUFFIX, suffix)
+            .replace(NAME, name);
+        out.push_str(&section_codes(&rendered));
+    }
+    out
+}
+
+/// Renders a chat line with the resolved prefix and suffix without translating color codes.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn format_line(
     config: &Config,
@@ -62,7 +100,10 @@ pub(crate) fn section_codes(value: &str) -> String {
     while let Some(ch) = chars.next() {
         if ch == '&'
             && let Some(next) = chars.peek().copied()
-            && (next.is_ascii_hexdigit() || next == 'r')
+            && matches!(
+                next.to_ascii_lowercase(),
+                '0'..='9' | 'a'..='f' | 'k'..='o' | 'r'
+            )
         {
             out.push('\u{00a7}');
             out.push(next);
@@ -133,6 +174,15 @@ mod tests {
         assert_eq!(
             format_line(&config, "", "Notch", "", "{prefix}{name}"),
             "Notch {prefix}{name}"
+        );
+    }
+
+    #[test]
+    fn player_text_cannot_inject_legacy_color_codes() {
+        let config = config();
+        assert_eq!(
+            format_chat_line(&config, "&6&l[VIP] ", "Notch", "", "&4RED &kOBF"),
+            "\u{00a7}6\u{00a7}l[VIP] Notch &4RED &kOBF"
         );
     }
 }
