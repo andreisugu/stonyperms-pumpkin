@@ -258,7 +258,7 @@ if [ -n "$MISSING" ]; then
     if [ "$REQUIRE" -eq 1 ]; then
         {
             printf 'live-check: FAILED - cannot run, missing %s\n' "$MISSING"
-            printf '  the host is the Pumpkin 0.3.0+26.4-26.70 release binary, placed as\n'
+            printf '  the host is the Pumpkin 0.3.1+26.4.1-26.70 (or 0.3.0+) release binary, placed as\n'
             printf '  .test/pumpkin next to a server directory created by one run of it:\n'
             printf '  https://github.com/Pumpkin-MC/Pumpkin/releases. Set PUMPKIN_BIN and\n'
             printf '  PUMPKIN_SERVER to point elsewhere. For --storage sqlite, install\n'

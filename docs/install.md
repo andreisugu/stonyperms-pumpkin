@@ -8,14 +8,13 @@ It answers Pumpkin permission checks from a Gate snapshot cache and adds a
 
 | Requirement | Detail |
 | :--- | :--- |
-| Pumpkin server | A build with the WASM plugin host (see the range in the project `README.md`) |
+| Pumpkin server | Pumpkin `0.3.0+` / `0.3.1+26.4.1-26.70` with the WASM plugin host (v0.2 WIT) |
 | Component target | `wasm32-wasip3` — the released `.wasm` is built for it |
-| Gate proxy | [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) with the scoped read API enabled |
-| Network | Outbound HTTP from the Pumpkin host to the Gate API (`http.outbound`) |
-| Disk | Read access to the plugin data folder (`fs.read.data`), write access for the config (`fs.write.data`) |
+| Gate or Velocity proxy | Optional for `bridge` mode: [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) or [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) Velocity with the HTTP API enabled |
+| Network | Outbound HTTP from the Pumpkin host to the hub API (`http.outbound`) in bridge mode |
+| Disk | Read/write access to the plugin data folder (`fs.read.data`, `fs.write.data`) |
 
-Standalone mode (no Gate) is **not functional in this release** — the plugin
-refuses to load with `mode = "standalone"`. See [parity.md](parity.md).
+Both `bridge` mode (backed by Gate or Velocity) and `standalone` mode (local JSON store, or local SQLite store with the `-sqlite` artifact) are supported. See [parity.md](parity.md).
 
 ## Permissions requested by the component
 
@@ -29,6 +28,16 @@ The component declares three host permissions in its plugin metadata:
 
 No other host capability is requested: there is no filesystem access outside the
 plugin data folder and no inbound listener.
+
+### Pre-approving permissions for headless servers (`pumpkin.toml`)
+
+On Pumpkin `0.3.1+` (and headless `0.3.0+` servers without an interactive TTY), pre-approve the
+plugin's permissions in `pumpkin.toml` so it loads without blocking on a console prompt:
+
+```toml
+[plugins.overrides."stonyperms-pumpkin"]
+allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
+```
 
 ## Install
 

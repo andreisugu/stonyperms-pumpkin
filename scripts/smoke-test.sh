@@ -12,14 +12,14 @@
 #   scripts/smoke-test.sh [--mode bridge|standalone|both] [--storage json|sqlite] [path/to/plugin.wasm]
 #
 # Environment overrides:
-#   PUMPKIN_VERSION   Pumpkin release tag to test (default: 0.3.0+26.4-26.70)
+#   PUMPKIN_VERSION   Pumpkin release tag to test (default: 0.3.1+26.4.1-26.70)
 #   PUMPKIN_ASSET     Release binary asset name (default: pumpkin-X64-Linux)
 #   PUMPKIN_CACHE_DIR Directory for the downloaded Pumpkin binary
 #   PUMPKIN_BIN       Use an already-downloaded Pumpkin binary instead
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PUMPKIN_VERSION="${PUMPKIN_VERSION:-0.3.0+26.4-26.70}"
+PUMPKIN_VERSION="${PUMPKIN_VERSION:-0.3.1+26.4.1-26.70}"
 PUMPKIN_ASSET="${PUMPKIN_ASSET:-pumpkin-X64-Linux}"
 CACHE_DIR="${PUMPKIN_CACHE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stonyperms-pumpkin-smoke-cache}"
 PUMPKIN_BIN="${PUMPKIN_BIN:-$CACHE_DIR/${PUMPKIN_VERSION}-${PUMPKIN_ASSET}}"
@@ -186,8 +186,8 @@ run_case() {
     local fifo="$work_dir/console.fifo"
     mkdir -p "$srv_dir/plugins/data/stonyperms-pumpkin"
 
-    # Bind to a free loopback TCP port and disable Bedrock/LAN listeners so this smoke test
-    # never collides with an existing local Pumpkin server on 25565/19132/7551.
+    # Bind to a free loopback TCP port, disable Bedrock/LAN/telemetry, and pre-approve the
+    # plugin's exact capability set via Pumpkin's native [plugins.overrides] config.
     local jport
     jport="$(free_tcp_port)"
     cat > "$srv_dir/pumpkin.toml" <<TOML
@@ -201,19 +201,23 @@ enabled = false
 
 [networking.lan_broadcast]
 enabled = false
+
+[plugins]
+enabled = true
+ask_permission_confirmation = false
+allow_unsigned = true
+
+[plugins.overrides."stonyperms-pumpkin"]
+allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
+
+[update_checker]
+enabled = false
+
+[telemetry]
+enabled = false
 TOML
 
     cp "$WASM_PATH" "$srv_dir/plugins/stonyperms-pumpkin.wasm"
-    cat > "$srv_dir/plugins/permission_cache.json" <<JSON
-{
-  "entries": {
-    "${WASM_SHA}": {
-      "permissions_requested": ["http.outbound", "fs.read.data", "fs.write.data"],
-      "approved": true
-    }
-  }
-}
-JSON
 
     local mock_pid="" gate_url=""
     if [[ "$case_mode" == "bridge" ]]; then
