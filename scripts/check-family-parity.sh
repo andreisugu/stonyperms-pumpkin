@@ -8,7 +8,8 @@
 #   2. StonyPermsWeb static asset parity between stonyperms-gate/web and Velocity's bundle,
 #      plus static route list parity across Gate web.go, Java StonyPermsHttpServer, and sync-web-assets.sh.
 #   3. StoreFront descriptions and PNG assets across all 6 variants (Gate, Velocity, Paper, Fabric, NeoForge, Pumpkin).
-#   4. Governance parity: AGENTS.md present in all three repos and check-family-parity.sh in sync.
+#   4. Governance parity: AGENTS.md present in all three repos; docs/updater-playbook.md and
+#      check-family-parity.sh byte-for-byte in sync.
 #   5. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
 #
 # Usage:
@@ -111,16 +112,21 @@ for req in \
 done
 printf '  docs/storefront/ & PNG assets: OK across all 6 variants\n'
 
-printf '=== 4. Governance & parity script sync ===\n'
+printf '=== 4. Governance, playbook & parity script sync ===\n'
 for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
     [[ -f "$repo_dir/AGENTS.md" ]] || fail "missing AGENTS.md in $repo_dir"
+    [[ -f "$repo_dir/docs/updater-playbook.md" ]] || fail "missing docs/updater-playbook.md in $repo_dir"
     [[ -f "$repo_dir/scripts/check-family-parity.sh" ]] || fail "missing scripts/check-family-parity.sh in $repo_dir"
 done
+cmp -s "$GATE_DIR/docs/updater-playbook.md" "$JAVA_DIR/docs/updater-playbook.md" ||
+    fail "docs/updater-playbook.md differs between stonyperms-gate and stonyperms-java"
+cmp -s "$GATE_DIR/docs/updater-playbook.md" "$PUMPKIN_DIR/docs/updater-playbook.md" ||
+    fail "docs/updater-playbook.md differs between stonyperms-gate and stonyperms-pumpkin"
 cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$JAVA_DIR/scripts/check-family-parity.sh" ||
     fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-java"
 cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$PUMPKIN_DIR/scripts/check-family-parity.sh" ||
     fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-pumpkin"
-printf '  AGENTS.md & parity scripts: OK\n'
+printf '  AGENTS.md, docs/updater-playbook.md & parity scripts: OK\n'
 
 if [[ "$WITH_TESTS" == true ]]; then
     printf '=== 5. Running test suites across all 3 repositories ===\n'
