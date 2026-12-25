@@ -36,7 +36,7 @@ plugin data folder and no inbound listener.
    see below) and place it in the Pumpkin plugin directory:
 
    ```bash
-   cp stonyperms-pumpkin-0.4.0.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
+   cp stonyperms-pumpkin-0.5.0.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
    ```
 
    The file name is free-form; Pumpkin reads the component metadata
