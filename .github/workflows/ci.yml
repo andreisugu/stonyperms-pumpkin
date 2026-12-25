@@ -242,6 +242,9 @@ jobs:
           cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET" --features sqlite
           test -s "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
 
+      - name: Smoke-test SQLite component on real Pumpkin host
+        run: ./scripts/smoke-test.sh --mode standalone --storage sqlite "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+
       # Same artifact contract as the `wasm` job, under an explicit `-sqlite`
       # name so the nightly release can tell the two components apart.
       - name: Collect component
@@ -283,6 +286,9 @@ jobs:
 
       - name: cargo build --release --target ${{ env.WASM_TARGET }}
         run: cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
+
+      - name: Smoke-test component on real Pumpkin host (standalone + bridge)
+        run: ./scripts/smoke-test.sh --mode both "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
 
       - name: Collect component
         run: |

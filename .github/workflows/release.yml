@@ -45,6 +45,12 @@ jobs:
           rustup target add "$WASM_TARGET" --toolchain "$RUST_TOOLCHAIN"
           cargo --version
 
+      - name: Verify rust-toolchain.toml matches the release pin
+        run: |
+          set -euo pipefail
+          grep -Fq "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
+          grep -Fq "\"$WASM_TARGET\"" rust-toolchain.toml
+
       - name: Resolve release version
         shell: bash
         run: |
@@ -90,6 +96,9 @@ jobs:
           fi
           (cd dist && sha256sum -- *.wasm | LC_ALL=C sort -k2 > SHA256SUMS)
           cat dist/SHA256SUMS
+
+      - name: Smoke-test release artifact on real Pumpkin host before upload
+        run: ./scripts/smoke-test.sh --mode both "dist/stonyperms-pumpkin-${VERSION}.wasm"
 
       # Same shape as the nightly body in ci.yml: the commit and its subject, when the job
       # built it, the workflow run that built it, and a table of assets with their digests.
