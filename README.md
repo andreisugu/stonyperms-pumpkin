@@ -28,7 +28,7 @@ This repository is the Pumpkin member of the StonyPerms family:
 | Repository | Platform | Runtime |
 | :--- | :--- | :--- |
 | [`stonyperms-gate`](https://github.com/andreisugu/stonyperms-gate) | Minekube Gate | Go plugin, source of truth |
-| [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) | Paper / Fabric | Java 25 |
+| [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java) | Paper / Folia, Fabric / Quilt, NeoForge & Velocity | Java 25 |
 | **`stonyperms-pumpkin`** | **PumpkinMC** | **Rust → WebAssembly component** |
 
 The family's web suite — permissions editor, wiki, and interactive demo — is live at
@@ -48,7 +48,7 @@ The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 | [docs/install.md](docs/install.md) | Install the `.wasm`, requested permissions, config location, token provisioning, verification, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | Every config key with type/default/meaning, bridge vs standalone, credential resolution order, security notes |
 | [docs/architecture.md](docs/architecture.md) | Component diagram, request/permission flow, cache and stale policy, command flow, limitations |
-| [docs/parity.md](docs/parity.md) | Capability matrix against the Paper/Fabric bridge, including every current gap |
+| [docs/parity.md](docs/parity.md) | Capability matrix against the Paper / Folia and Fabric / Quilt bridge, including every current gap |
 | [docs/versioning.md](docs/versioning.md) | The one version number shared with `stonyperms-gate` and `stonyperms-java`: derived from the tag, never stored, and how to release it |
 | [docs/storefront/README.md](docs/storefront/README.md) | Auto-updated Pumpkin Market / storefront description (`pumpkin.md`) and PNG icon/banner assets |
 
@@ -94,7 +94,7 @@ the command surface is identical in both modes — see
 [crates/stonyperms-pumpkin/src/runtime.rs](crates/stonyperms-pumpkin/src/runtime.rs).
 
 A write against a name that has no record answers `user_not_found`, exactly like the
-Paper/Fabric bridge (`withOnlineAutoEnsure` only creates a record for a player who is
+Paper / Folia and Fabric / Quilt bridge (`withOnlineAutoEnsure` only creates a record for a player who is
 online). Offline pre-creation is available through `POST /v1/users` with
 `createOffline`; the local store reproduces Gate's identifier for it (UUID v3 over
 `OfflinePlayer:<name>` in the DNS namespace) but the console surface does not expose it.
@@ -184,13 +184,13 @@ passing as a break-glass fallback when `apply_to_ops = true`:
 
 Writes need `api.write_enabled` plus a write token distinct from the read token.
 Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`) are
-accepted wherever the Paper/Fabric bridge accepts them. Parent links store expiry in
+accepted wherever the Paper / Folia and Fabric / Quilt bridge accepts them. Parent links store expiry in
 both modes; the temporary permission, metadata, and affix verbs are still refused
 because the typed write client cannot express their duration, as described above.
 
 ## Parity summary
 
-| Area | Pumpkin | Paper / Fabric bridge |
+| Area | Pumpkin | Paper / Folia / Fabric / Quilt bridge |
 | :--- | :--- | :--- |
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |

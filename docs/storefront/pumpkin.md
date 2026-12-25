@@ -78,8 +78,8 @@ storage_dir = "data"
 | **StonyPerms Pumpkin** *(this listing)* | PumpkinMC (`0.3.0+26.4-26.70`, Rust WASM) | [Latest](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) · [Nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly) |
 | **StonyPerms Gate** | Minekube Gate Proxy Hub (Go) | [Latest](https://github.com/andreisugu/stonyperms-gate/releases/latest) |
 | **StonyPerms Velocity** | Velocity Proxy Hub & Bridge (Java) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
-| **StonyPerms Paper** | Paper Server (Vault + PlaceholderAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
-| **StonyPerms Fabric** | Fabric Server (`fabric-permissions-api`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms Paper** | Paper / Folia Server (Vault + PlaceholderAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms Fabric** | Fabric / Quilt Server (`fabric-permissions-api` + QFAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
 | **StonyPerms NeoForge** | NeoForge Server (`PermissionAPI`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
 
 ---
