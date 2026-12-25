@@ -466,10 +466,16 @@ jobs:
                 --jq '.object.sha'
             fi
 
-            # Assert the move took effect rather than trusting the call: the tag
-            # naming this commit is the whole point of the step, and reading the ref
-            # back is what would have caught it staying on the first publish.
-            published_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+            # Assert the move took effect rather than trusting the call; retry briefly to tolerate
+            # GitHub API read-after-write replica lag on tag ref updates.
+            published_sha=""
+            for _ in 1 2 3 4 5; do
+              published_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+              if [[ "$published_sha" == "$GITHUB_SHA" ]]; then
+                break
+              fi
+              sleep 2
+            done
             if [[ "$published_sha" != "$GITHUB_SHA" ]]; then
               echo "::error::refs/tags/$TAG is at $published_sha, expected $GITHUB_SHA"
               exit 1
