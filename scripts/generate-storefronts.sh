@@ -150,6 +150,7 @@ storage_dir = "data"
 | **StonyPerms Velocity** | Velocity Proxy Hub & Bridge (Java) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
 | **StonyPerms Paper** | Paper Server (Vault + PlaceholderAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
 | **StonyPerms Fabric** | Fabric Server (\`fabric-permissions-api\`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms NeoForge** | NeoForge Server (\`PermissionAPI\`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
 
 ---
 

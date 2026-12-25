@@ -5,7 +5,7 @@
 next to this checkout:
 
 - `../stonyperms-gate` — Go 1.26 Gate proxy plugin, canonical `spec/`, canonical `web/` UI, HTTP/SSE API reference
-- `../stonyperms-java` — Java 25 multi-module repo (`core`, `paper`, `fabric`, `velocity`); `velocity` hosts a full Gate-compatible HTTP/SSE hub and bundles `web/`
+- `../stonyperms-java` — Java 25 multi-module repo (`core`, `paper`, `fabric`, `neoforge`, `velocity`); `velocity` hosts a full Gate-compatible HTTP/SSE hub and bundles `web/`
 - `../stonyperms-pumpkin` — this repository (Rust WASM component for PumpkinMC)
 
 ## Family Parity Invariant
@@ -18,7 +18,7 @@ others silently behind:
   the same `/v1/*` routes, status codes, error codes, auth tiers, rate limiting, `Idempotency-Key`
   semantics, `GET /v1/events` SSE frames, live-save web sessions, storage backends, and `/sp`
   commands.
-- **Adapter & engine parity (`Gate`, `Velocity`, `Paper`, `Fabric`, `Pumpkin`):** All engines must
+- **Adapter & engine parity (`Gate`, `Velocity`, `Paper`, `Fabric`, `NeoForge`, `Pumpkin`):** All engines must
   agree on permission evaluation, wildcards, `r=` regex, contexts, expiry, inheritance weights,
   tracks, affixes/meta, and audit logging as specified in `spec/`. Platform-specific limitations
   (e.g. Bukkit permission materialization, WASM host constraints) must be documented explicitly

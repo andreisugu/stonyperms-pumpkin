@@ -7,7 +7,7 @@
 #   1. spec/ checksums and byte-for-byte parity across all three repositories.
 #   2. StonyPermsWeb static asset parity between stonyperms-gate/web and Velocity's bundle,
 #      plus static route list parity across Gate web.go, Java StonyPermsHttpServer, and sync-web-assets.sh.
-#   3. StoreFront descriptions and PNG assets across all 5 variants (Gate, Velocity, Paper, Fabric, Pumpkin).
+#   3. StoreFront descriptions and PNG assets across all 6 variants (Gate, Velocity, Paper, Fabric, NeoForge, Pumpkin).
 #   4. Governance parity: AGENTS.md present in all three repos and check-family-parity.sh in sync.
 #   5. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
 #
@@ -87,7 +87,7 @@ if [[ "$gate_assets" != "$java_assets" ]]; then
 fi
 printf '  web/ assets and static routes: OK\n'
 
-printf '=== 3. StoreFront descriptions & PNG assets (5 variants) ===\n'
+printf '=== 3. StoreFront descriptions & PNG assets (6 variants) ===\n'
 for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
     [[ -x "$repo_dir/scripts/generate-storefronts.sh" ]] || fail "missing executable scripts/generate-storefronts.sh in $repo_dir"
     "$repo_dir/scripts/generate-storefronts.sh" --check >/dev/null ||
@@ -100,14 +100,16 @@ for req in \
     "$JAVA_DIR/docs/storefront/velocity.md" \
     "$JAVA_DIR/docs/storefront/paper.md" \
     "$JAVA_DIR/docs/storefront/fabric.md" \
+    "$JAVA_DIR/docs/storefront/neoforge.md" \
     "$JAVA_DIR/docs/assets/storefront-banner-velocity.png" \
     "$JAVA_DIR/docs/assets/storefront-banner-paper.png" \
     "$JAVA_DIR/docs/assets/storefront-banner-fabric.png" \
+    "$JAVA_DIR/docs/assets/storefront-banner-neoforge.png" \
     "$PUMPKIN_DIR/docs/storefront/pumpkin.md" \
     "$PUMPKIN_DIR/docs/assets/storefront-banner-pumpkin.png"; do
     [[ -s "$req" ]] || fail "missing storefront file: $req"
 done
-printf '  docs/storefront/ & PNG assets: OK across all 5 variants\n'
+printf '  docs/storefront/ & PNG assets: OK across all 6 variants\n'
 
 printf '=== 4. Governance & parity script sync ===\n'
 for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
