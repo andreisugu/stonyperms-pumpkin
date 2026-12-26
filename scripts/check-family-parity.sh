@@ -197,7 +197,7 @@ if "branches: [main]" in pages_yml:
 if "og-image.png" not in pages_yml:
     errors.append(".github/workflows/pages.yml must stage _site/og-image.png")
 
-# 6d. Validate README links & dual-hub mentions across all 3 repos
+# 6d. Validate README links, dual-hub mentions & no stale @vX.Y.Z install pins across all 3 repos
 for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("stonyperms-pumpkin", pumpkin_dir)):
     readme = open(os.path.join(d, "README.md"), encoding="utf-8").read()
     for needle, label in (
@@ -209,6 +209,8 @@ for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("
     ):
         if needle not in readme:
             errors.append(f"{name}/README.md missing {label}")
+    for m in re.finditer(r'go get\s+github\.com/andreisugu/stonyperms-gate@v[0-9]+\.[0-9]+\.[0-9]+', readme):
+        errors.append(f"{name}/README.md hardcodes stale version pin '{m.group(0)}' (use @latest)")
 
 # 6e. Validate declarative GitHub repo metadata manifest
 meta_path = os.path.join(gate_dir, "docs", "family-metadata.json")
@@ -277,12 +279,128 @@ for token in canonical_sub:
     if q not in pumpkin_cmd:
         errors.append(f"stonyperms-pumpkin/commands/ missing subcommand {q}")
 
+# 6g. Validate exact /v1/* HTTP hub route parity (Gate == Java Velocity hub)
+gate_routes = set()
+for fn in sorted(os.listdir(os.path.join(gate_dir, "api"))):
+    if fn.endswith(".go") and not fn.endswith("_test.go"):
+        txt = open(os.path.join(gate_dir, "api", fn), encoding="utf-8").read()
+        for m in re.finditer(r'mux\.Handle(?:Func)?\("([A-Z]+)\s+(/v1/[^"]+)"', txt):
+            gate_routes.add((m.group(1), re.sub(r'\{[^}]+\}', '{}', m.group(2))))
+
+java_srv_src = open(
+    os.path.join(java_dir, "core/src/main/java/dev/stonyperms/core/server/StonyPermsHttpServer.java"),
+    encoding="utf-8",
+).read()
+
+def java_method_body(src, sig):
+    idx = src.index(sig)
+    start = src.index("{", idx)
+    depth = 0
+    for pos in range(start, len(src)):
+        if src[pos] == "{":
+            depth += 1
+        elif src[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:pos + 1]
+    raise RuntimeError(f"unclosed method {sig}")
+
+java_routes = set()
+ex_body = java_method_body(java_srv_src, "private void handleExchange(")
+if '"events".equals(segs.get(1))' in ex_body and '"GET".equals(method)' in ex_body:
+    java_routes.add(("GET", "/v1/events"))
+
+cors_body = java_method_body(java_srv_src, "private boolean handleWebSessionCorsRoutes(")
+for kind in re.findall(r'"(editor|verbose|tree)"\.equals\(kind\)', cors_body):
+    if '"OPTIONS".equals(method)' in cors_body:
+        java_routes.add(("OPTIONS", f"/v1/{kind}/sessions/{{}}"))
+    if '"GET".equals(method)' in cors_body:
+        java_routes.add(("GET", f"/v1/{kind}/sessions/{{}}"))
+if '"editor".equals(kind) && segs.size() == 5 && "save".equals(segs.get(4))' in cors_body:
+    if '"OPTIONS".equals(method)' in cors_body:
+        java_routes.add(("OPTIONS", "/v1/editor/sessions/{}/save"))
+    if '"POST".equals(method)' in cors_body:
+        java_routes.add(("POST", "/v1/editor/sessions/{}/save"))
+
+api_body = java_method_body(java_srv_src, "private void dispatchApiRoute(")
+api_cases = re.split(r'\bcase\s+"([a-z-]+)"\s*->', api_body)
+for idx in range(1, len(api_cases), 2):
+    top, block = api_cases[idx], api_cases[idx + 1]
+    if top in ("users", "groups", "tracks"):
+        continue
+    for m in re.finditer(
+        r'if\s*\("([A-Z]+)"\.equals\(method\)\s*&&\s*segs\.size\(\)\s*==\s*(\d+)(?:\s*&&\s*"([a-z-]+)"\.equals\(segs\.get\(2\)\))?',
+        block,
+    ):
+        meth, sz, sub = m.group(1), int(m.group(2)), m.group(3)
+        if sz == 2:
+            java_routes.add((meth, f"/v1/{top}"))
+        elif sz == 3:
+            java_routes.add((meth, f"/v1/{top}/{sub}" if sub else f"/v1/{top}/{{}}"))
+
+def extract_java_methods(block):
+    found = set(re.findall(r'"(GET|POST|PUT|PATCH|DELETE|OPTIONS)"\.equals\(method\)', block))
+    found.update(re.findall(r'case\s+"(GET|POST|PUT|PATCH|DELETE|OPTIONS)"\s*->', block))
+    return found
+
+def parse_java_resource(body, root):
+    parts = re.split(r'if\s*\(segs\.size\(\)\s*==\s*(\d+)', body)
+    for idx in range(1, len(parts), 2):
+        sz, blk = int(parts[idx]), parts[idx + 1]
+        if sz == 2:
+            for meth in extract_java_methods(blk):
+                java_routes.add((meth, f"/v1/{root}"))
+        elif sz == 3:
+            for meth in extract_java_methods(blk):
+                java_routes.add((meth, f"/v1/{root}/{{}}"))
+        elif sz == 4 and "by-name" in blk[:40]:
+            for meth in extract_java_methods(blk):
+                java_routes.add((meth, f"/v1/{root}/by-name/{{}}"))
+        elif sz in (4, 5):
+            sub_cases = re.split(r'\bcase\s+"([a-z-]+)"\s*->', blk)
+            for j in range(1, len(sub_cases), 2):
+                sub_name = sub_cases[j]
+                sub_blk = re.split(r'\bdefault\s*->', sub_cases[j + 1])[0]
+                suffix = f"/v1/{root}/{{}}/{sub_name}" if sz == 4 else f"/v1/{root}/{{}}/{sub_name}/{{}}"
+                for meth in extract_java_methods(sub_blk):
+                    java_routes.add((meth, suffix))
+
+parse_java_resource(java_method_body(java_srv_src, "private boolean dispatchUsersRoute("), "users")
+parse_java_resource(java_method_body(java_srv_src, "private boolean dispatchGroupsRoute("), "groups")
+parse_java_resource(java_method_body(java_srv_src, "private boolean dispatchTracksRoute("), "tracks")
+
+for meth, path in sorted(gate_routes - java_routes):
+    errors.append(f"HTTP /v1 route only in Gate (missing from Java Velocity hub): {meth} {path}")
+for meth, path in sorted(java_routes - gate_routes):
+    errors.append(f"HTTP /v1 route only in Java Velocity hub (missing from Gate): {meth} {path}")
+
+# 6h. Scan tracked text files across all 3 repos for accidental live secrets/tokens
+import subprocess
+secret_patterns = (
+    ("GitHub PAT", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Hardcoded PEM Private Key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=]{24,}")),
+    ("Live API/Bot Token", re.compile(r"\b(?:sk_live_[A-Za-z0-9]{16,}|thk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,})\b")),
+)
+for repo_name, repo_dir in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("stonyperms-pumpkin", pumpkin_dir)):
+    tracked = subprocess.check_output(["git", "-C", repo_dir, "ls-files"], text=True).splitlines()
+    for rel in tracked:
+        if rel.endswith((".png", ".jpg", ".jpeg", ".ico", ".jar", ".wasm", ".gz", ".zip")):
+            continue
+        p = os.path.join(repo_dir, rel)
+        if not os.path.isfile(p):
+            continue
+        txt = open(p, encoding="utf-8", errors="ignore").read()
+        for label, pat in secret_patterns:
+            if pat.search(txt):
+                errors.append(f"{repo_name}/{rel}: matched forbidden secret pattern ({label})")
+
 if errors:
     for err in errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     sys.exit(1)
 PY
-printf '  launch, SEO, wiki links, READMEs, Pages lockstep & CLI parity: OK\n'
+printf '  launch, SEO, wiki links, READMEs, Pages lockstep, CLI/HTTP parity & secrets: OK\n'
 
 if [[ "$CHECK_GITHUB" == true ]]; then
     printf '=== 7. Live GitHub repo metadata parity ===\n'
