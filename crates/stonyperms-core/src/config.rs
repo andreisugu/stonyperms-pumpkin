@@ -394,26 +394,14 @@ impl Config {
     /// Validates the configuration and normalizes the base URL.
     pub fn validate(&mut self) -> Result<()> {
         self.api.base_url = self.api.base_url.trim().trim_end_matches('/').to_owned();
-        if !self.api.base_url.starts_with("http://") && !self.api.base_url.starts_with("https://") {
-            return Err(Error::Config(
-                "api.base_url must start with http:// or https://".to_owned(),
-            ));
-        }
+        validate_base_url(&self.api.base_url)?;
         if self.server_name.trim().is_empty() {
             return Err(Error::Config("server_name must not be empty".to_owned()));
         }
         if self.mode == Mode::Bridge {
-            if self.api.token.trim().len() < 16 {
-                return Err(Error::Config(
-                    "bridge mode requires a read token of at least 16 characters".to_owned(),
-                ));
-            }
+            validate_token(&self.api.token, "bridge read token")?;
             if self.api.write_enabled {
-                if self.api.write_token.trim().len() < 16 {
-                    return Err(Error::Config(
-                        "write_enabled requires a write token of at least 16 characters".to_owned(),
-                    ));
-                }
+                validate_token(&self.api.write_token, "bridge write token")?;
                 if self.api.write_token.trim() == self.api.token.trim() {
                     return Err(Error::Config(
                         "read and write tokens must be distinct".to_owned(),
@@ -421,6 +409,26 @@ impl Config {
                 }
             }
         }
+        if self.standalone.default_group.trim().is_empty() {
+            return Err(Error::Config(
+                "standalone.default_group must not be empty".to_owned(),
+            ));
+        }
+        self.standalone.default_group = self.standalone.default_group.trim().to_ascii_lowercase();
+        let primary_calc = self
+            .standalone
+            .primary_group_calculation
+            .trim()
+            .to_ascii_lowercase();
+        self.standalone.primary_group_calculation = match primary_calc.as_str() {
+            "" | "stored" => "stored".to_owned(),
+            "parents-by-weight" | "all-parents-by-weight" => primary_calc,
+            other => {
+                return Err(Error::Config(format!(
+                    "standalone.primary_group_calculation '{other}' must be stored, parents-by-weight, or all-parents-by-weight"
+                )));
+            }
+        };
         let storage_type = StorageType::parse(&self.standalone.storage_type)?;
         if !storage_type.is_available() {
             return Err(Error::Unsupported(format!(
@@ -540,6 +548,74 @@ impl Config {
     }
 }
 
+fn validate_base_url(url: &str) -> Result<()> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| {
+            Error::Config("api.base_url must start with http:// or https://".to_owned())
+        })?;
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return Err(Error::Config(
+            "api.base_url must not contain whitespace or control characters".to_owned(),
+        ));
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(Error::Config("api.base_url must include a host".to_owned()));
+    }
+    let (host, port_opt) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((h, tail)) = after_bracket.split_once(']') else {
+            return Err(Error::Config(
+                "api.base_url has unclosed IPv6 bracket".to_owned(),
+            ));
+        };
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(Error::Config(
+                "api.base_url has invalid IPv6 authority".to_owned(),
+            ));
+        };
+        (h, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() {
+        return Err(Error::Config("api.base_url must include a host".to_owned()));
+    }
+    if let Some(port_str) = port_opt {
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| Error::Config(format!("api.base_url has invalid port '{port_str}'")))?;
+        if port == 0 {
+            return Err(Error::Config(
+                "api.base_url port must be 1..=65535".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_token(raw: &str, label: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 16 {
+        return Err(Error::Config(format!(
+            "{label} must be at least 16 characters"
+        )));
+    }
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return Err(Error::Config(format!(
+            "{label} must not contain whitespace or control characters"
+        )));
+    }
+    Ok(())
+}
+
 fn read_secret(base_dir: &Path, configured: &str) -> Result<String> {
     let path = Path::new(configured);
     let path = if path.is_absolute() {
@@ -549,7 +625,12 @@ fn read_secret(base_dir: &Path, configured: &str) -> Result<String> {
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-    let token = text.trim().to_owned();
+    let token = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or("")
+        .to_owned();
     if token.is_empty() {
         return Err(Error::Config(format!(
             "{} does not contain a token",
@@ -763,5 +844,166 @@ mod tests {
             "the host reports the id verbatim, so the match is case-sensitive"
         );
         assert!(!config.ipc.allows(""), "a blank entry grants nothing");
+    }
+
+    #[test]
+    fn rotation_token_file_skips_comments_and_blank_lines()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("read.token"),
+            "# Primary + rotation read tokens\n\nread-token-0123456789abcdef\nsecond-token-0123456789\n",
+        )?;
+        std::fs::write(
+            dir.path().join("write.token"),
+            "# Write tier\nwrite-token-fedcba9876543210\n",
+        )?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+mode = "bridge"
+server_name = "pumpkin-rot"
+
+[api]
+base_url = "https://[::1]:8737/"
+token_file = "read.token"
+write_enabled = true
+write_token_file = "write.token"
+request_timeout_ms = 50
+sse_enabled = true
+sse_poll_seconds = 0
+
+[bridge]
+fail_closed = false
+use_stale_on_error = false
+refresh_seconds = 1
+stale_grace_seconds = 0
+apply_to_ops = false
+require_write_node = false
+default_actor = "pumpkin-custom"
+
+[chat]
+enabled = true
+format = "[{prefix}{name}] {message}"
+display = true
+
+[ipc]
+allowed_plugins = ["speedcontrol"]
+"#,
+        )?;
+
+        let cfg = Config::load(dir.path().join("config.toml"))?;
+        assert_eq!(cfg.api.base_url, "https://[::1]:8737");
+        assert_eq!(cfg.api.token, "read-token-0123456789abcdef");
+        assert_eq!(cfg.api.write_token, "write-token-fedcba9876543210");
+        assert_eq!(cfg.request_timeout(), Duration::from_millis(250));
+        assert_eq!(cfg.refresh_interval(), Duration::from_secs(5));
+        assert_eq!(cfg.sse_poll_interval(), Duration::from_secs(1));
+        assert_eq!(cfg.stale_grace(), Duration::from_secs(0));
+        assert!(!cfg.bridge.fail_closed);
+        assert!(!cfg.bridge.use_stale_on_error);
+        assert!(!cfg.bridge.apply_to_ops);
+        assert!(!cfg.bridge.require_write_node);
+        assert_eq!(cfg.bridge.default_actor, "pumpkin-custom");
+        assert!(cfg.chat.enabled);
+        assert!(cfg.chat.display);
+        assert!(cfg.ipc.allows("speedcontrol"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_malformed_toml_bad_urls_bad_tokens_and_typos()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+
+        // Malformed TOML, unknown mode enum, wrong field types
+        for bad_toml in [
+            "mode = \"bridge\n[broken",
+            "mode = \"cluster\"\nserver_name = \"p\"\n",
+            "mode = \"standalone\"\nserver_name = \"p\"\n[bridge]\nrefresh_seconds = \"thirty\"\n",
+            "mode = \"standalone\"\nserver_name = \"p\"\n[bridge]\nfail_closed = \"yes\"\n",
+        ] {
+            let p = dir.path().join("bad.toml");
+            std::fs::write(&p, bad_toml)?;
+            assert!(
+                Config::load(&p).is_err(),
+                "expected TOML error for:\n{bad_toml}"
+            );
+        }
+
+        // Comment-only and missing token files
+        let comment_only = dir.path().join("comment.token");
+        std::fs::write(&comment_only, "# only comment\n   \n")?;
+        let cfg_comment = dir.path().join("comment_cfg.toml");
+        std::fs::write(
+            &cfg_comment,
+            "mode = \"bridge\"\nserver_name = \"p\"\n[api]\ntoken_file = \"comment.token\"\n",
+        )?;
+        assert!(Config::load(&cfg_comment).is_err());
+
+        let cfg_missing = dir.path().join("missing_cfg.toml");
+        std::fs::write(
+            &cfg_missing,
+            "mode = \"bridge\"\nserver_name = \"p\"\n[api]\ntoken_file = \"no-such-file.token\"\n",
+        )?;
+        assert!(Config::load(&cfg_missing).is_err());
+
+        // Invalid base_url variants
+        for bad_url in [
+            "",
+            "ftp://127.0.0.1:8737",
+            "http://",
+            "https://",
+            "http://:8737",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:8737 bad",
+            "http://[::1",
+        ] {
+            let mut cfg = Config::with_defaults();
+            cfg.mode = Mode::Standalone;
+            cfg.api.base_url = bad_url.to_owned();
+            assert!(
+                cfg.validate().is_err(),
+                "expected base_url rejection for '{bad_url}'"
+            );
+        }
+
+        // Empty server_name, blank default_group, typo in primary_group_calculation
+        let mut empty_srv = Config::with_defaults();
+        empty_srv.mode = Mode::Standalone;
+        empty_srv.server_name = "   ".to_owned();
+        assert!(empty_srv.validate().is_err());
+
+        let mut blank_grp = Config::with_defaults();
+        blank_grp.mode = Mode::Standalone;
+        blank_grp.standalone.default_group = "   ".to_owned();
+        assert!(blank_grp.validate().is_err());
+
+        let mut bad_calc = Config::with_defaults();
+        bad_calc.mode = Mode::Standalone;
+        bad_calc.standalone.primary_group_calculation = "parents_by_weight".to_owned();
+        assert!(bad_calc.validate().is_err());
+
+        for valid_calc in ["stored", "parents-by-weight", "all-parents-by-weight"] {
+            let mut ok = Config::with_defaults();
+            ok.mode = Mode::Standalone;
+            ok.standalone.primary_group_calculation = valid_calc.to_owned();
+            assert!(ok.validate().is_ok(), "expected '{valid_calc}' to pass");
+        }
+
+        // Short token & token with whitespace/CRLF control characters
+        let mut short_tok = Config::with_defaults();
+        short_tok.api.token = "too-short".to_owned();
+        assert!(short_tok.validate().is_err());
+
+        let mut crlf_tok = Config::with_defaults();
+        crlf_tok.api.token = "0123456789abcdef\r\nX-Inject: 1".to_owned();
+        assert!(crlf_tok.validate().is_err());
+
+        let mut space_tok = Config::with_defaults();
+        space_tok.api.token = "0123456789 abcdef".to_owned();
+        assert!(space_tok.validate().is_err());
+        Ok(())
     }
 }
