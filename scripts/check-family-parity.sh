@@ -225,12 +225,64 @@ else:
         if not entry.get("description") or not entry.get("homepage") or not entry.get("topics"):
             errors.append(f"docs/family-metadata.json incomplete entry for {expected}")
 
+# 6f. Validate LuckPerms /sp command-surface parity across Gate, Java (core/Fabric/NeoForge), and Pumpkin
+def read_tree(root, exts):
+    buf = []
+    for base, _, files in os.walk(root):
+        for fn in sorted(files):
+            if any(fn.endswith(ext) for ext in exts):
+                buf.append(open(os.path.join(base, fn), encoding="utf-8").read())
+    return "\n".join(buf)
+
+gate_cmd = read_tree(os.path.join(gate_dir, "command"), (".go",))
+java_cmd = open(os.path.join(java_dir, "core/src/main/java/dev/stonyperms/core/cmd/CommandHandler.java"), encoding="utf-8").read()
+fabric_mod = open(os.path.join(java_dir, "fabric/src/main/java/dev/stonyperms/fabric/StonyPermsFabricMod.java"), encoding="utf-8").read()
+neoforge_mod = open(os.path.join(java_dir, "neoforge/src/main/java/dev/stonyperms/neoforge/StonyPermsNeoForgeMod.java"), encoding="utf-8").read()
+pumpkin_cmd = read_tree(os.path.join(pumpkin_dir, "crates/stonyperms-pumpkin/src/commands"), (".rs",))
+
+canonical_top = (
+    "help", "info", "status", "sync", "networksync", "reload", "reloadconfig",
+    "check", "search", "verbose", "editor", "applyedits", "tree", "bulkupdate",
+    "export", "import", "creategroup", "deletegroup", "listgroups",
+    "createtrack", "deletetrack", "listtracks", "user", "group", "track", "log",
+)
+canonical_sub = (
+    "showtracks", "listmembers", "setweight", "setdisplayname",
+    "rename", "clone", "clear", "append", "insert", "remove",
+    "recent", "userhistory", "grouphistory", "trackhistory", "notify",
+    "settemp", "unsettemp", "addtemp", "removetemp", "settrack", "cleartrack",
+    "setprefix", "addprefix", "settempprefix", "addtempprefix", "removeprefix", "removetempprefix",
+    "setsuffix", "addsuffix", "settempsuffix", "addtempsuffix", "removesuffix", "removetempsuffix",
+)
+
+for token in canonical_top:
+    q = f'"{token}"'
+    if q not in gate_cmd:
+        errors.append(f"stonyperms-gate/command/ missing top-level command {q}")
+    if q not in java_cmd:
+        errors.append(f"stonyperms-java CommandHandler.java missing top-level command {q}")
+    if not re.search(rf'(?:sharedSubtree\([^,]+,\s*|literal\()"{re.escape(token)}"', fabric_mod):
+        errors.append(f"stonyperms-java StonyPermsFabricMod.java missing Brigadier registration for {q}")
+    if not re.search(rf'(?:sharedSubtree\([^,]+,\s*|literal\()"{re.escape(token)}"', neoforge_mod):
+        errors.append(f"stonyperms-java StonyPermsNeoForgeMod.java missing Brigadier registration for {q}")
+    if q not in pumpkin_cmd:
+        errors.append(f"stonyperms-pumpkin/commands/ missing top-level command {q}")
+
+for token in canonical_sub:
+    q = f'"{token}"'
+    if q not in gate_cmd:
+        errors.append(f"stonyperms-gate/command/ missing subcommand {q}")
+    if q not in java_cmd:
+        errors.append(f"stonyperms-java CommandHandler.java missing subcommand {q}")
+    if q not in pumpkin_cmd:
+        errors.append(f"stonyperms-pumpkin/commands/ missing subcommand {q}")
+
 if errors:
     for err in errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     sys.exit(1)
 PY
-printf '  launch, SEO, wiki links (%s), READMEs & Pages lockstep: OK\n' "verified"
+printf '  launch, SEO, wiki links, READMEs, Pages lockstep & CLI parity: OK\n'
 
 if [[ "$CHECK_GITHUB" == true ]]; then
     printf '=== 7. Live GitHub repo metadata parity ===\n'

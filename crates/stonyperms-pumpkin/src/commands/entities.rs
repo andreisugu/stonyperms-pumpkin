@@ -781,13 +781,13 @@ pub(crate) async fn route(
         return false;
     };
     match *group {
-        "permission" | "perm" | "permissions" => {
+        "permission" | "perm" | "permissions" | "p" => {
             route_permission(context, is_user, target, tail, args).await;
         }
         "parent" | "parents" => {
             route_parent(context, is_user, target, tail, args).await;
         }
-        "meta" => route_meta(context, is_user, target, tail, args).await,
+        "meta" | "m" => route_meta(context, is_user, target, tail, args).await,
         "prefix" => route_affix(context, is_user, target, true, tail, args).await,
         "suffix" => route_affix(context, is_user, target, false, tail, args).await,
         _ => return false,
@@ -807,13 +807,79 @@ async fn route_permission(
         ["info", "page"] => {
             permission_info(context, is_user, target, &args::word(args, "page")).await;
         }
+        ["check", "node"] => {
+            permission_check(context, is_user, target, &args::word(args, "node")).await;
+        }
+        ["clear"] => {
+            if is_user {
+                super::user::clear(context, target, "permissions").await;
+            } else {
+                super::group::clear(context, target, "permissions").await;
+            }
+        }
         [action, "node"] => permission_verb(context, is_user, target, action, args, "").await,
         [action, "node", "rest"] => {
             let rest = args::greedy(args, "rest");
             permission_verb(context, is_user, target, action, args, &rest).await;
         }
         _ => context.send(format_args!(
-            "{}Expected info|set|settemp|unset|unsettemp",
+            "{}Expected info|check|set|settemp|unset|unsettemp|clear",
+            format::ERROR
+        )),
+    }
+}
+
+async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: &str) {
+    if is_user {
+        let (uuid, contexts) = match context.online_player(target) {
+            Some(player) => (
+                crate::runtime::uuid_of(&player),
+                context.runtime.contexts_for(&player),
+            ),
+            None => match context.runtime.user(target).await {
+                Ok(resp) => match uuid::Uuid::parse_str(&records::text(&resp.user, "uuid")) {
+                    Ok(u) => (u, context.runtime.operator_contexts()),
+                    Err(_) => {
+                        context.send(format_args!("{}Player not found: {target}", format::ERROR));
+                        return;
+                    }
+                },
+                Err(error) => {
+                    context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                    return;
+                }
+            },
+        };
+        match context
+            .runtime
+            .check_authoritative(uuid, node, &contexts)
+            .await
+        {
+            Ok(result) => context.send(format_args!(
+                "&f{node} &7= &f{} &8({})",
+                result.value, result.source
+            )),
+            Err(error) => context.send(format_args!("{}Check failed: {error}", format::ERROR)),
+        }
+        return;
+    }
+    match context.runtime.group(target).await {
+        Ok(resp) => {
+            let found = records::array(&resp.group, "nodes")
+                .iter()
+                .find(|entry| records::text(entry, "key").eq_ignore_ascii_case(node));
+            match found {
+                Some(entry) => context.send(format_args!(
+                    "&fGroup '{target}' has {node} = {}",
+                    records::flag(entry, "value")
+                )),
+                None => context.send(format_args!(
+                    "&7Group '{target}' has {node} = undefined (direct)"
+                )),
+            }
+        }
+        Err(error) => context.send(format_args!(
+            "{}Group lookup failed: {error}",
             format::ERROR
         )),
     }
@@ -850,6 +916,13 @@ async fn route_parent(
     match path {
         // Users take `[duration] [contexts...]`; groups take `[contexts...]` directly.
         [] | ["info"] => parent_info(context, is_user, target).await,
+        ["clear"] => {
+            if is_user {
+                super::user::clear(context, target, "parents").await;
+            } else {
+                super::group::clear(context, target, "parents").await;
+            }
+        }
         ["settrack", "track", "group"] => {
             track_set(
                 context,
@@ -1009,6 +1082,22 @@ async fn route_meta(
     args: &ConsumedArgs,
 ) {
     match path {
+        [] | ["info"] => meta_info(context, is_user, target).await,
+        ["clear"] => {
+            if is_user {
+                super::user::clear(context, target, "meta").await;
+            } else {
+                super::group::clear(context, target, "meta").await;
+            }
+        }
+        ["clear", "scope"] => {
+            let scope = args::word(args, "scope");
+            if is_user {
+                super::user::clear(context, target, "meta").await;
+            } else {
+                super::group::clear(context, target, &scope).await;
+            }
+        }
         [action, "key"] => {
             let key = args::word(args, "key");
             meta_verb(context, is_user, target, action, &key, "").await;
@@ -1063,10 +1152,77 @@ async fn route_meta(
             }
         }
         _ => context.send(format_args!(
-            "{}Expected set|settemp|unset|setprefix|addprefix|setsuffix|addsuffix|...",
+            "{}Expected info|set|settemp|unset|setprefix|addprefix|setsuffix|addsuffix|clear|...",
             format::ERROR
         )),
     }
+}
+
+async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
+    let record = if is_user {
+        match context.runtime.user(target).await {
+            Ok(resp) => resp.user,
+            Err(error) => {
+                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    } else {
+        match context.runtime.group(target).await {
+            Ok(resp) => resp.group,
+            Err(error) => {
+                context.send(format_args!(
+                    "{}Group lookup failed: {error}",
+                    format::ERROR
+                ));
+                return;
+            }
+        }
+    };
+    let kind = if is_user { "User" } else { "Group" };
+    let prefixes = records::array(&record, "prefixes");
+    let suffixes = records::array(&record, "suffixes");
+    let meta = record
+        .get("meta")
+        .and_then(serde_json::Value::as_object)
+        .map_or(0, serde_json::Map::len);
+    let mut lines = vec![format!("&6{kind} '{target}' metadata:")];
+    lines.push(format!(
+        "  &7Prefixes ({}): &f{}",
+        prefixes.len(),
+        prefixes
+            .iter()
+            .map(|p| format!(
+                "[{}]='{}'",
+                records::number(p, "priority"),
+                records::text(p, "value")
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    lines.push(format!(
+        "  &7Suffixes ({}): &f{}",
+        suffixes.len(),
+        suffixes
+            .iter()
+            .map(|s| format!(
+                "[{}]='{}'",
+                records::number(s, "priority"),
+                records::text(s, "value")
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    lines.push(format!("  &7Meta keys: &f{meta}"));
+    if let Some(map) = record.get("meta").and_then(serde_json::Value::as_object) {
+        for (k, v) in map {
+            lines.push(format!(
+                "    &7{k} &8= &f{}",
+                v.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    context.send_record(&lines);
 }
 
 async fn meta_verb(

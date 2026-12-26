@@ -1,14 +1,20 @@
 //! `/stonyperms user <target> ...` routing.
 
-use pumpkin_plugin_api::command::ConsumedArgs;
+use std::collections::{BTreeMap, BTreeSet};
 
+use pumpkin_plugin_api::command::ConsumedArgs;
+use serde_json::Value;
+use stonyperms_core::api::ParentMode;
+
+use super::admin;
 use super::args;
 use super::entities;
 use super::format;
+use super::group;
 use super::{Ctx, records};
 
 /// Usage line shown by `/stonyperms user` and `/stonyperms user <target>` without an action.
-const USAGE: &str = "&6Usage: &f/stonyperms user <player> <info|groups|parents|perms|permission|parent|meta|prefix|suffix|add|remove|setprimary|promote|demote|clear>";
+const USAGE: &str = "&6Usage: &f/stonyperms user <player> <info|permission|parent|meta|promote|demote|showtracks|editor|clear|clone|primarygroup>";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     let target = args::word(args, "target");
@@ -42,6 +48,9 @@ pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &Consu
         }
         ["promote", "track"] => track_move(context, &target, "promote", args).await,
         ["demote", "track"] => track_move(context, &target, "demote", args).await,
+        ["showtracks"] => show_tracks(context, &target).await,
+        ["editor"] | ["ed"] => admin::editor_scoped(context, "user", &target).await,
+        ["clone", "dest"] => clone_user(context, &target, &args::word(args, "dest")).await,
         ["clear"] => clear(context, &target, "").await,
         ["clear", "scope"] => clear(context, &target, &args::word(args, "scope")).await,
         // The verb groups shared with `/stonyperms group` come last so the entity-specific arms
@@ -59,7 +68,16 @@ pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &Consu
 fn is_shared(verb: &str) -> bool {
     matches!(
         verb,
-        "permission" | "perm" | "permissions" | "parent" | "parents" | "meta" | "prefix" | "suffix"
+        "permission"
+            | "perm"
+            | "permissions"
+            | "p"
+            | "parent"
+            | "parents"
+            | "meta"
+            | "m"
+            | "prefix"
+            | "suffix"
     )
 }
 
@@ -104,7 +122,7 @@ async fn track_move(context: &Ctx<'_>, target: &str, direction: &str, args: &Con
     }
 }
 
-async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
+pub(crate) async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
     if !context.allow_write() {
         return;
     }
@@ -129,4 +147,225 @@ async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
             format::ERROR
         )),
     }
+}
+
+async fn show_tracks(context: &Ctx<'_>, target: &str) {
+    let user = match context.runtime.user(target).await {
+        Ok(resp) => resp.user,
+        Err(error) => {
+            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            return;
+        }
+    };
+    let tracks_resp = match context.runtime.tracks().await {
+        Ok(resp) => resp,
+        Err(error) => {
+            context.send(format_args!("{}Showtracks failed: {error}", format::ERROR));
+            return;
+        }
+    };
+    let mut member_groups = BTreeSet::new();
+    let primary = records::text(&user, "primaryGroup");
+    if !primary.is_empty() {
+        member_groups.insert(primary.to_ascii_lowercase());
+    }
+    for parent in records::array(&user, "parents") {
+        let g = records::text(parent, "group");
+        if !g.is_empty() {
+            member_groups.insert(g.to_ascii_lowercase());
+        }
+    }
+    let mut lines = Vec::new();
+    for track in records::array(&tracks_resp, "tracks") {
+        let groups = records::track_groups(track);
+        if groups
+            .iter()
+            .any(|g| member_groups.contains(&g.to_ascii_lowercase()))
+        {
+            let chain = groups
+                .iter()
+                .map(|g| {
+                    if member_groups.contains(&g.to_ascii_lowercase()) {
+                        format!("&a[{g}]&f")
+                    } else {
+                        g.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            lines.push(format!("  &7{}&8: &f{chain}", records::text(track, "name")));
+        }
+    }
+    let username = records::text(&user, "username");
+    if lines.is_empty() {
+        context.send(format_args!("&7User '{username}' is not on any tracks."));
+        return;
+    }
+    lines.insert(
+        0,
+        format!("&6Tracks for user '{username}' ({}):", lines.len()),
+    );
+    context.send_record(&lines);
+}
+
+fn remaining_duration(record: &Value) -> i64 {
+    let expiry = records::number(record, "expiry");
+    if expiry <= 0 {
+        return 0;
+    }
+    let now = args::now_epoch_seconds();
+    (expiry - now).max(1)
+}
+
+async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let src = match context.runtime.user(source).await {
+        Ok(resp) => resp.user,
+        Err(error) => {
+            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            return;
+        }
+    };
+    let actor = context.actor();
+    let dest_id = entities::resolve_user_id(context, dest).await;
+    let mut last_rev = match context
+        .runtime
+        .clear_user(&dest_id, "all", Some(&actor))
+        .await
+    {
+        Ok(resp) => resp.revision,
+        Err(error) => {
+            context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+            return;
+        }
+    };
+    for parent in records::array(&src, "parents") {
+        let g = records::text(parent, "group");
+        if !g.is_empty() {
+            match context
+                .runtime
+                .add_parent(
+                    &dest_id,
+                    &g,
+                    ParentMode::Add,
+                    remaining_duration(parent),
+                    &group::json_contexts(parent),
+                    false,
+                    Some(&actor),
+                )
+                .await
+            {
+                Ok(resp) => last_rev = resp.revision,
+                Err(error) => {
+                    context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                    return;
+                }
+            }
+        }
+    }
+    let primary = records::text(&src, "primaryGroup");
+    if !primary.is_empty() {
+        match context
+            .runtime
+            .set_primary_group(&dest_id, &primary, Some(&actor))
+            .await
+        {
+            Ok(resp) => last_rev = resp.revision,
+            Err(error) => {
+                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    }
+    for node in records::array(&src, "nodes") {
+        let key = records::text(node, "key");
+        if !key.is_empty() {
+            match context
+                .runtime
+                .set_permission(
+                    &dest_id,
+                    &key,
+                    records::flag(node, "value"),
+                    remaining_duration(node),
+                    &group::json_contexts(node),
+                    Some(&actor),
+                )
+                .await
+            {
+                Ok(resp) => last_rev = resp.revision,
+                Err(error) => {
+                    context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
+        for (k, v) in meta_obj {
+            if let Some(val) = v.as_str() {
+                match context
+                    .runtime
+                    .set_meta(&dest_id, k, val, None, 0, &BTreeMap::new(), Some(&actor))
+                    .await
+                {
+                    Ok(resp) => last_rev = resp.revision,
+                    Err(error) => {
+                        context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    for prefix in records::array(&src, "prefixes") {
+        let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
+        let value = records::text(prefix, "value");
+        match context
+            .runtime
+            .add_prefix(
+                &dest_id,
+                &value,
+                priority,
+                remaining_duration(prefix),
+                &group::json_contexts(prefix),
+                Some(&actor),
+            )
+            .await
+        {
+            Ok(resp) => last_rev = resp.revision,
+            Err(error) => {
+                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    }
+    for suffix in records::array(&src, "suffixes") {
+        let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
+        let value = records::text(suffix, "value");
+        match context
+            .runtime
+            .add_suffix(
+                &dest_id,
+                &value,
+                priority,
+                remaining_duration(suffix),
+                &group::json_contexts(suffix),
+                Some(&actor),
+            )
+            .await
+        {
+            Ok(resp) => last_rev = resp.revision,
+            Err(error) => {
+                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    }
+    context.send(format_args!(
+        "{}Cloned user '{source}' to '{dest}' (rev {last_rev})",
+        format::OK
+    ));
+    entities::after_user_write(context, dest).await;
 }

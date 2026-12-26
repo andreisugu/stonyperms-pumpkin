@@ -1,15 +1,19 @@
 //! `/stonyperms group ...` routing.
 
+use std::collections::BTreeMap;
+
 use pumpkin_plugin_api::command::ConsumedArgs;
+use serde_json::Value;
 use stonyperms_core::model::MutationResponse;
 
+use super::admin;
 use super::args;
 use super::entities;
 use super::format;
 use super::{Ctx, records};
 
 /// Usage line shown by `/stonyperms group` and by a name without an action.
-const USAGE: &str = "&6Usage: &f/stonyperms group <list|<name> <info|members|create|delete|setweight|displayname|permission|parent|meta|prefix|suffix>>";
+const USAGE: &str = "&6Usage: &f/stonyperms group <list|<name> <info|listmembers|showtracks|create|delete|rename|clone|clear|setweight|setdisplayname|permission|parent|meta|prefix|suffix|editor>>";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
@@ -24,7 +28,8 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     let name = args::word(args, "name");
     match path {
         ["info"] => info(context, &name).await,
-        ["members"] => members(context, &name).await,
+        ["members"] | ["listmembers"] => members(context, &name).await,
+        ["showtracks"] => show_tracks(context, &name).await,
         ["create"] => create(context, &name, "", "").await,
         ["create", "weight"] => create(context, &name, &args::word(args, "weight"), "").await,
         ["create", "weight", "rest"] => {
@@ -33,10 +38,17 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
             create(context, &name, &weight, &rest).await;
         }
         ["delete"] => delete(context, &name).await,
-        ["setweight", "weight"] => set_weight(context, &name, &args::word(args, "weight")).await,
+        ["rename", "new_name"] => rename(context, &name, &args::word(args, "new_name")).await,
+        ["clone", "new_name"] => clone_group(context, &name, &args::word(args, "new_name")).await,
+        ["clear"] => clear(context, &name, "all").await,
+        ["clear", "scope"] => clear(context, &name, &args::word(args, "scope")).await,
+        ["setweight", "weight"] | ["weight", "weight"] => {
+            set_weight(context, &name, &args::word(args, "weight")).await;
+        }
         ["displayname", "value"] | ["setdisplayname", "value"] => {
             set_display_name(context, &name, &args::greedy(args, "value")).await;
         }
+        ["editor"] | ["ed"] => admin::editor_scoped(context, "group", &name).await,
         // The verb groups shared with `/stonyperms user` come last so the group-specific arms
         // win.
         [verb, ..] if is_shared(verb) => {
@@ -52,11 +64,20 @@ async fn entity(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
 fn is_shared(verb: &str) -> bool {
     matches!(
         verb,
-        "permission" | "perm" | "permissions" | "parent" | "parents" | "meta" | "prefix" | "suffix"
+        "permission"
+            | "perm"
+            | "permissions"
+            | "p"
+            | "parent"
+            | "parents"
+            | "meta"
+            | "m"
+            | "prefix"
+            | "suffix"
     )
 }
 
-async fn list(context: &Ctx<'_>) {
+pub(crate) async fn list(context: &Ctx<'_>) {
     match context.runtime.groups().await {
         Ok(response) => {
             context.send_record(&records::group_list_lines(records::array(
@@ -93,7 +114,7 @@ async fn members(context: &Ctx<'_>, name: &str) {
     }
 }
 
-async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_name: &str) {
+pub(crate) async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_name: &str) {
     if !context.allow_write() {
         return;
     }
@@ -119,7 +140,7 @@ async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_name: &str)
     }
 }
 
-async fn delete(context: &Ctx<'_>, name: &str) {
+pub(crate) async fn delete(context: &Ctx<'_>, name: &str) {
     if !context.allow_write() {
         return;
     }
@@ -170,6 +191,311 @@ async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
     if report(context, &summary, result) {
         entities::after_global_write(context).await;
     }
+}
+
+async fn show_tracks(context: &Ctx<'_>, name: &str) {
+    let lower = name.to_ascii_lowercase();
+    match context.runtime.tracks().await {
+        Ok(response) => {
+            let mut lines = Vec::new();
+            for track in records::array(&response, "tracks") {
+                let groups = records::track_groups(track);
+                if groups.iter().any(|g| g.eq_ignore_ascii_case(&lower)) {
+                    let chain = groups
+                        .iter()
+                        .map(|g| {
+                            if g.eq_ignore_ascii_case(&lower) {
+                                format!("&a[{g}]&f")
+                            } else {
+                                g.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" -> ");
+                    lines.push(format!("  &7{}&8: &f{chain}", records::text(track, "name")));
+                }
+            }
+            if lines.is_empty() {
+                context.send(format_args!("&7Group '{name}' is not on any tracks."));
+                return;
+            }
+            lines.insert(
+                0,
+                format!("&6Tracks containing group '{name}' ({}):", lines.len()),
+            );
+            context.send_record(&lines);
+        }
+        Err(error) => context.send(format_args!("{}Showtracks failed: {error}", format::ERROR)),
+    }
+}
+
+pub(crate) fn json_contexts(record: &Value) -> BTreeMap<String, String> {
+    record
+        .get("contexts")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn remaining_duration(record: &Value) -> i64 {
+    let expiry = records::number(record, "expiry");
+    if expiry <= 0 {
+        return 0;
+    }
+    let now = args::now_epoch_seconds();
+    (expiry - now).max(1)
+}
+
+async fn copy_group_into(
+    context: &Ctx<'_>,
+    src: &Value,
+    dest: &str,
+    actor: &str,
+) -> stonyperms_core::Result<MutationResponse> {
+    let weight = i32::try_from(records::number(src, "weight")).unwrap_or(0);
+    let display = records::text(src, "displayName");
+    let mut last = context
+        .runtime
+        .create_group(dest, weight, &display, Some(actor))
+        .await?;
+    for parent in records::array(src, "parents") {
+        let p_group = records::text(parent, "group");
+        if !p_group.is_empty() {
+            last = context
+                .runtime
+                .group_add_parent(dest, &p_group, &json_contexts(parent), Some(actor))
+                .await?;
+        }
+    }
+    for node in records::array(src, "nodes") {
+        let key = records::text(node, "key");
+        if !key.is_empty() {
+            last = context
+                .runtime
+                .group_set_permission(
+                    dest,
+                    &key,
+                    records::flag(node, "value"),
+                    remaining_duration(node),
+                    &json_contexts(node),
+                    Some(actor),
+                )
+                .await?;
+        }
+    }
+    if let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
+        for (k, v) in meta_obj {
+            if let Some(val) = v.as_str() {
+                last = context
+                    .runtime
+                    .group_set_meta(dest, k, val, None, 0, &BTreeMap::new(), Some(actor))
+                    .await?;
+            }
+        }
+    }
+    for prefix in records::array(src, "prefixes") {
+        let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
+        let value = records::text(prefix, "value");
+        last = context
+            .runtime
+            .group_add_prefix(
+                dest,
+                &value,
+                priority,
+                remaining_duration(prefix),
+                &json_contexts(prefix),
+                Some(actor),
+            )
+            .await?;
+    }
+    for suffix in records::array(src, "suffixes") {
+        let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
+        let value = records::text(suffix, "value");
+        last = context
+            .runtime
+            .group_add_suffix(
+                dest,
+                &value,
+                priority,
+                remaining_duration(suffix),
+                &json_contexts(suffix),
+                Some(actor),
+            )
+            .await?;
+    }
+    Ok(last)
+}
+
+async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let dest = new_name.to_ascii_lowercase();
+    let actor = context.actor();
+    let src = match context.runtime.group(name).await {
+        Ok(resp) => resp.group,
+        Err(error) => {
+            context.send(format_args!(
+                "{}Group lookup failed: {error}",
+                format::ERROR
+            ));
+            return;
+        }
+    };
+    let result = copy_group_into(context, &src, &dest, &actor).await;
+    let summary = format!("Cloned group '{name}' to '{dest}'");
+    if report(context, &summary, result) {
+        entities::after_global_write(context).await;
+    }
+}
+
+async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let dest = new_name.to_ascii_lowercase();
+    let actor = context.actor();
+    let src = match context.runtime.group(name).await {
+        Ok(resp) => resp.group,
+        Err(error) => {
+            context.send(format_args!(
+                "{}Group lookup failed: {error}",
+                format::ERROR
+            ));
+            return;
+        }
+    };
+    if let Err(error) = copy_group_into(context, &src, &dest, &actor).await {
+        context.send(format_args!("{}Rename failed: {error}", format::ERROR));
+        return;
+    }
+    let result = context.runtime.delete_group(name, Some(&actor)).await;
+    let summary = format!("Renamed group '{name}' to '{dest}'");
+    if report(context, &summary, result) {
+        entities::after_global_write(context).await;
+    }
+}
+
+pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let scope_norm = if scope.trim().is_empty() {
+        "all".to_owned()
+    } else {
+        scope.to_ascii_lowercase()
+    };
+    let all = scope_norm == "all";
+    let clear_perms = all || scope_norm == "permissions" || scope_norm == "perms";
+    let clear_parents = all || scope_norm == "parents";
+    let clear_meta = all || scope_norm == "meta";
+    let clear_prefixes = all || clear_meta || scope_norm == "prefixes" || scope_norm == "prefix";
+    let clear_suffixes = all || clear_meta || scope_norm == "suffixes" || scope_norm == "suffix";
+    let actor = context.actor();
+    let src = match context.runtime.group(name).await {
+        Ok(resp) => resp.group,
+        Err(error) => {
+            context.send(format_args!(
+                "{}Group lookup failed: {error}",
+                format::ERROR
+            ));
+            return;
+        }
+    };
+    let mut last: Option<MutationResponse> = None;
+    if clear_perms {
+        for node in records::array(&src, "nodes") {
+            let key = records::text(node, "key");
+            if !key.is_empty() {
+                match context
+                    .runtime
+                    .group_unset_permission(name, &key, false, &json_contexts(node), Some(&actor))
+                    .await
+                {
+                    Ok(resp) => last = Some(resp),
+                    Err(error) => {
+                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if clear_parents {
+        for parent in records::array(&src, "parents") {
+            let p_group = records::text(parent, "group");
+            if !p_group.is_empty() {
+                match context
+                    .runtime
+                    .group_remove_parent(name, &p_group, &json_contexts(parent), Some(&actor))
+                    .await
+                {
+                    Ok(resp) => last = Some(resp),
+                    Err(error) => {
+                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if clear_meta && let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
+        for key in meta_obj.keys() {
+            match context
+                .runtime
+                .group_unset_meta(name, key, false, &BTreeMap::new(), Some(&actor))
+                .await
+            {
+                Ok(resp) => last = Some(resp),
+                Err(error) => {
+                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    return;
+                }
+            }
+        }
+    }
+    if clear_prefixes {
+        for prefix in records::array(&src, "prefixes") {
+            let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
+            match context
+                .runtime
+                .group_remove_prefix(name, priority, Some(&actor))
+                .await
+            {
+                Ok(resp) => last = Some(resp),
+                Err(error) => {
+                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    return;
+                }
+            }
+        }
+    }
+    if clear_suffixes {
+        for suffix in records::array(&src, "suffixes") {
+            let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
+            match context
+                .runtime
+                .group_remove_suffix(name, priority, Some(&actor))
+                .await
+            {
+                Ok(resp) => last = Some(resp),
+                Err(error) => {
+                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    return;
+                }
+            }
+        }
+    }
+    let rev = last.map_or(0, |r| r.revision);
+    context.send(format_args!(
+        "{}Cleared group '{name}' ({scope_norm}) (rev {rev})",
+        format::OK
+    ));
+    entities::after_global_write(context).await;
 }
 
 fn report(

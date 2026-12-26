@@ -234,10 +234,12 @@ const SCOPES: Suggestions = Suggestions::Fixed(&["all", "permissions", "parents"
 fn permission_actions() -> Vec<Spec> {
     vec![
         lit_with("info", vec![word("page")]),
+        lit_with("check", vec![word("node")]),
         verb("set", word("node")),
         verb("settemp", word("node")),
         verb("unset", word("node")),
         verb("unsettemp", word("node")),
+        lit("clear"),
     ]
 }
 
@@ -254,6 +256,7 @@ fn user_parent_actions() -> Vec<Spec> {
         lit_with("switchprimarygroup", vec![word("group")]),
         track_verb("settrack"),
         lit_with("cleartrack", vec![word("track")]),
+        lit("clear"),
     ]
 }
 
@@ -272,11 +275,13 @@ fn group_parent_actions() -> Vec<Spec> {
         verb("remove", word("group")),
         track_verb("settrack"),
         lit_with("cleartrack", vec![word("track")]),
+        lit("clear"),
     ]
 }
 
 fn meta_actions() -> Vec<Spec> {
     vec![
+        lit("info"),
         verb_value("set", "key", "value"),
         verb_value("settemp", "key", "value"),
         verb("unset", word("key")),
@@ -293,6 +298,7 @@ fn meta_actions() -> Vec<Spec> {
         verb_value("addtempsuffix", "priority", "value"),
         verb("removesuffix", word("priority")),
         verb("removetempsuffix", word("priority")),
+        lit_with("clear", vec![word("scope")]),
     ]
 }
 
@@ -307,17 +313,20 @@ fn affix_actions() -> Vec<Spec> {
     ]
 }
 
-fn user_tree() -> Spec {
+fn user_tree_named(root: &'static str) -> Spec {
     lit_with(
-        "user",
+        root,
         vec![word_from("target", PLAYERS).with_children(vec![
             lit("info"),
             lit("groups"),
             lit("parents"),
             lit("perms"),
             lit_with("permission", permission_actions()),
+            lit_with("perm", permission_actions()),
+            lit_with("p", permission_actions()),
             lit_with("parent", user_parent_actions()),
             lit_with("meta", meta_actions()),
+            lit_with("m", meta_actions()),
             lit_with("prefix", affix_actions()),
             lit_with("suffix", affix_actions()),
             verb("add", word("group")),
@@ -326,28 +335,42 @@ fn user_tree() -> Spec {
             lit_with("primarygroup", vec![word("group")]),
             lit_with("promote", vec![word("track")]),
             lit_with("demote", vec![word("track")]),
+            lit("showtracks"),
+            lit("editor"),
+            lit("ed"),
+            lit_with("clone", vec![word_from("dest", PLAYERS)]),
             lit_with("clear", vec![word_from("scope", SCOPES)]),
         ])],
     )
 }
 
-fn group_tree() -> Spec {
+fn group_tree_named(root: &'static str) -> Spec {
     lit_with(
-        "group",
+        root,
         vec![
             lit("list"),
             word("name").with_children(vec![
                 lit("info"),
                 lit("members"),
+                lit("listmembers"),
+                lit("showtracks"),
                 verb("create", word("weight")),
                 lit("delete"),
+                lit_with("rename", vec![word("new_name")]),
+                lit_with("clone", vec![word("new_name")]),
+                lit_with("clear", vec![word_from("scope", SCOPES)]),
                 lit_with("setweight", vec![word("weight")]),
+                lit_with("weight", vec![word("weight")]),
                 lit_with("displayname", vec![greedy("value")]),
                 lit_with("setdisplayname", vec![greedy("value")]),
+                lit("editor"),
+                lit("ed"),
                 lit_with("permission", permission_actions()),
                 lit_with("perm", permission_actions()),
+                lit_with("p", permission_actions()),
                 lit_with("parent", group_parent_actions()),
                 lit_with("meta", meta_actions()),
+                lit_with("m", meta_actions()),
                 lit_with("prefix", affix_actions()),
                 lit_with("suffix", affix_actions()),
             ]),
@@ -355,9 +378,9 @@ fn group_tree() -> Spec {
     )
 }
 
-fn track_tree() -> Spec {
+fn track_tree_named(root: &'static str) -> Spec {
     lit_with(
-        "track",
+        root,
         vec![
             lit("list"),
             word("name").with_children(vec![
@@ -365,6 +388,15 @@ fn track_tree() -> Spec {
                 lit_with("create", vec![greedy("groups")]),
                 lit("delete"),
                 lit_with("set", vec![greedy("groups")]),
+                lit_with("append", vec![word("group")]),
+                lit_with("add", vec![word("group")]),
+                lit_with("insert", vec![word("group").with_child(word("pos"))]),
+                lit_with("remove", vec![word("group")]),
+                lit("clear"),
+                lit_with("rename", vec![word("new_name")]),
+                lit_with("clone", vec![word("new_name")]),
+                lit("editor"),
+                lit("ed"),
             ]),
         ],
     )
@@ -385,20 +417,43 @@ fn spec_tree() -> Vec<Spec> {
             "reload",
             vec![word_from("target", Suggestions::Fixed(&["remote"]))],
         ),
+        lit("reloadconfig"),
         lit("sync"),
         lit("networksync"),
+        lit_with(
+            "creategroup",
+            vec![word("name").with_child(word("weight").with_child(greedy("rest")))],
+        ),
+        lit_with("deletegroup", vec![word("name")]),
+        lit("listgroups"),
+        lit("groups"),
+        lit_with(
+            "createtrack",
+            vec![word("name").with_child(greedy("groups"))],
+        ),
+        lit_with("deletetrack", vec![word("name")]),
+        lit("listtracks"),
+        lit("tracks"),
         lit("editor"),
+        lit("ed"),
         lit_with("bulkupdate", vec![greedy("args")]),
         lit_with("verbose", vec![greedy("args")]),
+        lit_with("v", vec![greedy("args")]),
         lit_with("export", vec![greedy("name")]),
         lit_with("import", vec![greedy("name")]),
         lit_with("search", vec![greedy("query")]),
         lit_with("applyedits", vec![greedy("code")]),
+        lit_with("applyedit", vec![greedy("code")]),
         lit_with("tree", vec![greedy("root")]),
         lit_with("log", vec![greedy("filters")]),
-        user_tree(),
-        group_tree(),
-        track_tree(),
+        lit_with("logs", vec![greedy("filters")]),
+        lit_with("history", vec![greedy("filters")]),
+        user_tree_named("user"),
+        user_tree_named("u"),
+        group_tree_named("group"),
+        group_tree_named("g"),
+        track_tree_named("track"),
+        track_tree_named("t"),
     ]
 }
 
@@ -496,7 +551,7 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["refresh"] => admin::refresh_all(context).await,
         ["refresh", "player"] => admin::refresh_player(context, &args::word(args, "player")).await,
         ["check", "player", "permission"] => admin::check(context, args).await,
-        ["reload"] => admin::reload(context, false).await,
+        ["reload"] | ["reloadconfig"] => admin::reload(context, false).await,
         ["reload", "target"] => {
             admin::reload(
                 context,
@@ -505,23 +560,59 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
             .await;
         }
         ["sync"] | ["networksync"] => admin::sync(context).await,
-        ["log"] => admin::log(context, "").await,
-        ["log", "filters"] => admin::log(context, &args::greedy(args, "filters")).await,
-        ["editor"] => admin::editor(context).await,
+        ["creategroup"] => {
+            context.send("&cUsage: /stonyperms creategroup <name> [weight] [displayName]")
+        }
+        ["creategroup", "name"] => group::create(context, &args::word(args, "name"), "", "").await,
+        ["creategroup", "name", "weight"] => {
+            group::create(
+                context,
+                &args::word(args, "name"),
+                &args::word(args, "weight"),
+                "",
+            )
+            .await;
+        }
+        ["creategroup", "name", "weight", "rest"] => {
+            let name = args::word(args, "name");
+            let weight = args::word(args, "weight");
+            let rest = args::greedy(args, "rest");
+            group::create(context, &name, &weight, &rest).await;
+        }
+        ["deletegroup"] => context.send("&cUsage: /stonyperms deletegroup <name>"),
+        ["deletegroup", "name"] => group::delete(context, &args::word(args, "name")).await,
+        ["listgroups"] | ["groups"] => group::list(context).await,
+        ["createtrack"] => context.send("&cUsage: /stonyperms createtrack <name> [groups...]"),
+        ["createtrack", "name"] => track::create(context, &args::word(args, "name"), &[]).await,
+        ["createtrack", "name", "groups"] => {
+            let name = args::word(args, "name");
+            let groups = track::split_groups(&args::greedy(args, "groups"));
+            track::create(context, &name, &groups).await;
+        }
+        ["deletetrack"] => context.send("&cUsage: /stonyperms deletetrack <name>"),
+        ["deletetrack", "name"] => track::delete(context, &args::word(args, "name")).await,
+        ["listtracks"] | ["tracks"] => track::list(context).await,
+        ["log"] | ["logs"] | ["history"] => admin::log(context, "").await,
+        ["log", "filters"] | ["logs", "filters"] | ["history", "filters"] => {
+            admin::log(context, &args::greedy(args, "filters")).await;
+        }
+        ["editor"] | ["ed"] => admin::editor(context).await,
         ["export"] => admin::export(context, ""),
         ["export", "name"] => admin::export(context, &args::greedy(args, "name")),
         ["import"] => admin::import(context, ""),
         ["import", "name"] => admin::import(context, &args::greedy(args, "name")),
-        ["verbose"] => admin::verbose(context, ""),
-        ["verbose", "args"] => admin::verbose(context, &args::greedy(args, "args")),
+        ["verbose"] | ["v"] => admin::verbose(context, ""),
+        ["verbose", "args"] | ["v", "args"] => admin::verbose(context, &args::greedy(args, "args")),
         ["bulkupdate", "args"] => admin::bulk_update(context, &args::greedy(args, "args")).await,
         ["search", "query"] => admin::search(context, &args::greedy(args, "query")).await,
-        ["applyedits", "code"] => admin::apply_edits(context, &args::greedy(args, "code")).await,
+        ["applyedits", "code"] | ["applyedit", "code"] => {
+            admin::apply_edits(context, &args::greedy(args, "code")).await;
+        }
         ["tree"] => admin::tree(context, "").await,
         ["tree", "root"] => admin::tree(context, &args::greedy(args, "root")).await,
-        ["user", ..] => user::route(context, &path[1..], args).await,
-        ["group", ..] => group::route(context, &path[1..], args).await,
-        ["track", ..] => track::route(context, &path[1..], args).await,
+        ["user", ..] | ["u", ..] => user::route(context, &path[1..], args).await,
+        ["group", ..] | ["g", ..] => group::route(context, &path[1..], args).await,
+        ["track", ..] | ["t", ..] => track::route(context, &path[1..], args).await,
         _ => admin::help(context),
     }
 }
@@ -576,6 +667,8 @@ mod tests {
     fn meta_actions_cover_both_affixes() {
         let names: Vec<&str> = meta_actions().iter().map(|spec| spec.name).collect();
         for expected in [
+            "info",
+            "clear",
             "setprefix",
             "addprefix",
             "settempprefix",
@@ -590,6 +683,123 @@ mod tests {
             "removetempsuffix",
         ] {
             assert!(names.contains(&expected), "missing meta action {expected}");
+        }
+    }
+
+    #[test]
+    fn luckperms_parity_routes_are_registered() {
+        let tree = spec_tree();
+        let top: Vec<&str> = tree.iter().map(|spec| spec.name).collect();
+        for expected in [
+            "help",
+            "info",
+            "status",
+            "sync",
+            "networksync",
+            "reload",
+            "reloadconfig",
+            "check",
+            "search",
+            "verbose",
+            "editor",
+            "applyedits",
+            "tree",
+            "bulkupdate",
+            "export",
+            "import",
+            "creategroup",
+            "deletegroup",
+            "listgroups",
+            "createtrack",
+            "deletetrack",
+            "listtracks",
+            "user",
+            "u",
+            "group",
+            "g",
+            "track",
+            "t",
+            "log",
+            "logs",
+            "history",
+        ] {
+            assert!(
+                top.contains(&expected),
+                "missing top-level route {expected}"
+            );
+        }
+
+        let user_spec = tree.iter().find(|s| s.name == "user");
+        assert!(user_spec.is_some(), "missing user spec");
+        if let Some(spec) = user_spec
+            && let Some(target_arg) = spec.children.first()
+        {
+            let user_children: Vec<&str> = target_arg.children.iter().map(|s| s.name).collect();
+            for expected in [
+                "info",
+                "permission",
+                "p",
+                "parent",
+                "meta",
+                "m",
+                "promote",
+                "demote",
+                "showtracks",
+                "clone",
+                "clear",
+                "editor",
+            ] {
+                assert!(
+                    user_children.contains(&expected),
+                    "missing user action {expected}"
+                );
+            }
+        }
+
+        let group_spec = tree.iter().find(|s| s.name == "group");
+        assert!(group_spec.is_some(), "missing group spec");
+        if let Some(spec) = group_spec
+            && let Some(name_arg) = spec.children.iter().find(|s| s.name == "name")
+        {
+            let group_children: Vec<&str> = name_arg.children.iter().map(|s| s.name).collect();
+            for expected in [
+                "info",
+                "listmembers",
+                "members",
+                "showtracks",
+                "setweight",
+                "setdisplayname",
+                "rename",
+                "clone",
+                "clear",
+                "permission",
+                "p",
+                "parent",
+                "meta",
+                "m",
+                "editor",
+            ] {
+                assert!(
+                    group_children.contains(&expected),
+                    "missing group action {expected}"
+                );
+            }
+        }
+
+        let track_spec = tree.iter().find(|s| s.name == "track");
+        assert!(track_spec.is_some(), "missing track spec");
+        if let Some(spec) = track_spec
+            && let Some(name_arg) = spec.children.iter().find(|s| s.name == "name")
+        {
+            let track_children: Vec<&str> = name_arg.children.iter().map(|s| s.name).collect();
+            for expected in [
+                "info", "append", "add", "insert", "remove", "clear", "rename", "clone", "editor",
+            ] {
+                assert!(
+                    track_children.contains(&expected),
+                    "missing track action {expected}"
+                );
+            }
         }
     }
 }

@@ -16,25 +16,21 @@ const PLUGIN_PERMISSIONS: [&str; 1] = ["stonyperms-pumpkin:admin"];
 /// Help lines shown by `/stonyperms` and `/stonyperms help`.
 const HELP: &[&str] = &[
     "&6StonyPerms &7(Pumpkin) &8- &f/stonyperms <subcommand>",
-    "&7status&8, &7info &8- &fconnection, revision, cache size, refresh age",
-    "&7health &8- &fGET /v1/health from Gate",
-    "&7refresh &8[&fplayer&8] &8- &fre-fetch evaluated snapshots",
+    "&7info&8, &7status &8- &fconnection, revision, cache size, refresh age",
+    "&7sync&8, &7networksync&8, &7reload&8, &7reloadconfig &8- &frefresh caches or reload storage",
     "&7check &8<&fplayer&8> <&fpermission&8> &8- &fauthoritative single check",
-    "&7user &8<&fplayer&8> &8- &finfo|groups|parents|perms|permission|parent|meta|prefix|suffix",
-    "&7user &8<&fplayer&8> &8- &fadd|remove|setprimary|promote|demote|clear",
-    "&7group &8<&flist&8|&8<&fname&8>> &8- &finfo|members|create|delete|setweight|displayname",
-    "&7group &8<&fname&8> &8- &fpermission|parent|meta|prefix|suffix",
-    "&7track &8<&flist&8|&8<&fname&8>> &8- &finfo|create|delete|set",
-    "&7log &8[&flimit&8] [&ftargetType=&8..] [&ftarget=&8..] [&factor=&8..]",
     "&7search &8<&fquery&8> [&fpage&8] &8- &ffind matching permission nodes",
-    "&7editor &8- &fopen StonyPermsWeb in a browser",
-    "&7applyedits &8<&fcode&8> &8- &fapply a portable sp1_/sp2_ code",
-    "&7tree &8[&froot&8] [&fplayer&8] &8- &fopen the permission tree viewer (optionally color-coded for a player)",
+    "&7creategroup &8<&fname&8> [&fweight&8] [&fdisplay&8] &8| &7deletegroup &8<&fname&8> &8| &7listgroups",
+    "&7createtrack &8<&fname&8> &8| &7deletetrack &8<&fname&8> &8| &7listtracks",
+    "&7user &8<&fplayer&8> &8- &finfo|permission|parent|meta|promote|demote|showtracks|clone|clear|editor",
+    "&7group &8<&fname&8> &8- &finfo|listmembers|showtracks|setweight|setdisplayname|rename|clone|clear|permission|parent|meta|editor",
+    "&7track &8<&fname&8> &8- &finfo|append|insert|remove|clear|rename|clone|editor",
+    "&7log &8<&frecent|search|userhistory|grouphistory|trackhistory|notify&8> ...",
+    "&7editor &8[&ffilter&8] &8| &7applyedits &8<&fcode&8> &8- &fStonyPermsWeb live or portable session",
+    "&7tree &8[&froot&8] [&fplayer&8] &8- &fopen the permission tree viewer",
     "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
-    "&7verbose &8[&frecord&8|&fstop&8|&fshow [n]&8|&fclear&8] &8- &fwhy a node resolved the way it did",
+    "&7verbose &8<&fon|off|record|paste|show|clear&8> &8- &fwhy a node resolved the way it did",
     "&7export &8[&fname&8] &8| &7import &8[&fluckperms&8] <&fname&8> [&f--replace&8] &8- &fbackup, restore, or LuckPerms import",
-    "&7reload &8[&fremote&8] &8- &frefresh caches, or ask Gate to reload",
-    "&7sync&8, &7networksync &8- &fremote reload plus local refresh",
     "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
 ];
 
@@ -235,40 +231,148 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
     }
     let mut limit = 20usize;
     let mut query: Vec<String> = Vec::new();
-    for token in filters.split_whitespace() {
-        match token.split_once('=') {
-            Some((key, value)) => match key.to_ascii_lowercase().as_str() {
-                "type" | "targettype" => query.push(format!("targetType={}", encode(value))),
-                "target" => query.push(format!("target={}", encode(value))),
-                "actor" => query.push(format!("actor={}", encode(value))),
-                "limit" => match value.parse::<usize>() {
-                    Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
-                    _ => {
-                        context.send(format_args!("&cInvalid log limit: {value}"));
-                        return;
-                    }
-                },
-                other => {
-                    context.send(format_args!("&cUnknown log filter '{other}'"));
-                    return;
+    let mut search_term: Option<String> = None;
+    let tokens: Vec<&str> = filters.split_whitespace().collect();
+    match tokens
+        .first()
+        .map(|tok| tok.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("recent") => {
+            if let Some(raw) = tokens.get(1)
+                && let Ok(parsed) = raw.parse::<usize>()
+                && parsed > 0
+            {
+                limit = parsed.min(1000);
+            }
+        }
+        Some("search") => {
+            let Some(term) = tokens.get(1) else {
+                context.send("&cUsage: /stonyperms log search <query> [limit]");
+                return;
+            };
+            search_term = Some(term.to_ascii_lowercase());
+            if let Some(raw) = tokens.get(2)
+                && let Ok(parsed) = raw.parse::<usize>()
+                && parsed > 0
+            {
+                limit = parsed.min(1000);
+            }
+        }
+        Some("userhistory" | "user") => {
+            let Some(target) = tokens.get(1) else {
+                context.send("&cUsage: /stonyperms log userhistory <user> [limit]");
+                return;
+            };
+            query.push("targetType=user".to_owned());
+            query.push(format!("target={}", encode(target)));
+            if let Some(raw) = tokens.get(2)
+                && let Ok(parsed) = raw.parse::<usize>()
+                && parsed > 0
+            {
+                limit = parsed.min(1000);
+            }
+        }
+        Some("grouphistory" | "group") => {
+            let Some(target) = tokens.get(1) else {
+                context.send("&cUsage: /stonyperms log grouphistory <group> [limit]");
+                return;
+            };
+            query.push("targetType=group".to_owned());
+            query.push(format!("target={}", encode(target)));
+            if let Some(raw) = tokens.get(2)
+                && let Ok(parsed) = raw.parse::<usize>()
+                && parsed > 0
+            {
+                limit = parsed.min(1000);
+            }
+        }
+        Some("trackhistory" | "track") => {
+            let Some(target) = tokens.get(1) else {
+                context.send("&cUsage: /stonyperms log trackhistory <track> [limit]");
+                return;
+            };
+            query.push("targetType=track".to_owned());
+            query.push(format!("target={}", encode(target)));
+            if let Some(raw) = tokens.get(2)
+                && let Ok(parsed) = raw.parse::<usize>()
+                && parsed > 0
+            {
+                limit = parsed.min(1000);
+            }
+        }
+        Some("notify") => {
+            let mode = tokens.get(1).copied().unwrap_or("status");
+            context.send(format_args!("&aAudit log notify acknowledged ({mode})."));
+            return;
+        }
+        _ => {
+            for token in &tokens {
+                match token.split_once('=') {
+                    Some((key, value)) => match key.to_ascii_lowercase().as_str() {
+                        "type" | "targettype" => {
+                            query.push(format!("targetType={}", encode(value)))
+                        }
+                        "target" => query.push(format!("target={}", encode(value))),
+                        "actor" => query.push(format!("actor={}", encode(value))),
+                        "limit" => match value.parse::<usize>() {
+                            Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
+                            _ => {
+                                context.send(format_args!("&cInvalid log limit: {value}"));
+                                return;
+                            }
+                        },
+                        other => {
+                            context.send(format_args!("&cUnknown log filter '{other}'"));
+                            return;
+                        }
+                    },
+                    None => match token.parse::<usize>() {
+                        Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
+                        _ => {
+                            context.send(format_args!("&cInvalid log argument: {token}"));
+                            return;
+                        }
+                    },
                 }
-            },
-            None => match token.parse::<usize>() {
-                Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
-                _ => {
-                    context.send(format_args!("&cInvalid log argument: {token}"));
-                    return;
-                }
-            },
+            }
         }
     }
-    let mut query_string = format!("limit={}", limit.clamp(1, 1000));
+    let fetch_limit = if search_term.is_some() {
+        (limit.saturating_mul(5)).clamp(200, 1000)
+    } else {
+        limit.clamp(1, 1000)
+    };
+    let mut query_string = format!("limit={fetch_limit}");
     for part in query {
         query_string.push('&');
         query_string.push_str(&part);
     }
     match context.runtime.logs(&query_string).await {
-        Ok(response) => context.send_record(&records::log_lines(records::array(&response, "logs"))),
+        Ok(response) => {
+            let all = records::array(&response, "logs");
+            if let Some(needle) = search_term {
+                let filtered: Vec<serde_json::Value> = all
+                    .iter()
+                    .filter(|entry| {
+                        let blob = format!(
+                            "{} {} {} {}",
+                            records::text(entry, "actor"),
+                            records::text(entry, "targetType"),
+                            records::text(entry, "target"),
+                            records::text(entry, "action")
+                        )
+                        .to_ascii_lowercase();
+                        blob.contains(&needle)
+                    })
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                context.send_record(&records::log_lines(&filtered));
+            } else {
+                context.send_record(&records::log_lines(all));
+            }
+        }
         Err(error) => context.send(format_args!("&cFailed to fetch logs: {error}")),
     }
 }
@@ -710,15 +814,29 @@ fn search_lines(response: &SearchResponse, requested: usize) -> Vec<String> {
 
 /// `/stonyperms editor`, opening a StonyPermsWeb session for this sender.
 pub(crate) async fn editor(context: &Ctx<'_>) {
+    editor_scoped(context, "all", "").await;
+}
+
+/// Opens a StonyPermsWeb session scoped to `target_type` (`all`, `user`, `group`, `track`).
+pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: &str) {
     if !context.allow_write() {
         return;
     }
     let actor = context.actor();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "actor": actor,
         "commandAlias": "stonyperms",
+        "targetType": target_type,
         "extraPermissions": PLUGIN_PERMISSIONS,
     });
+    if !target.is_empty()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "target".to_owned(),
+            serde_json::Value::String(target.to_owned()),
+        );
+    }
     match context
         .runtime
         .create_editor_session(body, Some(&actor))
