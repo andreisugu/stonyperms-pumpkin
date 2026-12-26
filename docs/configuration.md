@@ -8,7 +8,7 @@ The adapter reads a single TOML file:
 
 It is created with defaults on first load and never rewritten afterwards. The
 on-disk shape intentionally mirrors `stonyperms-java` so bridge-mode settings
-can be copied between Paper, Fabric, and Pumpkin with minimal edits.
+can be copied between Paper / Folia, Fabric / Quilt, NeoForge, and Pumpkin with minimal edits.
 
 Behaviour worth knowing before reading the tables:
 
@@ -23,7 +23,7 @@ Behaviour worth knowing before reading the tables:
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `mode` | string | `"bridge"` | `bridge` evaluates snapshots served by Gate. `standalone` is recognised but not implemented in this release: the plugin refuses to load. |
+| `mode` | string | `"bridge"` | `bridge` evaluates snapshots served by Gate or Velocity. `standalone` evaluates locally against JSON or SQLite storage under `[standalone]`. |
 | `server_name` | string | `"pumpkin"` | Backend name sent as the `server` context and shown by `/stonyperms status`. Must not be empty. Use the same value as the backend name in the Gate network. |
 
 ## `[api]`
@@ -73,12 +73,10 @@ the old node loses admin access until `stonyperms-pumpkin:admin` is granted.
 Consumed only when `mode = "standalone"`. `storage_type` is validated in **both**
 modes, so a leftover value from a bridge config still fails fast.
 
-Standalone records carry expiry: a parent link written with a duration (`parent addtemp`,
-`accumulate`) and a metadata priority are stored exactly as given, and a record whose
-expiry has passed is ignored by evaluation. The typed write client still cannot express
-a duration for the permission, metadata, or affix routes, so `permission settemp` and the
-temporary metadata and affix verbs are refused with an explicit message in both modes
-instead of silently dropping the duration.
+Standalone records carry full expiry support: parent links (`parent addtemp` /
+`accumulate`), permission nodes (`permission settemp` / `unsettemp`), metadata, and
+affixes store expiry timestamps, and expired records are ignored during evaluation.
+Metadata priorities are stored and honoured during evaluation.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
@@ -155,9 +153,9 @@ Tests for it run on the host: `cargo test --workspace --features sqlite`.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `enabled` | bool | `false` | Intent: rewrite chat messages with resolved prefixes/suffixes. Parsed but no chat handler is registered yet. |
+| `enabled` | bool | `false` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
 | `format` | string | `"{prefix}{name}{suffix}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
-| `display` | bool | `false` | Intent: update the player-list display name. Not applied yet. |
+| `display` | bool | `false` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
 | `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to `server` and `world`. |
 
 `chat.contexts` is the only way to add context keys beyond the two built-in
@@ -228,11 +226,11 @@ Worth knowing before enabling it:
 
 | Aspect | `bridge` | `standalone` |
 | :--- | :--- | :--- |
-| Source of truth | Gate, over `GET /v1/players/{uuid}` and `POST /v1/players/batch` | Local storage under `storage_dir`: canonical JSON, or Gate's SQLite schema |
-| Evaluation | Gate pre-evaluates; the adapter only resolves within the snapshot | Local engine mirroring `spec/SPEC.md` |
+| Source of truth | Gate or Velocity, over `GET /v1/players/{uuid}` and `POST /v1/players/batch` | Local storage under `storage_dir`: canonical JSON, or Gate's SQLite schema |
+| Evaluation | Hub pre-evaluates; the adapter only resolves within the snapshot | Local engine mirroring `spec/SPEC.md` |
 | Network | Required; failures fall back to cache or Pumpkin defaults | None |
 | Read token | Required (16+ characters) | Unused |
-| Write token | Optional, `write_enabled` | Enabled by default in the Java bridge; not wired here |
+| Write token | Optional (`api.write_enabled = true`) | Unused (local writes enabled directly) |
 | Plugin load | Succeeds | Succeeds |
 
 ## Credential resolution order

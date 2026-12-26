@@ -45,7 +45,7 @@ allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
    see below) and place it in the Pumpkin plugin directory:
 
    ```bash
-   cp stonyperms-pumpkin-0.5.0.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
+   cp stonyperms-pumpkin-<version>.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
    ```
 
    The file name is free-form; Pumpkin reads the component metadata
@@ -104,7 +104,7 @@ anything you depend on.
 | Item | Path |
 | :--- | :--- |
 | Config file | `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` |
-| Standalone data directory (future) | `<pumpkin>/plugins/data/stonyperms-pumpkin/data/` |
+| Standalone data directory | `<pumpkin>/plugins/data/stonyperms-pumpkin/data/` |
 | Token files | Any path readable by the server; relative paths resolve against the config file's directory |
 
 The file is created with defaults if missing and is never rewritten afterwards,

@@ -112,7 +112,7 @@ no command is ever executed.
 
 ### The two prerequisites
 
-The host binary: the Pumpkin `0.3.0+26.4-26.70` release, 226 MB, placed as
+The host binary: the Pumpkin `0.3.1+26.4.1-26.70` release (226 MB), placed as
 `.test/pumpkin` next to a `server` directory that one run of it generated. `.test/` is
 gitignored, so the binary and its world never enter the repository. Without it the check
 skips.

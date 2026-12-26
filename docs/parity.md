@@ -1,4 +1,4 @@
-# Parity with the Paper / Fabric bridge
+# Parity with StonyPerms Java adapters
 
 > **Generated file — do not edit by hand.** Every row below comes from
 > [`parity.toml`](../parity.toml), the machine-readable claim list, and
@@ -8,33 +8,34 @@
 > `REGENERATE=1 cargo test -p stonyperms-core --test parity` to rewrite this file.
 
 `stonyperms-pumpkin` exists so a Pumpkin backend in a StonyPerms network answers
-the same questions as a Paper or Fabric backend, with or without a Gate proxy in
-front of it. This document is the honest comparison, including what is **not**
-there yet.
+the same questions as a Paper / Folia, Fabric / Quilt, or NeoForge backend, with
+or without a Gate or Velocity proxy hub in front of it. This document is the
+honest comparison, including what is **not** there yet.
 
 Three things bound what "parity" can mean:
 
-1. **Gate evaluates, the adapter renders.** In bridge mode both adapters receive
-   snapshots that Gate has already evaluated, so permission *semantics* are
-   identical by construction. What can diverge is the host integration: which
+1. **The hub evaluates, the adapter renders.** In bridge mode both adapters receive
+   snapshots that Gate or Velocity has already evaluated, so permission *semantics*
+   are identical by construction. What can diverge is the host integration: which
    checks get answered, with which contexts, and how fresh the data is.
 2. **Standalone mode evaluates locally.** `stonyperms-core` carries the canonical
-   JSON storage and the Gate evaluation engine, so a Pumpkin backend without a
-   proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
+   JSON and SQLite storage and the Gate evaluation engine, so a Pumpkin backend
+   without a proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
 3. **Pumpkin is not Bukkit.** There is no Vault, no PlaceholderAPI, and no
    permission attachment mechanism. Pumpkin asks the plugin through
    `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
    possible nor desirable.
 
 The comparison target is [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java)
-in **bridge mode**, as documented in its README.
+(Paper / Folia, Fabric / Quilt, and NeoForge in **bridge mode**, plus Velocity as
+a proxy hub), as documented in its README.
 
 Legend: **Yes** implemented | **Partial** works with limits | **Gap** not
 implemented here | **N/A** no equivalent on Pumpkin.
 
 ## Matrix
 
-| Capability | Pumpkin (bridge mode) | Paper / Fabric bridge (bridge mode) | Assessment |
+| Capability | Pumpkin (bridge mode) | `stonyperms-java` adapters (bridge mode) | Assessment |
 | :--- | :--- | :--- | :--- |
 | Permission source of truth | Gate snapshots over `/v1` | Gate snapshots over `/v1` | **Yes** — identical |
 | Check hook | `PlayerPermissionCheckEvent` (priority `High`, result-overriding) | Bukkit `PermissionAttachment` / `fabric-permissions-api` provider | **Yes** — adapted to the host API |
@@ -143,7 +144,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **Web sessions need Gate.** `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits`
    call Gate's session endpoints; in standalone mode there is no web server to
    serve the page, so they answer `Unsupported`.
-5. **No placeholder or in-process service surface.** Pumpkin has no
+4. **No placeholder or in-process service surface.** Pumpkin has no
    PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
    into. What exists instead is IPC: `handle-ipc-message` receives the sender's
    plugin id, so a plugin that knows this one's id can read permissions over
@@ -172,7 +173,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 
 ## Verifying parity yourself
 
-On a Pumpkin backend with a Gate snapshot available:
+On a Pumpkin backend with a Gate or Velocity snapshot available:
 
 ```text
 /stonyperms status
@@ -181,7 +182,7 @@ On a Pumpkin backend with a Gate snapshot available:
 /stonyperms search <permission>
 ```
 
-On a Paper or Fabric backend pointing at the same Gate instance:
+On a Paper / Folia, Fabric / Quilt, or NeoForge backend pointing at the same hub:
 
 ```text
 /stonyperms check <player> gate.command.server
@@ -191,7 +192,7 @@ The `permission = value (source)` lines must match. If they do not, compare the
 context sets first (`server`/`world` must name the same backend), then the cache
 age — the Pumpkin adapter may simply be one refresh cycle behind.
 
-For standalone mode, stop Gate and compare against its own `/sp` console:
+For standalone mode, compare directly against Gate's or Velocity's `/sp` console:
 
 ```text
 /stonyperms status                                  # Mode: standalone, Source: data/data

@@ -295,7 +295,7 @@ fn render(source: &Source) -> String {
     out.push_str("\n\n");
     out.push_str(block(&source.document.intro));
     out.push_str("\n\n## Matrix\n\n");
-    out.push_str("| Capability | Pumpkin (bridge mode) | Paper / Fabric bridge (bridge mode) | Assessment |\n");
+    out.push_str("| Capability | Pumpkin (bridge mode) | `stonyperms-java` adapters (bridge mode) | Assessment |\n");
     out.push_str("| :--- | :--- | :--- | :--- |\n");
     for claim in &source.claims {
         let mut assessment = format!("**{}**", claim.assessment);

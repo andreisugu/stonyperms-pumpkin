@@ -1,12 +1,14 @@
 # StonyPerms Canonical Engine & Storage Conformance Specification (v1)
 
-This specification defines the authoritative behavior shared between:
+This specification defines the authoritative behavior shared across all three StonyPerms engines:
 - **Go reference implementation:** `stonyperms-gate` (`model`, `engine`, `storage`, `manager`)
-- **Java standalone implementation:** `stonyperms-java:core` (`Node`, `LocalPermissionEngine`, `JsonLocalStorage`, `LocalPermissionManager`, `PortableWebCodec`)
+- **Java implementation:** `stonyperms-java:core` (`Node`, `LocalPermissionEngine`, `JsonLocalStorage`, `SqlLocalStorage`, `LocalPermissionManager`, `PortableWebCodec`)
+- **Rust implementation:** `stonyperms-pumpkin` (`stonyperms-core`: `local::engine`, `local::storage`, `local::sqlite`, `local::backend`)
 
 Any behavioral change to permission evaluation, inheritance, contexts, expiration, affixes,
-metadata, mutations, JSON storage layout, or `sp1_` portable web payloads MUST update this
-directory (`spec/`), regenerate `spec/SHA256SUMS`, and pass conformance tests in BOTH repositories.
+metadata, mutations, JSON/SQL storage layout, or `sp1_`/`sp2_` portable web payloads MUST update
+this directory (`spec/`), regenerate `spec/SHA256SUMS`, mirror into `stonyperms-java` and
+`stonyperms-pumpkin`, and pass conformance tests in all three repositories.
 
 ---
 
@@ -159,23 +161,25 @@ Iterate user `(metaEntries, meta)` first, then each group in `ResolveInheritedGr
 - **BulkUpdate**: scope `all|users|groups`, action `update|delete`, update fields `permission|server|world`,
   constraints `permission|value|server|world` with `==|!=|~~|!~`, dry-run preview without disk mutation.
 - **JSON Storage**: `groups.json`, `tracks.json`, `logs.json` (max 1000 entries), `users/<uuid>.json`.
-- **Portable Web Codes**: `"sp1_"` + unpadded URL-safe Base64 of `gzip` (best compression) JSON,
+- **Portable Web Codes**: `"sp1_"` (full snapshot) or `"sp2_"` (delta diff) + unpadded URL-safe Base64 of `gzip` (best compression) JSON,
   capped at 64 KiB decompressed.
 
 ---
 
-## 10. Canonical Relational SQL Schema (v1)
+## 9. Canonical Relational SQL Schema (v1)
 
-Both `stonyperms-gate` (`storage/sql.go`) and `stonyperms-java` (`local/SqlLocalStorage.java`) implement
-this shared normalized schema across **SQLite**, **MySQL / MariaDB**, and **PostgreSQL**, enabling
-cross-engine and cross-language portability alongside the `"json"` flat-file backend.
+`stonyperms-gate` (`storage/sql.go`), `stonyperms-java` (`local/SqlLocalStorage.java`), and
+`stonyperms-pumpkin` (`local/sqlite.rs` for SQLite) implement this shared normalized schema across
+**SQLite**, **MySQL / MariaDB**, and **PostgreSQL** (SQLite only on WASI/Pumpkin due to lack of
+`wasi:sockets`), enabling cross-engine and cross-language portability alongside the `"json"`
+flat-file backend.
 
-### 10.1 Storage Types & Configuration
-- `storage_type` / `storageType`: `"json"` (default), `"sqlite"`, `"mysql"`, `"mariadb"`, `"postgresql"` (`"postgres"` normalized to `"postgresql"`).
+### 9.1 Storage Types & Configuration
+- `storage_type` / `storageType`: `"json"` (default), `"sqlite"`, `"mysql"`, `"mariadb"`, `"postgresql"` (`"postgres"` normalized to `"postgresql"`, `"sqlite3"` normalized to `"sqlite"`).
 - `table_prefix` / `tablePrefix`: validated strictly against `^[a-zA-Z0-9_]{0,32}$` (default `"stonyperms_"`).
-- Password resolution order (never logged): environment variable (`STONYPERMS_DB_PASSWORD`, or `STONYPERMS_BRIDGE_DB_PASSWORD` -> `STONYPERMS_DB_PASSWORD` in Java bridge) -> inline `password` -> `password_file`/`passwordFile`.
+- Password resolution order (never logged): environment variable (`STONYPERMS_DB_PASSWORD`) -> inline `password` -> `password_file`/`passwordFile`.
 
-### 10.2 Table Layout (prefixed by `{p}`)
+### 9.2 Table Layout (prefixed by `{p}`)
 1. `{p}schema_meta`: `version INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL` (current schema version = `1`).
 2. `{p}groups`: `name VARCHAR(64) PRIMARY KEY, display_name VARCHAR(255) NOT NULL DEFAULT '', weight INTEGER NOT NULL DEFAULT 0`.
 3. `{p}group_nodes`: `group_name VARCHAR(64) NOT NULL, position INTEGER NOT NULL, perm_key VARCHAR(255) NOT NULL, value <BOOL> NOT NULL, expiry BIGINT NOT NULL DEFAULT 0, contexts TEXT NOT NULL, PRIMARY KEY (group_name, position), FOREIGN KEY (group_name) REFERENCES {p}groups(name) ON DELETE CASCADE`, index on `(perm_key)`.
@@ -193,7 +197,7 @@ cross-engine and cross-language portability alongside the `"json"` flat-file bac
 15. `{p}track_groups`: `track_name VARCHAR(64) NOT NULL, position INTEGER NOT NULL, group_name VARCHAR(64) NOT NULL, PRIMARY KEY (track_name, position)`, FK CASCADE to `{p}tracks(name)`.
 16. `{p}logs`: `id <AUTO_PK>, timestamp BIGINT NOT NULL, actor VARCHAR(128) NOT NULL, target_type VARCHAR(32) NOT NULL, target VARCHAR(128) NOT NULL, action TEXT NOT NULL`, index on `(timestamp, id)`.
 
-### 10.3 Persistence Semantics
+### 9.3 Persistence Semantics
 - **Slice ordering:** Nodes, parents, affixes, `metaEntries`, and track groups preserve exact insertion order via `position` (`0..N-1`) and `ORDER BY position ASC` on load.
 - **Contexts:** Stored as canonical compact JSON object with normalized lowercase keys (`"{}"` when empty).
 - **Atomic writes:** `SaveUser`, `SaveGroup`, `SaveTrack`, `DeleteUser`, `DeleteGroup`, and `DeleteTrack` run inside a database transaction (`BEGIN` ... `COMMIT`), upserting the parent row and replacing child rows atomically.

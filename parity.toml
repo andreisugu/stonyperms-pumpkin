@@ -27,31 +27,32 @@
 schema = 1
 
 [document]
-title = "Parity with the Paper / Fabric bridge"
+title = "Parity with StonyPerms Java adapters"
 
 # Everything between the generated banner and `## Matrix`, verbatim.
 intro = '''
 `stonyperms-pumpkin` exists so a Pumpkin backend in a StonyPerms network answers
-the same questions as a Paper or Fabric backend, with or without a Gate proxy in
-front of it. This document is the honest comparison, including what is **not**
-there yet.
+the same questions as a Paper / Folia, Fabric / Quilt, or NeoForge backend, with
+or without a Gate or Velocity proxy hub in front of it. This document is the
+honest comparison, including what is **not** there yet.
 
 Three things bound what "parity" can mean:
 
-1. **Gate evaluates, the adapter renders.** In bridge mode both adapters receive
-   snapshots that Gate has already evaluated, so permission *semantics* are
-   identical by construction. What can diverge is the host integration: which
+1. **The hub evaluates, the adapter renders.** In bridge mode both adapters receive
+   snapshots that Gate or Velocity has already evaluated, so permission *semantics*
+   are identical by construction. What can diverge is the host integration: which
    checks get answered, with which contexts, and how fresh the data is.
 2. **Standalone mode evaluates locally.** `stonyperms-core` carries the canonical
-   JSON storage and the Gate evaluation engine, so a Pumpkin backend without a
-   proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
+   JSON and SQLite storage and the Gate evaluation engine, so a Pumpkin backend
+   without a proxy answers from `plugins/data/stonyperms-pumpkin/data/` directly.
 3. **Pumpkin is not Bukkit.** There is no Vault, no PlaceholderAPI, and no
    permission attachment mechanism. Pumpkin asks the plugin through
    `PlayerPermissionCheckEvent`, so a direct feature-for-feature port is neither
    possible nor desirable.
 
 The comparison target is [`stonyperms-java`](https://github.com/andreisugu/stonyperms-java)
-in **bridge mode**, as documented in its README.
+(Paper / Folia, Fabric / Quilt, and NeoForge in **bridge mode**, plus Velocity as
+a proxy hub), as documented in its README.
 
 Legend: **Yes** implemented | **Partial** works with limits | **Gap** not
 implemented here | **N/A** no equivalent on Pumpkin.
@@ -59,7 +60,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 
 # The `## Verifying parity yourself` section, verbatim.
 verifying = '''
-On a Pumpkin backend with a Gate snapshot available:
+On a Pumpkin backend with a Gate or Velocity snapshot available:
 
 ```text
 /stonyperms status
@@ -68,7 +69,7 @@ On a Pumpkin backend with a Gate snapshot available:
 /stonyperms search <permission>
 ```
 
-On a Paper or Fabric backend pointing at the same Gate instance:
+On a Paper / Folia, Fabric / Quilt, or NeoForge backend pointing at the same hub:
 
 ```text
 /stonyperms check <player> gate.command.server
@@ -78,7 +79,7 @@ The `permission = value (source)` lines must match. If they do not, compare the
 context sets first (`server`/`world` must name the same backend), then the cache
 age — the Pumpkin adapter may simply be one refresh cycle behind.
 
-For standalone mode, stop Gate and compare against its own `/sp` console:
+For standalone mode, compare directly against Gate's or Velocity's `/sp` console:
 
 ```text
 /stonyperms status                                  # Mode: standalone, Source: data/data
@@ -630,9 +631,7 @@ evidence = [
     "doc:docs/install.md#token-provisioning-gate-side",
 ]
 
-# The gap list. `number` is the numeral the document has always shown; the source
-# document skips 4, and that gap in the numbering is preserved rather than quietly
-# renumbered.
+# The gap list, numbered sequentially in priority order.
 
 [[gaps]]
 id = "sse-host-bug"
@@ -737,7 +736,7 @@ evidence = [
 
 [[gaps]]
 id = "no-placeholder-or-service"
-number = 5
+number = 4
 title = "No placeholder or in-process service surface"
 body = '''
 Pumpkin has no
