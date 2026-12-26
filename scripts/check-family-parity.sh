@@ -179,8 +179,15 @@ for rel in ("web/wiki-data.js", "web/app.js", "web/index.html"):
 # 6b. Validate SEO, OpenGraph, theme, Dark Reader, no hardcoded version & no false YAML storage claim in web/
 index_html = open(os.path.join(gate_dir, "web", "index.html"), encoding="utf-8").read()
 app_js = open(os.path.join(gate_dir, "web", "app.js"), encoding="utf-8").read()
+wiki_js = open(os.path.join(gate_dir, "web", "wiki-data.js"), encoding="utf-8").read()
 if "YAML/JSON storage" in app_js or "YAML/JSON storage" in index_html:
     errors.append("web/ claims 'YAML/JSON storage', but StonyPerms has no YAML storage backend (JSON/SQLite/MySQL/PostgreSQL only)")
+if "not a committed roadmap item" not in wiki_js:
+    errors.append("web/wiki-data.js Supported Versions Policy must state legacy backports are not a committed roadmap item")
+if "No backports to Minecraft" in wiki_js:
+    errors.append("web/wiki-data.js Supported Versions Policy makes a hard no-backports promise; keep it consistent with the low-priority Paper/Folia investigation")
+if "low-priority Paper/Folia compatibility investigation" not in wiki_js:
+    errors.append("web/wiki-data.js Supported Versions Policy must mention the low-priority Paper/Folia compatibility investigation")
 for needle, label in (
     ('name="description"', "meta description"),
     ('property="og:title"', "og:title"),
@@ -211,14 +218,19 @@ for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("
         ('href="LICENSE"', "linked LICENSE badge"),
         ("https://stonyperms.192015145.xyz/", "StonyPermsWeb live URL"),
         ("https://discord.gg/hMpK3QpXKn", "Discord invite"),
+        ("Discord-Join_the_Suite", "Join the Suite Discord badge"),
         ("Gate", "Gate hub mention"),
         ("Velocity", "Velocity hub mention"),
         ("Migrating from LuckPerms", "LuckPerms migration section"),
         ("Supported Versions Policy", "Supported Versions Policy callout"),
+        ("not a committed roadmap item", "Supported Versions Policy non-commitment wording"),
+        ("low-priority Paper/Folia compatibility investigation", "low-priority Paper/Folia investigation note"),
         ("stonyperms-web-editor.png", "StonyPermsWeb Editor preview screenshot"),
     ):
         if needle not in readme:
             errors.append(f"{name}/README.md missing {label}")
+    if "No backports to Minecraft `1.8`–`1.21` are planned" in readme:
+        errors.append(f"{name}/README.md makes a hard no-backports promise; keep it consistent with the low-priority Paper/Folia investigation")
     for m in re.finditer(r'go get\s+github\.com/andreisugu/stonyperms-gate@v[0-9]+\.[0-9]+\.[0-9]+', readme):
         errors.append(f"{name}/README.md hardcodes stale version pin '{m.group(0)}' (use @latest)")
 
@@ -234,10 +246,14 @@ for sf_path in (
     for needle, label in (
         ("Migrating from LuckPerms", "LuckPerms migration section"),
         ("Supported Versions Policy", "Supported Versions Policy note"),
+        ("not a committed roadmap item", "Supported Versions Policy non-commitment wording"),
+        ("low-priority Paper/Folia compatibility investigation", "low-priority Paper/Folia investigation note"),
         ("stonyperms-web-editor.png", "StonyPermsWeb Editor preview"),
     ):
         if needle not in sf_txt:
             errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} missing {label}")
+    if "No backports to Minecraft `1.8`–`1.21` are planned" in sf_txt:
+        errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} makes a hard no-backports promise; keep it consistent with the low-priority investigation")
 
 # 6e. Validate declarative GitHub repo metadata manifest
 meta_path = os.path.join(gate_dir, "docs", "family-metadata.json")

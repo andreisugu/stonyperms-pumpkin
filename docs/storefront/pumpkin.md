@@ -19,7 +19,7 @@
 
 Export from LuckPerms (`/lp export lp-migration`), copy `lp-migration.json.gz` into `plugins/data/stonyperms-pumpkin/exports/`, and run `/stonyperms import luckperms lp-migration.json.gz --replace`. Groups, weights, prefixes/suffixes, contexts, regex `r=` nodes, temporary expiries, tracks, and users import natively, and `/stonyperms` mirrors LuckPerms' full CLI command tree.
 
-> **Supported Versions Policy:** StonyPerms intentionally targets the modern Minecraft era (**PumpkinMC 0.3.1+26.4.1-26.70** on `26.4.1` Java / `1.26.70` Bedrock, plus **Minecraft 26.4.1+ / Java 25+** on Java servers and Gate). No backports to legacy Minecraft `1.8`–`1.21` are planned.
+> **Supported Versions Policy:** StonyPerms targets the modern Minecraft era: **PumpkinMC 0.3.1+26.4.1-26.70** on `26.4.1` Java / `1.26.70` Bedrock (following Pumpkin's host WIT version), plus **Minecraft 26.4.1+ / Java 25+** on Paper/Folia, Fabric/Quilt, and NeoForge, with Minekube Gate and Velocity following their own host versions. Legacy Minecraft `1.8`–`1.21` backports are not supported today and are not a committed roadmap item; a low-priority Paper/Folia compatibility investigation is tracked internally. If you need older versions today, LuckPerms remains the right tool for that line.
 
 ---
 

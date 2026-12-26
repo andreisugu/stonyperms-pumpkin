@@ -14,7 +14,7 @@
   <a href="https://stonyperms.192015145.xyz/"><img src="https://img.shields.io/badge/StonyPermsWeb-Live_Demo-94df03?style=flat-square&logoColor=181a1f" alt="StonyPermsWeb" /></a>
   <img src="https://img.shields.io/badge/Pumpkin-0.3.1%2B26.4.1--26.70-orange?style=flat-square" alt="Pumpkin 0.3.1+26.4.1-26.70" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0" /></a>
-  <a href="https://discord.gg/hMpK3QpXKn"><img src="https://img.shields.io/badge/Discord-Join_the_community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://discord.gg/hMpK3QpXKn"><img src="https://img.shields.io/badge/Discord-Join_the_Suite-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 
 <p>
@@ -78,7 +78,7 @@ Moving an existing Minecraft community onto PumpkinMC? StonyPerms Pumpkin import
 
 The `/stonyperms` CLI mirrors LuckPerms' full command tree (`creategroup`, `listgroups`, `createtrack`, `user`/`group`/`track`/`log`, `settemp`, `addtemp`, `promote`/`demote`, `clone`, `clear`, `bulkupdate`, `verbose`, `tree`).
 
-> **Supported Versions Policy:** StonyPerms intentionally targets the modern Minecraft era (**PumpkinMC 0.3.1+** on `26.4.1` Java / `1.26.70` Bedrock, plus **Minecraft 26.4.1+ / Java 25+** on Paper, Folia, Fabric, Quilt, NeoForge, Velocity, and Gate). No backports to legacy Minecraft `1.8`–`1.21` are planned.
+> **Supported Versions Policy:** StonyPerms targets the modern Minecraft era: **PumpkinMC 0.3.1+** on `26.4.1` Java / `1.26.70` Bedrock (following Pumpkin's host WIT version), plus **Minecraft 26.4.1+ / Java 25+** on Paper/Folia, Fabric/Quilt, and NeoForge, with **Minekube Gate** and **Velocity 4.4+** following their own host versions. Legacy Minecraft `1.8`–`1.21` backports are not supported today and are not a committed roadmap item; a low-priority Paper/Folia compatibility investigation is tracked internally. If you need older versions today, LuckPerms remains the right choice for that line.
 
 ---
 
