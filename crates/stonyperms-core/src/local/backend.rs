@@ -2031,14 +2031,30 @@ impl<S: LocalStorage> LocalBackend<S> {
             }
         };
 
+        let mut preserved_expiry: i64 = 0;
         if !current.is_empty() {
+            let mut has_permanent = false;
+            for parent in &user.parents {
+                if parent.contexts.is_empty() && parent.group.eq_ignore_ascii_case(&current) {
+                    if parent.expiry <= 0 {
+                        has_permanent = true;
+                        break;
+                    }
+                    if parent.expiry > preserved_expiry {
+                        preserved_expiry = parent.expiry;
+                    }
+                }
+            }
+            if has_permanent {
+                preserved_expiry = 0;
+            }
             remove_parent(&mut user.parents, &current, &BTreeMap::new());
         }
         push_parent(
             &mut user.parents,
             Inheritance {
                 group: next.clone(),
-                expiry: 0,
+                expiry: preserved_expiry,
                 contexts: BTreeMap::new(),
             },
             ParentMode::Add,

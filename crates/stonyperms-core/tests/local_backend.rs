@@ -543,6 +543,48 @@ fn promotes_and_demotes_across_a_track() {
 }
 
 #[test]
+fn promote_and_demote_preserve_temporary_group_expiry() {
+    let (_temp, backend) = backend();
+    let uuid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uuid), "TempDonor", None, false, None)
+        .unwrap();
+    backend.create_group("vip", 50, "", None).unwrap();
+    backend.create_group("mvp", 60, "", None).unwrap();
+    backend
+        .create_track("donors", &["vip".to_owned(), "mvp".to_owned()], None)
+        .unwrap();
+
+    backend
+        .add_parent(
+            USER,
+            "vip",
+            ParentMode::Add,
+            3600,
+            &contexts(&[]),
+            true,
+            None,
+        )
+        .unwrap();
+    let initial_expiry = user(&backend, USER).parents[0].expiry;
+    assert!(initial_expiry > 0, "expected temporary expiry on vip");
+
+    backend.promote(USER, "donors", None).unwrap();
+    let promoted = user(&backend, USER);
+    assert_eq!(promoted.primary_group, "mvp");
+    assert_eq!(promoted.parents.len(), 1);
+    assert_eq!(promoted.parents[0].group, "mvp");
+    assert_eq!(promoted.parents[0].expiry, initial_expiry);
+
+    backend.demote(USER, "donors", None).unwrap();
+    let demoted = user(&backend, USER);
+    assert_eq!(demoted.primary_group, "vip");
+    assert_eq!(demoted.parents.len(), 1);
+    assert_eq!(demoted.parents[0].group, "vip");
+    assert_eq!(demoted.parents[0].expiry, initial_expiry);
+}
+
+#[test]
 fn group_create_patch_and_delete() {
     let (_temp, backend) = backend();
 
