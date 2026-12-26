@@ -5,7 +5,7 @@
   StonyPerms Pumpkin
 </h1>
 
-**StonyPerms adapter for [PumpkinMC](https://pumpkinmc.org) — answer Pumpkin permission checks from Gate over HTTP, or from the canonical JSON or SQLite backend in standalone mode.**
+**StonyPerms adapter for [PumpkinMC](https://pumpkinmc.org) — answer Pumpkin permission checks from Gate or Velocity over HTTP, or from the canonical JSON or SQLite backend in standalone mode.**
 
 <p>
   <a href="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml"><img src="https://github.com/andreisugu/stonyperms-pumpkin/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust" alt="Rust 2024" />
   <a href="https://stonyperms.192015145.xyz/"><img src="https://img.shields.io/badge/StonyPermsWeb-Live_Demo-94df03?style=flat-square&logoColor=181a1f" alt="StonyPermsWeb" /></a>
   <img src="https://img.shields.io/badge/Pumpkin-0.3.1%2B26.4.1--26.70-orange?style=flat-square" alt="Pumpkin 0.3.1+26.4.1-26.70" />
-  <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0" /></a>
   <a href="https://discord.gg/hMpK3QpXKn"><img src="https://img.shields.io/badge/Discord-Join_the_community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 

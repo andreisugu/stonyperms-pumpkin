@@ -11,10 +11,12 @@
 #   4. Governance parity: AGENTS.md present in all three repos; docs/updater-playbook.md and
 #      check-family-parity.sh byte-for-byte in sync.
 #   5. Upstream watcher unit tests (test_check_upstream.py) and shellcheck (when available).
-#   6. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
+#   6. Launch, SEO, wiki link, README, and declarative repo-metadata hygiene (plus release-locked Pages).
+#   7. Optionally (--check-github): verifies live GitHub repo descriptions/homepages/topics via gh.
+#   8. Optionally (--with-tests): runs Go, Java, and Rust test suites together.
 #
 # Usage:
-#   scripts/check-family-parity.sh [--with-tests]
+#   scripts/check-family-parity.sh [--with-tests] [--check-github]
 #
 # Exit status: 0 all checks pass; 1 parity drift or test failure; 2 bad usage.
 
@@ -28,16 +30,18 @@ JAVA_DIR="$SIBLINGS/stonyperms-java"
 PUMPKIN_DIR="$SIBLINGS/stonyperms-pumpkin"
 
 WITH_TESTS=false
+CHECK_GITHUB=false
 
 usage() {
     cat <<'USAGE'
-usage: scripts/check-family-parity.sh [--with-tests]
+usage: scripts/check-family-parity.sh [--with-tests] [--check-github]
 
-Verifies spec/, StonyPermsWeb, static asset route, and governance parity across
+Verifies spec/, StonyPermsWeb, static asset route, launch hygiene, and governance parity across
 ../stonyperms-gate, ../stonyperms-java, and ../stonyperms-pumpkin.
 
-  --with-tests  also run go test, ./gradlew check, and cargo test across all three repos
-  -h, --help    show this message
+  --with-tests    also run go test, ./gradlew check, and cargo test across all three repos
+  --check-github  verify live GitHub descriptions, homepages, and topics match family-metadata.json
+  -h, --help      show this message
 USAGE
 }
 
@@ -54,6 +58,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --with-tests)
             WITH_TESTS=true
+            shift
+            ;;
+        --check-github)
+            CHECK_GITHUB=true
             shift
             ;;
         *)
@@ -141,8 +149,96 @@ for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
 done
 printf '  watcher unit tests & shellcheck: OK across all 3 repositories\n'
 
+printf '=== 6. Launch, SEO, wiki links, README & Pages lockstep hygiene ===\n'
+python3 - "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR" <<'PY'
+import json
+import os
+import re
+import sys
+
+gate_dir, java_dir, pumpkin_dir = sys.argv[1:4]
+errors = []
+
+# 6a. Validate all internal /wiki/<slug> references resolve to defined slugs
+wiki_path = os.path.join(gate_dir, "web", "wiki-data.js")
+wiki_src = open(wiki_path, encoding="utf-8").read()
+slugs = set(re.findall(r'slug:\s*"([^"]+)"', wiki_src))
+if not slugs:
+    errors.append("no wiki slugs found in web/wiki-data.js")
+for rel in ("web/wiki-data.js", "web/app.js", "web/index.html"):
+    txt = open(os.path.join(gate_dir, rel), encoding="utf-8").read()
+    for pat in (r'href="/wiki/([a-z0-9-]+)', r"wikiHref\('([a-z0-9-]+)'"):
+        for m in re.finditer(pat, txt):
+            if m.group(1) not in slugs:
+                errors.append(f"{rel}: broken wiki link -> /wiki/{m.group(1)}")
+
+# 6b. Validate SEO, OpenGraph, theme, Dark Reader, and no hardcoded version in web/index.html
+index_html = open(os.path.join(gate_dir, "web", "index.html"), encoding="utf-8").read()
+for needle, label in (
+    ('name="description"', "meta description"),
+    ('property="og:title"', "og:title"),
+    ('property="og:description"', "og:description"),
+    ('property="og:image"', "og:image"),
+    ('name="twitter:card"', "twitter:card"),
+    ('name="color-scheme"', "meta color-scheme"),
+    ("darkreader-lock", "Dark Reader lock support"),
+):
+    if needle not in index_html:
+        errors.append(f"web/index.html missing {label} ({needle})")
+if re.search(r'id="web-version">v[0-9]+\.[0-9]+\.[0-9]+<', index_html):
+    errors.append("web/index.html hardcodes a literal release version in #web-version (must stay 'dev' and be stamped by Pages/server)")
+
+# 6c. Validate Pages deploys on v* tags (staying in lockstep with embedded web assets)
+pages_yml = open(os.path.join(gate_dir, ".github", "workflows", "pages.yml"), encoding="utf-8").read()
+if '"v*"' not in pages_yml and "'v*'" not in pages_yml:
+    errors.append(".github/workflows/pages.yml must trigger on v* release tags")
+if "branches: [main]" in pages_yml:
+    errors.append(".github/workflows/pages.yml deploys on main push; keep it tag-locked so Pages cannot drift ahead of releases")
+if "og-image.png" not in pages_yml:
+    errors.append(".github/workflows/pages.yml must stage _site/og-image.png")
+
+# 6d. Validate README links & dual-hub mentions across all 3 repos
+for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("stonyperms-pumpkin", pumpkin_dir)):
+    readme = open(os.path.join(d, "README.md"), encoding="utf-8").read()
+    for needle, label in (
+        ('href="LICENSE"', "linked LICENSE badge"),
+        ("https://stonyperms.192015145.xyz/", "StonyPermsWeb live URL"),
+        ("https://discord.gg/hMpK3QpXKn", "Discord invite"),
+        ("Gate", "Gate hub mention"),
+        ("Velocity", "Velocity hub mention"),
+    ):
+        if needle not in readme:
+            errors.append(f"{name}/README.md missing {label}")
+
+# 6e. Validate declarative GitHub repo metadata manifest
+meta_path = os.path.join(gate_dir, "docs", "family-metadata.json")
+if not os.path.isfile(meta_path):
+    errors.append("missing docs/family-metadata.json")
+else:
+    meta = json.load(open(meta_path, encoding="utf-8"))
+    repos = meta.get("repos") or {}
+    for expected in ("andreisugu/stonyperms-gate", "andreisugu/stonyperms-java", "andreisugu/stonyperms-pumpkin"):
+        entry = repos.get(expected)
+        if not entry:
+            errors.append(f"docs/family-metadata.json missing {expected}")
+            continue
+        if not entry.get("description") or not entry.get("homepage") or not entry.get("topics"):
+            errors.append(f"docs/family-metadata.json incomplete entry for {expected}")
+
+if errors:
+    for err in errors:
+        print(f"  ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+PY
+printf '  launch, SEO, wiki links (%s), READMEs & Pages lockstep: OK\n' "verified"
+
+if [[ "$CHECK_GITHUB" == true ]]; then
+    printf '=== 7. Live GitHub repo metadata parity ===\n'
+    "$GATE_DIR/scripts/sync-repo-metadata.sh" --check
+fi
+
 if [[ "$WITH_TESTS" == true ]]; then
-    printf '=== 6. Running test suites across all 3 repositories ===\n'
+    printf '=== 8. Running test suites across all 3 repositories ===\n'
     (cd "$GATE_DIR" && go test -race -count=1 ./...)
     (cd "$JAVA_DIR" && ./gradlew check --no-daemon)
     (cd "$PUMPKIN_DIR" && cargo test --workspace --locked)
