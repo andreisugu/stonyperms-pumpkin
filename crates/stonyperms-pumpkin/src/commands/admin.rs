@@ -29,10 +29,10 @@ const HELP: &[&str] = &[
     "&7search &8<&fquery&8> [&fpage&8] &8- &ffind matching permission nodes",
     "&7editor &8- &fopen StonyPermsWeb in a browser",
     "&7applyedits &8<&fcode&8> &8- &fapply a portable sp1_/sp2_ code",
-    "&7tree &8[&froot&8] &8- &fopen the permission tree viewer",
+    "&7tree &8[&froot&8] [&fplayer&8] &8- &fopen the permission tree viewer (optionally color-coded for a player)",
     "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
     "&7verbose &8[&frecord&8|&fstop&8|&fshow [n]&8|&fclear&8] &8- &fwhy a node resolved the way it did",
-    "&7export &8[&fname&8] &8| &7import &8<&fname&8> [&f--replace&8] &8- &fGate-format backup and restore",
+    "&7export &8[&fname&8] &8| &7import &8[&fluckperms&8] <&fname&8> [&f--replace&8] &8- &fbackup, restore, or LuckPerms import",
     "&7reload &8[&fremote&8] &8- &frefresh caches, or ask Gate to reload",
     "&7sync&8, &7networksync &8- &fremote reload plus local refresh",
     "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
@@ -327,21 +327,27 @@ fn file_label(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Splits `/stonyperms import <name> [--replace]` into the file name and the replace flag.
+/// Splits `/stonyperms import [luckperms] <name> [--replace]` into (filename, replace, force_luckperms).
 ///
 /// `--replace` deletes whatever the bundle does not carry, exactly like `/sp import
 /// <filename> --replace`; without it the bundle merges over the store.
-fn split_import_args(raw: &str) -> (String, bool) {
+fn split_import_args(raw: &str) -> (String, bool, bool) {
     let mut name = String::new();
     let mut replace = false;
+    let mut force_luckperms = false;
     for token in raw.split_whitespace() {
         if token.eq_ignore_ascii_case("--replace") {
             replace = true;
+        } else if name.is_empty()
+            && !force_luckperms
+            && (token.eq_ignore_ascii_case("luckperms") || token.eq_ignore_ascii_case("lp"))
+        {
+            force_luckperms = true;
         } else if name.is_empty() {
             name = token.to_owned();
         }
     }
-    (name, replace)
+    (name, replace, force_luckperms)
 }
 
 /// `/stonyperms export [name]` — writes the local store in Gate's export bundle format.
@@ -391,13 +397,19 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
         context.send("&cImport needs a local store; bridge mode keeps its data on Gate.");
         return;
     }
-    let (name, replace) = split_import_args(raw);
+    let (name, replace, force_luckperms) = split_import_args(raw);
     if name.is_empty() {
-        context
-            .send("&cUsage: /stonyperms import <name> [--replace] (a file in the exports folder)");
+        context.send(
+            "&cUsage: /stonyperms import [luckperms] <name> [--replace] (a file in the exports folder)",
+        );
         return;
     }
-    let (path, bundle) = match bundle::read_export(&exports_dir(context), &name) {
+    let loaded = if force_luckperms {
+        bundle::read_luckperms_export(&exports_dir(context), &name)
+    } else {
+        bundle::read_export(&exports_dir(context), &name)
+    };
+    let (path, bundle) = match loaded {
         Ok(found) => found,
         Err(error) => {
             context.send(format_args!("&cImport failed: {error}"));
@@ -723,32 +735,49 @@ pub(crate) async fn editor(context: &Ctx<'_>) {
     }
 }
 
-/// `/stonyperms tree [root]`, opening the permission tree viewer.
-pub(crate) async fn tree(context: &Ctx<'_>, root: &str) {
+/// `/stonyperms tree [root] [player]`, opening the permission tree viewer.
+pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
     }
     let actor = context.actor();
-    let root = match root.trim() {
-        "" => ".",
-        given => given,
-    };
-    let body = serde_json::json!({
+    let mut parts = raw.split_whitespace();
+    let root = parts.next().unwrap_or(".");
+    let player = parts.next().unwrap_or("");
+
+    let mut body = serde_json::json!({
         "actor": actor,
         "commandAlias": "stonyperms",
         "root": root,
         "extraPermissions": PLUGIN_PERMISSIONS,
     });
+    if !player.is_empty() {
+        body["player"] = serde_json::Value::String(player.to_owned());
+        let contexts = match context.online_player(player) {
+            Some(online) => context.runtime.contexts_for(&online),
+            None => context.runtime.operator_contexts(),
+        };
+        if !contexts.is_empty() {
+            body["contexts"] = serde_json::json!(contexts);
+        }
+    }
     match context
         .runtime
         .create_tree_session(body, Some(&actor))
         .await
     {
         Ok(session) => {
-            context.send(format_args!(
-                "&6[StonyPerms] &fPermission tree ({} nodes):",
-                session.count
-            ));
+            if player.is_empty() {
+                context.send(format_args!(
+                    "&6[StonyPerms] &fPermission tree ({} nodes):",
+                    session.count
+                ));
+            } else {
+                context.send(format_args!(
+                    "&6[StonyPerms] &fPermission tree for &e{player}&f ({} nodes):",
+                    session.count
+                ));
+            }
             context.send(format_args!("&b{}", session.url));
         }
         Err(error) => context.send(format_args!(
@@ -799,25 +828,33 @@ mod tests {
 
     #[test]
     fn import_arguments_split_the_replace_flag() {
-        assert_eq!(split_import_args("backup"), ("backup".to_owned(), false));
+        assert_eq!(
+            split_import_args("backup"),
+            ("backup".to_owned(), false, false)
+        );
         assert_eq!(
             split_import_args(" backup --replace "),
-            ("backup".to_owned(), true)
+            ("backup".to_owned(), true, false)
         );
         assert_eq!(
             split_import_args("--replace backup"),
-            ("backup".to_owned(), true),
+            ("backup".to_owned(), true, false),
             "the flag may come first, like Gate's argument walk"
         );
         assert_eq!(
+            split_import_args("luckperms lp-export.json.gz --replace"),
+            ("lp-export.json.gz".to_owned(), true, true),
+            "explicit luckperms prefix selects LuckPerms conversion"
+        );
+        assert_eq!(
             split_import_args("backup.json.gz --REPLACE"),
-            ("backup.json.gz".to_owned(), true),
+            ("backup.json.gz".to_owned(), true, false),
             "the flag is case-insensitive"
         );
-        assert_eq!(split_import_args(""), (String::new(), false));
+        assert_eq!(split_import_args(""), (String::new(), false, false));
         assert_eq!(
             split_import_args("backup extra --replace"),
-            ("backup".to_owned(), true),
+            ("backup".to_owned(), true, false),
             "only the first bare token is the file name"
         );
     }

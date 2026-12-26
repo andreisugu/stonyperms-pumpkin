@@ -17,6 +17,7 @@
 //! ends in `.json` or `.gz`; on read the bare name, then `.json`, then `.json.gz` are tried in
 //! that order.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,9 +26,13 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
 
-use crate::local::model::{Group, Track, User};
+use crate::local::model::{Affix, Group, Inheritance, MetaEntry, Node, Track, User};
 use crate::{Error, Result};
+
+const MAX_EXPANDED_LP_CONTEXTS: usize = 64;
 
 /// The only bundle version Gate writes (`exportSchemaVersion` in `manager/bulk_ops.go`).
 pub const EXPORT_SCHEMA_VERSION: u32 = 1;
@@ -176,19 +181,12 @@ pub fn encode(bundle: &ExportBundle, gzip: bool) -> Result<Vec<u8>> {
         .map_err(|error| Error::Storage(format!("failed to compress the export bundle: {error}")))
 }
 
-/// Parses a bundle document, refusing a version this adapter does not read.
+/// Parses a bundle document, automatically converting LuckPerms `/lp export` JSON when detected.
 pub fn decode(bytes: &[u8], gzip: bool) -> Result<ExportBundle> {
-    let json = if gzip {
-        let mut out = Vec::new();
-        MultiGzDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .map_err(|error| {
-                Error::Storage(format!("failed to decompress the export bundle: {error}"))
-            })?;
-        out
-    } else {
-        bytes.to_vec()
-    };
+    let json = decompress_if_gzip(bytes, gzip)?;
+    if is_luckperms_export(&json) {
+        return convert_luckperms_export(&json);
+    }
     let bundle: ExportBundle = serde_json::from_slice(&json).map_err(|error| {
         Error::api(
             400,
@@ -198,6 +196,537 @@ pub fn decode(bytes: &[u8], gzip: bool) -> Result<ExportBundle> {
     })?;
     bundle.validate()?;
     Ok(bundle)
+}
+
+/// Parses an explicit LuckPerms `/lp export` JSON or `.json.gz` document into a canonical bundle.
+pub fn decode_luckperms(bytes: &[u8], gzip: bool) -> Result<ExportBundle> {
+    let json = decompress_if_gzip(bytes, gzip)?;
+    convert_luckperms_export(&json)
+}
+
+/// Returns `true` when raw JSON bytes look like a LuckPerms export document (where
+/// `groups`, `tracks`, or `users` are JSON objects rather than StonyPerms arrays).
+#[must_use]
+pub fn is_luckperms_export(json: &[u8]) -> bool {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(json) else {
+        return false;
+    };
+    if map
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v > 0)
+    {
+        return false;
+    }
+    for field in ["groups", "tracks", "users"] {
+        if let Some(value) = map.get(field) {
+            if value.is_object() {
+                return true;
+            }
+            if value.is_array() {
+                return false;
+            }
+        }
+    }
+    map.contains_key("metadata")
+}
+
+/// Converts a LuckPerms v5 (or legacy v4) JSON export into a canonical [`ExportBundle`].
+pub fn convert_luckperms_export(json: &[u8]) -> Result<ExportBundle> {
+    if !is_luckperms_export(json) {
+        return Err(Error::api(
+            400,
+            "invalid_bundle",
+            "input is not a LuckPerms export JSON document",
+        ));
+    }
+    let root: Value = serde_json::from_slice(json).map_err(|error| {
+        Error::api(
+            400,
+            "invalid_bundle",
+            format!("invalid LuckPerms export JSON: {error}"),
+        )
+    })?;
+    let Some(obj) = root.as_object() else {
+        return Err(Error::api(
+            400,
+            "invalid_bundle",
+            "LuckPerms export must be a JSON object",
+        ));
+    };
+
+    let mut bundle = ExportBundle::new(0, "luckperms-import");
+
+    if let Some(groups_obj) = obj.get("groups").and_then(Value::as_object) {
+        let mut names: Vec<&String> = groups_obj.keys().collect();
+        names.sort();
+        for raw_name in names {
+            let clean_name = raw_name.trim().to_ascii_lowercase();
+            if clean_name.is_empty() {
+                continue;
+            }
+            let Some(group_val) = groups_obj.get(raw_name).and_then(Value::as_object) else {
+                continue;
+            };
+            let mut group = Group::new(&clean_name, 0);
+            let mut has_weight = false;
+            if let Some(nodes) = group_val.get("nodes").and_then(Value::as_array) {
+                for node_val in nodes {
+                    apply_lp_node_to_group(&mut group, node_val, &mut has_weight);
+                }
+            }
+            bundle.groups.push(group);
+        }
+    }
+
+    if let Some(tracks_obj) = obj.get("tracks").and_then(Value::as_object) {
+        let mut names: Vec<&String> = tracks_obj.keys().collect();
+        names.sort();
+        for raw_name in names {
+            let clean_name = raw_name.trim().to_ascii_lowercase();
+            if clean_name.is_empty() {
+                continue;
+            }
+            let Some(track_val) = tracks_obj.get(raw_name).and_then(Value::as_object) else {
+                continue;
+            };
+            let mut track = Track::new(&clean_name);
+            if let Some(groups) = track_val.get("groups").and_then(Value::as_array) {
+                for item in groups {
+                    if let Some(gn) = item.as_str() {
+                        let clean_group = gn.trim().to_ascii_lowercase();
+                        if !clean_group.is_empty() && !track.groups.contains(&clean_group) {
+                            track.groups.push(clean_group);
+                        }
+                    }
+                }
+            }
+            bundle.tracks.push(track);
+        }
+    }
+
+    if let Some(users_obj) = obj.get("users").and_then(Value::as_object) {
+        let mut ids: Vec<&String> = users_obj.keys().collect();
+        ids.sort();
+        for raw_id in ids {
+            let Ok(uuid) = Uuid::parse_str(raw_id.trim()) else {
+                continue;
+            };
+            if uuid.is_nil() {
+                continue;
+            }
+            let Some(user_val) = users_obj.get(raw_id).and_then(Value::as_object) else {
+                continue;
+            };
+            let username = user_val
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let mut user = User::new(uuid, username);
+            if let Some(pg) = user_val
+                .get("primaryGroup")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                user.primary_group = pg;
+            }
+            if let Some(nodes) = user_val.get("nodes").and_then(Value::as_array) {
+                for node_val in nodes {
+                    apply_lp_node_to_user(&mut user, node_val);
+                }
+            }
+            bundle.users.push(user);
+        }
+    }
+
+    Ok(bundle)
+}
+
+fn decompress_if_gzip(bytes: &[u8], gzip: bool) -> Result<Vec<u8>> {
+    if !gzip {
+        return Ok(bytes.to_vec());
+    }
+    let mut out = Vec::new();
+    MultiGzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .map_err(|error| {
+            Error::Storage(format!("failed to decompress the export bundle: {error}"))
+        })?;
+    Ok(out)
+}
+
+fn classify_lp_node(raw_type: &str, key: &str) -> &'static str {
+    match raw_type.trim().to_ascii_lowercase().as_str() {
+        "weight" => return "weight",
+        "display_name" | "displayname" => return "display_name",
+        "inheritance" => return "inheritance",
+        "prefix" => return "prefix",
+        "suffix" => return "suffix",
+        "meta" => return "meta",
+        "regex_permission" => return "regex_permission",
+        "permission" => return "permission",
+        _ => {}
+    }
+    let lower = key.to_ascii_lowercase();
+    if lower.starts_with("weight.") {
+        "weight"
+    } else if lower.starts_with("displayname.") {
+        "display_name"
+    } else if lower.starts_with("group.") {
+        "inheritance"
+    } else if lower.starts_with("prefix.") {
+        "prefix"
+    } else if lower.starts_with("suffix.") {
+        "suffix"
+    } else if lower.starts_with("meta.") {
+        "meta"
+    } else if lower.starts_with("r=") {
+        "regex_permission"
+    } else {
+        "permission"
+    }
+}
+
+fn split_lp_key(input: &str, max_parts: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(max_parts.max(1));
+    let mut buf = String::new();
+    let mut escaped = false;
+    for ch in input.chars() {
+        if escaped {
+            buf.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '.' && out.len() + 1 < max_parts {
+            out.push(std::mem::take(&mut buf));
+            continue;
+        }
+        buf.push(ch);
+    }
+    if escaped {
+        buf.push('\\');
+    }
+    out.push(buf);
+    out
+}
+
+fn expand_lp_contexts(node: &serde_json::Map<String, Value>) -> Vec<BTreeMap<String, String>> {
+    let ctx_obj = node
+        .get("context")
+        .and_then(Value::as_object)
+        .or_else(|| node.get("contexts").and_then(Value::as_object));
+    let Some(ctx_obj) = ctx_obj else {
+        return vec![BTreeMap::new()];
+    };
+    if ctx_obj.is_empty() {
+        return vec![BTreeMap::new()];
+    }
+
+    let mut sorted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (raw_key, val) in ctx_obj {
+        let ck = raw_key.trim().to_ascii_lowercase();
+        if ck.is_empty() {
+            continue;
+        }
+        let mut vals = Vec::new();
+        match val {
+            Value::String(s) => {
+                let t = s.trim();
+                if !t.is_empty() {
+                    vals.push(t.to_owned());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    if let Some(s) = item.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            vals.push(t.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !vals.is_empty() {
+            sorted.insert(ck, vals);
+        }
+    }
+    if sorted.is_empty() {
+        return vec![BTreeMap::new()];
+    }
+
+    let mut combos = vec![BTreeMap::new()];
+    for (ck, vals) in sorted {
+        let mut next = Vec::new();
+        for base in &combos {
+            for v in &vals {
+                if next.len() >= MAX_EXPANDED_LP_CONTEXTS {
+                    break;
+                }
+                let mut copy = base.clone();
+                copy.insert(ck.clone(), v.clone());
+                next.push(copy);
+            }
+            if next.len() >= MAX_EXPANDED_LP_CONTEXTS {
+                break;
+            }
+        }
+        if !next.is_empty() {
+            combos = next;
+        }
+    }
+    combos
+}
+
+fn extract_lp_node(
+    node_val: &Value,
+) -> Option<(
+    String,
+    &'static str,
+    bool,
+    i64,
+    Vec<BTreeMap<String, String>>,
+)> {
+    let map = node_val.as_object()?;
+    let key = map
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            map.get("permission")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })?
+        .to_owned();
+    let raw_type = map.get("type").and_then(Value::as_str).unwrap_or_default();
+    let value = map.get("value").and_then(Value::as_bool).unwrap_or(true);
+    let expiry = map.get("expiry").and_then(Value::as_i64).unwrap_or(0);
+    let kind = classify_lp_node(raw_type, &key);
+    let contexts = expand_lp_contexts(map);
+    Some((key, kind, value, expiry, contexts))
+}
+
+fn apply_lp_node_to_group(group: &mut Group, node_val: &Value, has_weight: &mut bool) {
+    let Some((key, kind, value, expiry, ctx_sets)) = extract_lp_node(node_val) else {
+        return;
+    };
+    match kind {
+        "weight" if value => {
+            let parts = split_lp_key(&key, 2);
+            if parts.len() == 2
+                && let Ok(w) = parts[1].trim().parse::<i32>()
+                && (!*has_weight || w > group.weight)
+            {
+                group.weight = w;
+                *has_weight = true;
+            }
+        }
+        "display_name" if value => {
+            let parts = split_lp_key(&key, 2);
+            if parts.len() == 2 && !parts[1].trim().is_empty() {
+                group.display_name = parts[1].clone();
+            }
+        }
+        "inheritance" if value => {
+            let parts = split_lp_key(&key, 2);
+            if parts.len() == 2 {
+                let parent = parts[1].trim().to_ascii_lowercase();
+                if !parent.is_empty() && parent != group.name {
+                    for contexts in ctx_sets {
+                        group.parents.push(Inheritance {
+                            group: parent.clone(),
+                            expiry,
+                            contexts,
+                        });
+                    }
+                }
+            }
+        }
+        "prefix" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3
+                && let Ok(priority) = parts[1].trim().parse::<i32>()
+            {
+                for contexts in ctx_sets {
+                    group.prefixes.push(Affix {
+                        priority,
+                        value: parts[2].clone(),
+                        expiry,
+                        contexts,
+                    });
+                }
+            }
+        }
+        "suffix" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3
+                && let Ok(priority) = parts[1].trim().parse::<i32>()
+            {
+                for contexts in ctx_sets {
+                    group.suffixes.push(Affix {
+                        priority,
+                        value: parts[2].clone(),
+                        expiry,
+                        contexts,
+                    });
+                }
+            }
+        }
+        "meta" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3 && !parts[1].trim().is_empty() {
+                let mk = parts[1].trim().to_owned();
+                let mv = parts[2].clone();
+                for contexts in ctx_sets {
+                    if contexts.is_empty() && expiry <= 0 {
+                        group.meta.insert(mk.clone(), mv.clone());
+                    } else {
+                        group.meta_entries.push(MetaEntry {
+                            key: mk.clone(),
+                            value: mv.clone(),
+                            priority: 0,
+                            expiry,
+                            contexts,
+                        });
+                    }
+                }
+            }
+        }
+        "regex_permission" => {
+            let rk = if key.to_ascii_lowercase().starts_with("r=") {
+                key
+            } else {
+                format!("r={key}")
+            };
+            for contexts in ctx_sets {
+                group.nodes.push(Node {
+                    key: rk.clone(),
+                    value,
+                    expiry,
+                    contexts,
+                });
+            }
+        }
+        "permission" => {
+            let lower = key.trim().to_ascii_lowercase();
+            for contexts in ctx_sets {
+                group.nodes.push(Node {
+                    key: lower.clone(),
+                    value,
+                    expiry,
+                    contexts,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_lp_node_to_user(user: &mut User, node_val: &Value) {
+    let Some((key, kind, value, expiry, ctx_sets)) = extract_lp_node(node_val) else {
+        return;
+    };
+    match kind {
+        "inheritance" if value => {
+            let parts = split_lp_key(&key, 2);
+            if parts.len() == 2 {
+                let parent = parts[1].trim().to_ascii_lowercase();
+                if !parent.is_empty() {
+                    for contexts in ctx_sets {
+                        user.parents.push(Inheritance {
+                            group: parent.clone(),
+                            expiry,
+                            contexts,
+                        });
+                    }
+                }
+            }
+        }
+        "prefix" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3
+                && let Ok(priority) = parts[1].trim().parse::<i32>()
+            {
+                for contexts in ctx_sets {
+                    user.prefixes.push(Affix {
+                        priority,
+                        value: parts[2].clone(),
+                        expiry,
+                        contexts,
+                    });
+                }
+            }
+        }
+        "suffix" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3
+                && let Ok(priority) = parts[1].trim().parse::<i32>()
+            {
+                for contexts in ctx_sets {
+                    user.suffixes.push(Affix {
+                        priority,
+                        value: parts[2].clone(),
+                        expiry,
+                        contexts,
+                    });
+                }
+            }
+        }
+        "meta" if value => {
+            let parts = split_lp_key(&key, 3);
+            if parts.len() >= 3 && !parts[1].trim().is_empty() {
+                let mk = parts[1].trim().to_owned();
+                let mv = parts[2].clone();
+                for contexts in ctx_sets {
+                    if contexts.is_empty() && expiry <= 0 {
+                        user.meta.insert(mk.clone(), mv.clone());
+                    } else {
+                        user.meta_entries.push(MetaEntry {
+                            key: mk.clone(),
+                            value: mv.clone(),
+                            priority: 0,
+                            expiry,
+                            contexts,
+                        });
+                    }
+                }
+            }
+        }
+        "regex_permission" => {
+            let rk = if key.to_ascii_lowercase().starts_with("r=") {
+                key
+            } else {
+                format!("r={key}")
+            };
+            for contexts in ctx_sets {
+                user.nodes.push(Node {
+                    key: rk.clone(),
+                    value,
+                    expiry,
+                    contexts,
+                });
+            }
+        }
+        "permission" => {
+            let lower = key.trim().to_ascii_lowercase();
+            for contexts in ctx_sets {
+                user.nodes.push(Node {
+                    key: lower.clone(),
+                    value,
+                    expiry,
+                    contexts,
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Writes `bundle` to `raw_name` under `dir` and returns the file it created.
@@ -230,7 +759,76 @@ pub fn read_export(dir: &Path, raw_name: &str) -> Result<(PathBuf, ExportBundle)
     Ok((path, bundle))
 }
 
+/// Reads an explicit LuckPerms export file under `dir` and converts it into a canonical bundle.
+pub fn read_luckperms_export(dir: &Path, raw_name: &str) -> Result<(PathBuf, ExportBundle)> {
+    let (path, gzip) = resolve_export_path(dir, raw_name, false)?;
+    let bytes = fs::read(&path).map_err(|error| storage_error("read the export bundle", &error))?;
+    let bundle = decode_luckperms(&bytes, gzip)?;
+    Ok((path, bundle))
+}
+
 /// Wraps a filesystem failure the way the rest of the crate reports storage problems.
 fn storage_error(action: &str, error: &std::io::Error) -> Error {
     Error::Storage(format!("{action}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_LP: &str = r#"{
+      "metadata": { "generatedBy": "Console" },
+      "groups": {
+        "default": {
+          "nodes": [
+            { "type": "weight", "key": "weight.10", "value": true },
+            { "type": "permission", "key": "essentials.spawn", "value": true }
+          ]
+        },
+        "vip": {
+          "nodes": [
+            { "type": "weight", "key": "weight.50", "value": true },
+            { "type": "display_name", "key": "displayname.VIP+", "value": true },
+            { "type": "inheritance", "key": "group.default", "value": true },
+            { "type": "prefix", "key": "prefix.50.&6[VIP\\.] ", "value": true },
+            { "type": "meta", "key": "meta.chat\\.color.&a", "value": true },
+            { "type": "permission", "key": "essentials.fly", "value": true, "context": { "server": ["hub", "lobby"] } },
+            { "type": "regex_permission", "key": "r=essentials\\.home\\..*", "value": true }
+          ]
+        }
+      },
+      "tracks": { "donors": { "groups": ["default", "vip"] } },
+      "users": {
+        "e6b5c088-0680-44df-9e1b-9bf9dc792290": {
+          "username": "Alex",
+          "primaryGroup": "vip",
+          "nodes": [
+            { "type": "inheritance", "key": "group.vip", "value": true, "expiry": 1999999999 },
+            { "type": "permission", "key": "worldedit.wand", "value": true }
+          ]
+        }
+      }
+    }"#;
+
+    #[test]
+    fn decodes_luckperms_gzip_export_automatically() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(SAMPLE_LP.as_bytes()).unwrap();
+        let gz = encoder.finish().unwrap();
+
+        let bundle = decode(&gz, true).expect("luckperms gzip decode");
+        assert_eq!(bundle.groups.len(), 2);
+        assert_eq!(bundle.tracks.len(), 1);
+        assert_eq!(bundle.users.len(), 1);
+
+        let vip = bundle.groups.iter().find(|g| g.name == "vip").unwrap();
+        assert_eq!(vip.weight, 50);
+        assert_eq!(vip.display_name, "VIP+");
+        assert_eq!(vip.prefixes[0].value, "&6[VIP.] ");
+        assert_eq!(vip.meta.get("chat.color").map(String::as_str), Some("&a"));
+        // 2 expanded server contexts + 1 regex node = 3 permission nodes
+        assert_eq!(vip.nodes.len(), 3);
+        assert_eq!(bundle.users[0].username, "Alex");
+        assert_eq!(bundle.users[0].primary_group, "vip");
+    }
 }
