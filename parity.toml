@@ -316,7 +316,7 @@ evidence = [
 [[claims]]
 id = "operator-break-glass"
 capability = "Operator break-glass"
-pumpkin = "`bridge.apply_to_ops` for levels 3-4"
+pumpkin = "`bridge.apply_to_ops` for levels 3-4; operators also pass admin/write commands"
 siblings = "`apply-to-ops`"
 status = "parity"
 assessment = "Yes"
@@ -329,13 +329,15 @@ evidence = [
 [[claims]]
 id = "write-tier"
 capability = "Write tier"
-pumpkin = "Full; `api.write_enabled` plus a distinct write token, and `stonyperms-pumpkin:write` is required by default"
+pumpkin = "Full; `api.write_enabled` plus a distinct write token; `stonyperms-pumpkin:write` or `admin` is required by default (operators pass)"
 siblings = "`stonyperms.write` plus `write.enabled`"
 status = "parity"
 assessment = "Yes"
-note = "— a player must hold the node, as in both siblings, which gate every mutating command on `hasWritePermission` with no toggle (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
+note = "— non-operator players must hold the write or admin node, as in both siblings, where admin implies write and operators bypass (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
 evidence = [
     "file:crates/stonyperms-core/src/config.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
+    "test:write_gate_accepts_write_admin_and_veto_only_when_required_is_off",
     "test:rejects_write_without_distinct_token",
     "test:writes_fail_closed_before_the_transport",
     "test:write_enabled_requires_flag_and_token",

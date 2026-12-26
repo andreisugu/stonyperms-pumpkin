@@ -175,10 +175,11 @@ admin node, it is gone, and nothing replaces it: an operator whose groups hold
 is granted. The same release retires the dual command name — the tree answers to
 `/stonyperms` and to nothing else.
 
-When `bridge.apply_to_ops = true` (default), players at permission level 3 or 4
-pass the admin node as a break-glass path even if the Gate snapshot has no value
-for it. Set `apply_to_ops = false` if you want the node to come strictly from
-StonyPerms data.
+Players at permission level 3 or 4 pass the admin node and the write gate as a
+break-glass path even if StonyPerms data has no value for them; non-operator
+players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` to mutate.
+`bridge.apply_to_ops = false` skips StonyPerms enforcement for operators'
+ordinary permission checks, while the operator admin/write fallback remains.
 
 ## Troubleshooting
 

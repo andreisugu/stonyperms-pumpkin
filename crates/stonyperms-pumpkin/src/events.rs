@@ -9,27 +9,16 @@ use std::sync::Arc;
 use pumpkin_plugin_api::events::{
     EventHandler, EventRef, PlayerChatEvent, PlayerJoinEvent, PlayerPermissionCheckEvent,
 };
-use pumpkin_plugin_api::permission::PermissionLevel;
-use pumpkin_plugin_api::{Player, Server, scheduler};
+use pumpkin_plugin_api::{Server, scheduler};
 use tracing::warn;
 
 use crate::ADMIN_PERMISSION;
-use crate::runtime::{Runtime, uuid_of};
+use crate::runtime::{Runtime, is_operator, uuid_of};
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
 pub struct PermissionCheck {
     /// Shared adapter state.
     pub runtime: Arc<Runtime>,
-}
-
-impl PermissionCheck {
-    /// True for server operators at permission level 3 or higher.
-    fn is_operator(player: &Player) -> bool {
-        matches!(
-            player.get_permission_level(),
-            PermissionLevel::Three | PermissionLevel::Four
-        )
-    }
 }
 
 impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
@@ -43,7 +32,7 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         // lock them out of `/stonyperms`. The Paper/Fabric bridge keeps this independent of
         // `applyToOps`
         // for the same reason.
-        if check.permission == ADMIN_PERMISSION && Self::is_operator(&check.player) {
+        if check.permission == ADMIN_PERMISSION && is_operator(&check.player) {
             check.permission_result = true;
             let _ = event.set(check);
             return;
@@ -51,7 +40,7 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         // `apply_to_ops = false` makes operators bypass bridge enforcement, mirroring
         // `FabricBridgeRuntime.isOpBypassed`, which defers to the platform default instead.
-        if !config.bridge.apply_to_ops && Self::is_operator(&check.player) {
+        if !config.bridge.apply_to_ops && is_operator(&check.player) {
             return;
         }
 

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pumpkin_plugin_api::permission::PermissionLevel;
 use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
@@ -1841,6 +1842,18 @@ fn hex_value(byte: u8) -> Option<u8> {
 pub(crate) fn uuid_of(player: &Player) -> Uuid {
     let id = player.get_id();
     Uuid::from_u64_pair(id.high, id.low)
+}
+
+/// True for Pumpkin operators at permission level 3 or 4.
+///
+/// Operators are the platform's break-glass authority, matching the admin-node fallback
+/// in `PermissionCheck` and the Java siblings' `isOp` checks.
+#[must_use]
+pub(crate) fn is_operator(player: &Player) -> bool {
+    matches!(
+        player.get_permission_level(),
+        PermissionLevel::Three | PermissionLevel::Four
+    )
 }
 
 fn decision_for(

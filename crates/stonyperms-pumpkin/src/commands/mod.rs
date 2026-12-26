@@ -28,6 +28,7 @@ use pumpkin_plugin_api::command::{
 };
 use pumpkin_plugin_api::commands::{CommandHandler, CommandSuggestionHandler};
 use pumpkin_plugin_api::{Server, TextComponent};
+use stonyperms_core::Tri;
 
 use crate::runtime::Runtime;
 
@@ -79,24 +80,24 @@ impl Ctx<'_> {
             ));
             return false;
         }
-        // A player sender must hold the write node, exactly as both Java siblings require
-        // `stonyperms.write` with no toggle. `bridge.require_write_node = false`
-        // restores the older veto-only behaviour, where only an explicit denial stops a
-        // player. A console sender has no player to evaluate, so it is gated by
-        // `api.write_enabled` alone, which is how Bukkit's console also bypasses
-        // `hasPermission`.
+        // Operators are break-glass writers, matching the admin-node fallback and both Java
+        // siblings' `isOp` checks. This happens before StonyPerms data so a missing or
+        // misconfigured snapshot cannot lock an operator out of writes.
         let name = self.sender.get_name();
         if let Some(player) = self.online_player(&name) {
+            if crate::runtime::is_operator(&player) {
+                return true;
+            }
             let contexts = self.runtime.contexts_for(&player);
-            let decision = self.runtime.check_cached(
-                crate::runtime::uuid_of(&player),
-                crate::WRITE_PERMISSION,
-                &contexts,
-            );
+            let uuid = crate::runtime::uuid_of(&player);
+            let write = self
+                .runtime
+                .check_cached(uuid, crate::WRITE_PERMISSION, &contexts);
+            let admin = self
+                .runtime
+                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
             let required = self.runtime.config().bridge.require_write_node;
-            let denied = decision.value == stonyperms_core::Tri::False
-                || (required && decision.value != stonyperms_core::Tri::True);
-            if denied {
+            if !write_allowed(write.value, admin.value, required) {
                 self.send(format_args!(
                     "{}You do not have permission (requires {}).",
                     format::ERROR,
@@ -112,6 +113,21 @@ impl Ctx<'_> {
     pub(crate) fn online_player(&self, name: &str) -> Option<pumpkin_plugin_api::Player> {
         self.server.get_player_by_name(name)
     }
+}
+
+/// Decides whether a player has write access from the resolved write/admin nodes.
+///
+/// Matches the Java siblings: `admin` implies write, and when `require_write_node` is on a
+/// player must have one of those nodes (operators were already handled as break-glass).
+/// When it is off, only an explicit `false` on the write node vetoes.
+fn write_allowed(write: Tri, admin: Tri, required: bool) -> bool {
+    if admin == Tri::True || write == Tri::True {
+        return true;
+    }
+    if required {
+        return false;
+    }
+    write != Tri::False
 }
 
 /// What a declared node is.
@@ -801,5 +817,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn write_gate_accepts_write_admin_and_veto_only_when_required_is_off() {
+        assert!(!write_allowed(Tri::Undefined, Tri::Undefined, true));
+        assert!(write_allowed(Tri::True, Tri::Undefined, true));
+        assert!(write_allowed(Tri::Undefined, Tri::True, true));
+        assert!(write_allowed(Tri::False, Tri::True, true));
+        assert!(write_allowed(Tri::Undefined, Tri::Undefined, false));
+        assert!(!write_allowed(Tri::False, Tri::Undefined, false));
+        assert!(write_allowed(Tri::False, Tri::True, false));
     }
 }
