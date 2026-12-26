@@ -485,15 +485,15 @@ fn expand_lp_contexts(node: &serde_json::Map<String, Value>) -> Vec<BTreeMap<Str
     combos
 }
 
-fn extract_lp_node(
-    node_val: &Value,
-) -> Option<(
-    String,
-    &'static str,
-    bool,
-    i64,
-    Vec<BTreeMap<String, String>>,
-)> {
+struct ExtractedLpNode {
+    key: String,
+    kind: &'static str,
+    value: bool,
+    expiry: i64,
+    ctx_sets: Vec<BTreeMap<String, String>>,
+}
+
+fn extract_lp_node(node_val: &Value) -> Option<ExtractedLpNode> {
     let map = node_val.as_object()?;
     let key = map
         .get("key")
@@ -509,12 +509,25 @@ fn extract_lp_node(
     let value = map.get("value").and_then(Value::as_bool).unwrap_or(true);
     let expiry = map.get("expiry").and_then(Value::as_i64).unwrap_or(0);
     let kind = classify_lp_node(raw_type, &key);
-    let contexts = expand_lp_contexts(map);
-    Some((key, kind, value, expiry, contexts))
+    let ctx_sets = expand_lp_contexts(map);
+    Some(ExtractedLpNode {
+        key,
+        kind,
+        value,
+        expiry,
+        ctx_sets,
+    })
 }
 
 fn apply_lp_node_to_group(group: &mut Group, node_val: &Value, has_weight: &mut bool) {
-    let Some((key, kind, value, expiry, ctx_sets)) = extract_lp_node(node_val) else {
+    let Some(ExtractedLpNode {
+        key,
+        kind,
+        value,
+        expiry,
+        ctx_sets,
+    }) = extract_lp_node(node_val)
+    else {
         return;
     };
     match kind {
@@ -630,7 +643,14 @@ fn apply_lp_node_to_group(group: &mut Group, node_val: &Value, has_weight: &mut 
 }
 
 fn apply_lp_node_to_user(user: &mut User, node_val: &Value) {
-    let Some((key, kind, value, expiry, ctx_sets)) = extract_lp_node(node_val) else {
+    let Some(ExtractedLpNode {
+        key,
+        kind,
+        value,
+        expiry,
+        ctx_sets,
+    }) = extract_lp_node(node_val)
+    else {
         return;
     };
     match kind {
@@ -811,17 +831,22 @@ mod tests {
     }"#;
 
     #[test]
-    fn decodes_luckperms_gzip_export_automatically() {
+    fn decodes_luckperms_gzip_export_automatically()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(SAMPLE_LP.as_bytes()).unwrap();
-        let gz = encoder.finish().unwrap();
+        encoder.write_all(SAMPLE_LP.as_bytes())?;
+        let gz = encoder.finish()?;
 
-        let bundle = decode(&gz, true).expect("luckperms gzip decode");
+        let bundle = decode(&gz, true)?;
         assert_eq!(bundle.groups.len(), 2);
         assert_eq!(bundle.tracks.len(), 1);
         assert_eq!(bundle.users.len(), 1);
 
-        let vip = bundle.groups.iter().find(|g| g.name == "vip").unwrap();
+        let vip = bundle
+            .groups
+            .iter()
+            .find(|g| g.name == "vip")
+            .ok_or("vip group missing")?;
         assert_eq!(vip.weight, 50);
         assert_eq!(vip.display_name, "VIP+");
         assert_eq!(vip.prefixes[0].value, "&6[VIP.] ");
@@ -830,5 +855,6 @@ mod tests {
         assert_eq!(vip.nodes.len(), 3);
         assert_eq!(bundle.users[0].username, "Alex");
         assert_eq!(bundle.users[0].primary_group, "vip");
+        Ok(())
     }
 }

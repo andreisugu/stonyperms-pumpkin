@@ -143,7 +143,18 @@ jobs:
           subject=${subject//|/\\|}
 
           {
-            printf "\`StonyPerms Pumpkin v%s\` is the wasm component, built from the tagged commit.\n\n" "$VERSION"
+            ./scripts/generate-release-notes.sh "$TAG" "$previous_tag" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
+            printf '### Installing (`StonyPerms Pumpkin v%s`)\n\n' "$VERSION"
+            printf "Drop \`stonyperms-pumpkin-%s.wasm\` into your Pumpkin server's \`plugins/\` folder.\n\n" "$VERSION"
+            printf '### Assets & Checksums\n\n'
+            printf '| Asset | SHA-256 |\n'
+            printf '| :--- | :--- |\n'
+            while read -r sum name; do
+              [[ -n "${name:-}" ]] || continue
+              printf "| \`%s\` | \`%s\` |\n" "$name" "$sum"
+            done < dist/SHA256SUMS
+            printf '\n<details>\n<summary>Build metadata</summary>\n\n'
             printf '| Field | Value |\n'
             printf '| :--- | :--- |\n'
             printf "| Commit | \`%s\` |\n" "$short_sha"
@@ -151,16 +162,8 @@ jobs:
             printf '| Built | %s |\n' "$built_at"
             printf '| Workflow run | [%s](%s) |\n' "$GITHUB_RUN_ID" "$run_url"
             printf "| Trigger | \`%s\` |\n" "$GITHUB_EVENT_NAME"
-            printf '\n| Asset | SHA-256 |\n'
-            printf '| :--- | :--- |\n'
-            while read -r sum name; do
-              [[ -n "${name:-}" ]] || continue
-              printf "| \`%s\` | \`%s\` |\n" "$name" "$sum"
-            done < dist/SHA256SUMS
-            printf '\n'
-            printf "The component was built by \`.github/workflows/release.yml\` from this tag.\n"
-            printf "\`SHA256SUMS\` in the same release repeats every digest above, so\n"
-            printf "\`sha256sum -c SHA256SUMS\` verifies a download.\n"
+            printf '\n</details>\n\n'
+            printf "Verify downloads with \`sha256sum -c SHA256SUMS\`.\n"
             if [[ -n "$previous_tag" ]]; then
               printf '\n**Full changelog**: %s/%s/compare/%s...%s\n' \
                 "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous_tag" "$TAG"
