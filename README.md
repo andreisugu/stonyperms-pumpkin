@@ -48,7 +48,7 @@ Get StonyPerms running on **PumpkinMC `0.3.1+`** in 3 steps:
 3. **Start Pumpkin & verify**
    First boot creates `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` in **`standalone`** mode (local JSON storage) — ready right away. Look for `StonyPerms Pumpkin adapter loaded` in the logs and run `/stonyperms status` in console.
    *(Note: Pumpkin always uses `/stonyperms`, never `/sp`. Operators at permission level 3–4 have automatic admin access.)*
-- **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `api.base_url`, and `api.token_file` (pointing to your hub's read token, or set env var `STONYPERMS_PUMPKIN_TOKEN`), and restart.
+- **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `[bridge].url`, and `[bridge].token_file` (pointing to your hub's read token, or set env var `STONYPERMS_TOKEN`), and restart.
 
 > Looking for **Gate**, **Velocity**, **Paper / Folia**, **Fabric / Quilt**, or **NeoForge**? See [`stonyperms-gate` Quick Start](https://github.com/andreisugu/stonyperms-gate#-quick-start) or [`stonyperms-java` Quick Start](https://github.com/andreisugu/stonyperms-java#-quick-start).
 
@@ -76,7 +76,7 @@ The family's web suite — permissions editor, wiki, and interactive demo — is
 [**stonyperms.192015145.xyz**](https://stonyperms.192015145.xyz/), served on GitHub Pages from
 [`stonyperms-gate`'s `web/`](https://github.com/andreisugu/stonyperms-gate/tree/main/web) directory.
 `/stonyperms editor` opens a session there, in bridge mode only: it asks the Gate or Velocity hub
-at `api.base_url` for the link, and standalone mode reports that it needs one.
+at `bridge.url` for the link, and standalone mode reports that it needs one.
 
 The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 (`pumpkin:plugin@0.2.x`). It requests only `http.outbound`, `fs.read.data`, and
@@ -97,28 +97,29 @@ The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 
 ```toml
 # <pumpkin>/plugins/data/stonyperms-pumpkin/config.toml
+config_version = 2
 mode = "bridge"
 server_name = "pumpkin"
-
-[api]
-base_url = "http://127.0.0.1:8737"
-token_file = "/etc/stonyperms/read.token"   # or token = "..."
-write_enabled = false
-sse_enabled = false          # bounded /v1/events poll, see docs/parity.md gap 1
-sse_poll_seconds = 5
+apply_to_ops = true
+default_actor = "pumpkin"
 
 [bridge]
+url = "http://127.0.0.1:8737"
+token_file = "/etc/stonyperms/read.token"   # or token = "..." / STONYPERMS_TOKEN
+write_enabled = false
 fail_closed = true
 use_stale_on_error = true
 refresh_seconds = 30
 stale_grace_seconds = 300
-apply_to_ops = true
-default_actor = "pumpkin"
+sse_enabled = false          # bounded /v1/events poll, see docs/parity.md gap 1
+sse_poll_seconds = 5
 
 [chat]
 enabled = false
-format = "{prefix}{name}{suffix}"
-display = false
+format = "{prefix}{name}{suffix}&r&7: &f{message}"
+
+[display]
+enabled = false
 ```
 
 The adapter subscribes to no Gate-owned files and never reads StonyPerms storage

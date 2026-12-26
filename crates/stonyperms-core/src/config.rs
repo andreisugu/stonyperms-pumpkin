@@ -71,10 +71,40 @@ impl Default for ApiConfig {
     }
 }
 
-/// Bridge-mode cache and failure policy.
+/// Bridge-mode connection, cache, and failure policy.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct BridgeSettings {
+    /// Canonical hub URL (mirrors `api.base_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Canonical read token (mirrors `api.token`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// Canonical read token file (mirrors `api.token_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
+    /// Canonical write toggle (mirrors `api.write_enabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_enabled: Option<bool>,
+    /// Canonical write token (mirrors `api.write_token`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_token: Option<String>,
+    /// Canonical write token file (mirrors `api.write_token_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_token_file: Option<String>,
+    /// Canonical connect timeout in milliseconds (mirrors `api.connect_timeout_ms`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_ms: Option<u64>,
+    /// Canonical request timeout in milliseconds (mirrors `api.request_timeout_ms`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_ms: Option<u64>,
+    /// Canonical SSE poll toggle (mirrors `api.sse_enabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse_enabled: Option<bool>,
+    /// Canonical SSE poll period in seconds (mirrors `api.sse_poll_seconds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse_poll_seconds: Option<u64>,
     /// Deny bridge-managed nodes when no usable snapshot exists.
     pub fail_closed: bool,
     /// Serve a stale snapshot inside the grace window when Gate is unreachable.
@@ -100,6 +130,16 @@ pub struct BridgeSettings {
 impl Default for BridgeSettings {
     fn default() -> Self {
         Self {
+            url: None,
+            token: None,
+            token_file: None,
+            write_enabled: None,
+            write_token: None,
+            write_token_file: None,
+            connect_timeout_ms: None,
+            request_timeout_ms: None,
+            sse_enabled: None,
+            sse_poll_seconds: None,
             fail_closed: true,
             use_stale_on_error: true,
             refresh_seconds: 30,
@@ -206,6 +246,18 @@ impl StorageType {
     }
 }
 
+/// Canonical `[standalone.database]` settings (mirrors Gate/Java SQLite database config).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+pub struct StandaloneDatabaseConfig {
+    /// Optional SQLite database path override, relative to `storage_dir` unless absolute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Table prefix for SQLite tables, matching Gate/Java `table_prefix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_prefix: Option<String>,
+}
+
 /// Standalone storage settings.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
@@ -214,10 +266,13 @@ pub struct StandaloneConfig {
     pub storage_type: String,
     /// Storage directory, relative to the plugin data folder unless absolute.
     pub storage_dir: String,
-    /// Database file for `storage_type = "sqlite"`, relative to `storage_dir` unless absolute.
+    /// Legacy alias for `standalone.database.file`.
     pub storage_file: String,
-    /// Table prefix for `storage_type = "sqlite"`, matching Gate's `table_prefix`.
+    /// Legacy alias for `standalone.database.table_prefix`.
     pub table_prefix: String,
+    /// Canonical `[standalone.database]` section.
+    #[serde(default)]
+    pub database: StandaloneDatabaseConfig,
     /// Fallback group for synthetic users.
     pub default_group: String,
     /// `stored`, `parents-by-weight`, or `all-parents-by-weight`.
@@ -233,11 +288,21 @@ impl Default for StandaloneConfig {
             storage_dir: "data".to_owned(),
             storage_file: DEFAULT_DATABASE_FILE.to_owned(),
             table_prefix: DEFAULT_TABLE_PREFIX.to_owned(),
+            database: StandaloneDatabaseConfig::default(),
             default_group: "default".to_owned(),
             primary_group_calculation: "stored".to_owned(),
             stack: StackConfig::default(),
         }
     }
+}
+
+/// Canonical `[display]` section (mirrors `chat.display`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+pub struct DisplayConfig {
+    /// Update the player list display name with the resolved prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 /// Chat and display formatting settings.
@@ -296,22 +361,122 @@ impl IpcConfig {
     }
 }
 
+/// Commented canonical TOML template written on fresh installs.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# =============================================================================
+#                           StonyPerms Pumpkin
+#       Standalone Permissions Engine & Live HTTP/SSE Bridge Plugin
+# =============================================================================
+
+# Schema version matching the unified StonyPerms family TOML layout.
+config_version = 2
+
+# Mode:
+#   "standalone" (default) - self-contained local JSON/SQLite permissions store + /sp.
+#   "bridge"               - syncs live over HTTP + SSE with a Gate or Velocity hub.
+mode = "standalone"
+
+# Backend server context name (server=<name>).
+server_name = "pumpkin"
+
+# Apply StonyPerms checks to operators too. Set false to leave ops vanilla.
+apply_to_ops = true
+
+# Default X-StonyPerms-Actor name for programmatic writes.
+default_actor = "pumpkin"
+
+# =============================================================================
+# Standalone Engine & Storage (used when mode = "standalone")
+# =============================================================================
+[standalone]
+# Storage backend: "json" (default) or "sqlite" (requires the sqlite build feature).
+storage_type = "json"
+storage_dir = "data"
+default_group = "default"
+# Primary group calculation: "stored", "parents-by-weight", or "all-parents-by-weight".
+primary_group_calculation = "stored"
+
+[standalone.database]
+file = "stonyperms.db"
+table_prefix = "stonyperms_"
+
+[standalone.stack]
+prefix_enabled = false
+prefix_start_spacer = ""
+prefix_mid_spacer = " "
+prefix_end_spacer = ""
+suffix_enabled = false
+suffix_start_spacer = ""
+suffix_mid_spacer = " "
+suffix_end_spacer = ""
+deduplicate = true
+
+# =============================================================================
+# Bridge Mode (used when mode = "bridge")
+# =============================================================================
+[bridge]
+# Hub API URL (Gate or Velocity). Prefer loopback or a private network + HTTPS.
+url = "http://127.0.0.1:8737"
+# Read token resolution order: STONYPERMS_TOKEN env var, bridge.token, bridge.token_file.
+token = ""
+token_file = ""
+# Write-tier mutations (fail-closed by default in bridge mode; requires a distinct write token).
+write_enabled = false
+# Write token resolution order: STONYPERMS_WRITE_TOKEN env var, bridge.write_token, bridge.write_token_file.
+write_token = ""
+write_token_file = ""
+connect_timeout_ms = 1500
+request_timeout_ms = 2500
+refresh_seconds = 30
+stale_grace_seconds = 300
+fail_closed = true
+use_stale_on_error = true
+require_write_node = true
+# Bounded /v1/events SSE polling (WASM opt-in).
+sse_enabled = false
+sse_poll_seconds = 5
+
+# =============================================================================
+# Chat, Display & Inter-Plugin IPC
+# =============================================================================
+[chat]
+enabled = false
+format = "{prefix}{name}{suffix}&r&7: &f{message}"
+
+[display]
+enabled = false
+
+[ipc]
+# Plugin ids allowed to query the read-only IPC surface (empty denies all callers).
+allowed_plugins = []
+"#;
+
 /// Root plugin configuration.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Config {
+    /// Schema version (2 = canonical family layout).
+    pub config_version: u32,
     /// Operating mode.
     pub mode: Mode,
     /// Backend name used in StonyPerms contexts.
     pub server_name: String,
-    /// HTTP API settings.
+    /// Canonical top-level `apply_to_ops` override (mirrors `bridge.apply_to_ops`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_to_ops: Option<bool>,
+    /// Canonical top-level `default_actor` override (mirrors `bridge.default_actor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_actor: Option<String>,
+    /// Legacy `[api]` HTTP settings (still accepted alongside canonical `[bridge]`).
     pub api: ApiConfig,
-    /// Bridge-mode settings.
+    /// Bridge-mode settings (accepts both canonical connection fields and cache policy).
     pub bridge: BridgeSettings,
     /// Standalone settings.
     pub standalone: StandaloneConfig,
-    /// Chat and display settings.
+    /// Chat formatting settings.
     pub chat: ChatConfig,
+    /// Canonical `[display]` settings (mirrors `chat.display`).
+    #[serde(default)]
+    pub display: DisplayConfig,
     /// Inter-plugin IPC settings.
     pub ipc: IpcConfig,
 }
@@ -331,13 +496,78 @@ impl Config {
         } else {
             Self::default()
         };
+        config.normalize_canonical();
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         config.resolve_tokens(base)?;
         config.validate()?;
         Ok(config)
     }
 
-    /// Writes the default configuration to a file if it does not exist.
+    /// Applies canonical family TOML sections (`[bridge]`, `[standalone.database]`, `[display]`,
+    /// top-level `apply_to_ops` / `default_actor`) onto the legacy internal fields so both
+    /// canonical and legacy config files behave identically at runtime.
+    pub fn normalize_canonical(&mut self) {
+        if let Some(apply) = self.apply_to_ops {
+            self.bridge.apply_to_ops = apply;
+        }
+        if let Some(ref actor) = self.default_actor {
+            let trimmed = actor.trim();
+            if !trimmed.is_empty() {
+                self.bridge.default_actor = trimmed.to_owned();
+            }
+        }
+        if let Some(ref url) = self.bridge.url {
+            self.api.base_url.clone_from(url);
+        }
+        if let Some(ref token) = self.bridge.token
+            && !token.trim().is_empty()
+        {
+            self.api.token.clone_from(token);
+        }
+        if let Some(ref token_file) = self.bridge.token_file
+            && !token_file.trim().is_empty()
+        {
+            self.api.token_file.clone_from(token_file);
+        }
+        if let Some(write_enabled) = self.bridge.write_enabled {
+            self.api.write_enabled = write_enabled;
+        }
+        if let Some(ref write_token) = self.bridge.write_token
+            && !write_token.trim().is_empty()
+        {
+            self.api.write_token.clone_from(write_token);
+        }
+        if let Some(ref write_token_file) = self.bridge.write_token_file
+            && !write_token_file.trim().is_empty()
+        {
+            self.api.write_token_file.clone_from(write_token_file);
+        }
+        if let Some(ms) = self.bridge.connect_timeout_ms {
+            self.api.connect_timeout_ms = ms;
+        }
+        if let Some(ms) = self.bridge.request_timeout_ms {
+            self.api.request_timeout_ms = ms;
+        }
+        if let Some(enabled) = self.bridge.sse_enabled {
+            self.api.sse_enabled = enabled;
+        }
+        if let Some(secs) = self.bridge.sse_poll_seconds {
+            self.api.sse_poll_seconds = secs;
+        }
+        if let Some(ref file) = self.standalone.database.file {
+            self.standalone.storage_file.clone_from(file);
+        }
+        if let Some(ref prefix) = self.standalone.database.table_prefix
+            && !prefix.trim().is_empty()
+        {
+            self.standalone.table_prefix.clone_from(prefix);
+        }
+        if let Some(enabled) = self.display.enabled {
+            self.chat.display = enabled;
+        }
+    }
+
+    /// Writes the commented canonical configuration to a file if it does not exist.
     pub fn ensure_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if !path.exists() {
@@ -345,10 +575,7 @@ impl Config {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| Error::Config(error.to_string()))?;
             }
-            let config = Self::with_defaults();
-            let text = toml::to_string_pretty(&config)
-                .map_err(|error| Error::Config(error.to_string()))?;
-            std::fs::write(path, text)
+            std::fs::write(path, DEFAULT_CONFIG_TEMPLATE)
                 .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
         }
         Self::load(path)
@@ -362,35 +589,46 @@ impl Config {
     #[must_use]
     pub fn with_defaults() -> Self {
         Self {
+            config_version: 2,
             mode: Mode::Standalone,
             server_name: "pumpkin".to_owned(),
+            apply_to_ops: None,
+            default_actor: None,
             api: ApiConfig::default(),
             bridge: BridgeSettings::default(),
             standalone: StandaloneConfig::default(),
             chat: ChatConfig::default(),
+            display: DisplayConfig::default(),
             ipc: IpcConfig::default(),
         }
     }
 
-    /// Resolves inline, file, and environment credentials.
+    /// Resolves credentials in the canonical family precedence order: env -> inline -> file.
     pub fn resolve_tokens(&mut self, base_dir: &Path) -> Result<()> {
-        if self.api.token.trim().is_empty() && !self.api.token_file.trim().is_empty() {
+        let env_read = env_secret(&[
+            "STONYPERMS_TOKEN",
+            "STONYPERMS_PUMPKIN_TOKEN",
+            "STONYPERMS_BRIDGE_TOKEN",
+        ]);
+        if !env_read.is_empty() {
+            self.api.token = env_read;
+        } else if self.api.token.trim().is_empty() && !self.api.token_file.trim().is_empty() {
             self.api.token = read_secret(base_dir, &self.api.token_file)?;
         }
-        if self.api.token.trim().is_empty() {
-            self.api.token = env_secret(&["STONYPERMS_PUMPKIN_TOKEN", "STONYPERMS_BRIDGE_TOKEN"]);
-        }
-        if self.api.write_enabled
-            && self.api.write_token.trim().is_empty()
-            && !self.api.write_token_file.trim().is_empty()
-        {
-            self.api.write_token = read_secret(base_dir, &self.api.write_token_file)?;
-        }
-        if self.api.write_enabled && self.api.write_token.trim().is_empty() {
-            self.api.write_token = env_secret(&[
+
+        if self.api.write_enabled {
+            let env_write = env_secret(&[
+                "STONYPERMS_WRITE_TOKEN",
                 "STONYPERMS_PUMPKIN_WRITE_TOKEN",
                 "STONYPERMS_BRIDGE_WRITE_TOKEN",
             ]);
+            if !env_write.is_empty() {
+                self.api.write_token = env_write;
+            } else if self.api.write_token.trim().is_empty()
+                && !self.api.write_token_file.trim().is_empty()
+            {
+                self.api.write_token = read_secret(base_dir, &self.api.write_token_file)?;
+            }
         }
         Ok(())
     }
@@ -1028,6 +1266,84 @@ allowed_plugins = ["speedcontrol"]
         space_tok.mode = Mode::Bridge;
         space_tok.api.token = "0123456789 abcdef".to_owned();
         assert!(space_tok.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_family_toml_loads_and_matches_legacy_runtime_fields()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("token"),
+            "canonical-read-token-0123456789\n",
+        )?;
+        std::fs::write(
+            dir.path().join("write.token"),
+            "canonical-write-token-9876543210\n",
+        )?;
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+config_version = 2
+mode = "bridge"
+server_name = "pumpkin-canonical"
+apply_to_ops = false
+default_actor = "pumpkin-hub-actor"
+
+[standalone]
+storage_type = "json"
+storage_dir = "custom-data"
+
+[standalone.database]
+file = "custom.db"
+table_prefix = "sp_canon_"
+
+[bridge]
+url = "https://hub.example.com:8737/"
+token_file = "token"
+write_enabled = true
+write_token_file = "write.token"
+connect_timeout_ms = 2000
+request_timeout_ms = 3000
+refresh_seconds = 15
+stale_grace_seconds = 120
+fail_closed = false
+use_stale_on_error = false
+sse_enabled = true
+sse_poll_seconds = 3
+
+[chat]
+enabled = true
+format = "{prefix}{name}{suffix}&r&7: &f{message}"
+
+[display]
+enabled = true
+"#,
+        )?;
+
+        let cfg = Config::load(&path)?;
+        assert_eq!(cfg.config_version, 2);
+        assert_eq!(cfg.mode, Mode::Bridge);
+        assert_eq!(cfg.server_name, "pumpkin-canonical");
+        assert!(!cfg.bridge.apply_to_ops);
+        assert_eq!(cfg.bridge.default_actor, "pumpkin-hub-actor");
+        assert_eq!(cfg.api.base_url, "https://hub.example.com:8737");
+        assert_eq!(cfg.api.token, "canonical-read-token-0123456789");
+        assert_eq!(cfg.api.write_token, "canonical-write-token-9876543210");
+        assert!(cfg.api.write_enabled);
+        assert_eq!(cfg.api.connect_timeout_ms, 2000);
+        assert_eq!(cfg.api.request_timeout_ms, 3000);
+        assert!(cfg.api.sse_enabled);
+        assert_eq!(cfg.api.sse_poll_seconds, 3);
+        assert!(!cfg.bridge.fail_closed);
+        assert!(!cfg.bridge.use_stale_on_error);
+        assert_eq!(cfg.bridge.refresh_seconds, 15);
+        assert_eq!(cfg.bridge.stale_grace_seconds, 120);
+        assert_eq!(cfg.standalone.storage_file, "custom.db");
+        assert_eq!(cfg.standalone.table_prefix, "sp_canon_");
+        assert!(cfg.chat.enabled);
+        assert!(cfg.chat.display);
         Ok(())
     }
 }

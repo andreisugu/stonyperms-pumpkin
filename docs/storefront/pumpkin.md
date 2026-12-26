@@ -46,18 +46,16 @@
 mode = "bridge"
 server_name = "pumpkin"
 
-[api]
-base_url = "http://127.0.0.1:8737"
+[bridge]
+url = "http://127.0.0.1:8737"
 token_file = "/etc/stonyperms/read.token"
 write_enabled = false
-sse_enabled = false
-sse_poll_seconds = 5
-
-[bridge]
 fail_closed = true
 use_stale_on_error = true
 refresh_seconds = 30
 stale_grace_seconds = 300
+sse_enabled = false
+sse_poll_seconds = 5
 ```
 
 ### Standalone Example (`plugins/data/stonyperms-pumpkin/config.toml`)
