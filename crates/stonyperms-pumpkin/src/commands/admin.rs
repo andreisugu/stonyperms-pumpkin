@@ -124,6 +124,15 @@ fn age_text(age: Option<std::time::Duration>) -> String {
 }
 
 pub(crate) async fn refresh_all(context: &Ctx<'_>) {
+    if context.runtime.is_standalone() {
+        match context.runtime.refresh_all(context.server).await {
+            Ok(count) => context.send(format_args!(
+                "&aStandalone mode evaluates the local store live; refreshed display names for &f{count}&a online player(s). Use &f/stonyperms reload&a to re-read storage."
+            )),
+            Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
+        }
+        return;
+    }
     match context.runtime.refresh_all(context.server).await {
         Ok(count) => context.send(format_args!("&aRefreshed &f{count}&a player snapshots")),
         Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
@@ -131,6 +140,15 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
+    if context.runtime.is_standalone() {
+        if let Some(player) = context.online_player(name) {
+            context.runtime.update_display_name(&player);
+        }
+        context.send(format_args!(
+            "&7Standalone mode evaluates the local store live; no snapshot refresh is needed for &f{name}&7. Use &f/stonyperms reload&7 to re-read storage."
+        ));
+        return;
+    }
     let (uuid, contexts) = match context.online_player(name) {
         Some(player) => (
             crate::runtime::uuid_of(&player),
@@ -179,6 +197,20 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
 }
 
 pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
+    if context.runtime.is_standalone() {
+        let actor = context.actor();
+        match context.runtime.reload(Some(&actor)).await {
+            Ok(response) => {
+                let _ = context.runtime.refresh_all(context.server).await;
+                context.send(format_args!(
+                    "&aReloaded StonyPerms standalone storage from disk (revision {}); config changes need a plugin reload",
+                    response.revision
+                ));
+            }
+            Err(error) => context.send(format_args!("&cReload failed: {error}")),
+        }
+        return;
+    }
     if remote {
         if !context.allow_write() {
             return;
@@ -207,6 +239,19 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
         return;
     }
     let actor = context.actor();
+    if context.runtime.is_standalone() {
+        match context.runtime.reload(Some(&actor)).await {
+            Ok(response) => {
+                let _ = context.runtime.refresh_all(context.server).await;
+                context.send(format_args!(
+                    "&aReloaded StonyPerms standalone storage from disk (revision {})",
+                    response.revision
+                ));
+            }
+            Err(error) => context.send(format_args!("&cSync failed: {error}")),
+        }
+        return;
+    }
     match context.runtime.reload(Some(&actor)).await {
         Ok(response) => {
             context.runtime.invalidate_all();

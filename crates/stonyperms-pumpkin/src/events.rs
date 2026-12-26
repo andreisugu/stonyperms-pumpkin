@@ -69,10 +69,22 @@ impl EventHandler<PlayerJoinEvent> for PlayerJoin {
             return;
         };
         let wit_uuid = join.player.get_id();
+        let uuid = uuid_of_id(wit_uuid);
+        let username = join.player.get_name();
         let contexts = self.runtime.contexts_for(&join.player);
         let runtime = self.runtime.clone();
         scheduler::schedule_delayed_task(1, move |server| async move {
-            if let Err(error) = runtime.refresh_uuid(uuid_of_id(wit_uuid), &contexts).await {
+            // Standalone Java adapters persist a player record on join; keep the same
+            // behaviour here so user lookups and group listings include online players
+            // before their first administrative write.
+            if runtime.is_standalone()
+                && let Err(error) = runtime
+                    .ensure_user(Some(uuid), &username, false, None)
+                    .await
+            {
+                warn!(%error, %uuid, "stonyperms join ensure-user failed");
+            }
+            if let Err(error) = runtime.refresh_uuid(uuid, &contexts).await {
                 warn!(%error, "stonyperms join refresh failed");
                 return;
             }

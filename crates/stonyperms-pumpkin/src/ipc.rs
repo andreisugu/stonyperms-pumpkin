@@ -727,7 +727,7 @@ mod tests {
             .cached_affixes(uuid, &contexts)
             .unwrap_or_default();
         assert_eq!(prefix, "[VIP] ", "the seeded prefix must resolve");
-        assert_eq!(suffix, "  [VIP]", "the stacked suffix must resolve");
+        assert_eq!(suffix, " [VIP]", "the resolved suffix must match");
         assert_eq!(
             fixture.result(subject_request("prefix", uuid))["prefix"],
             prefix

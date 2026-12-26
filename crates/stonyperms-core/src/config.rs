@@ -152,7 +152,7 @@ impl Default for BridgeSettings {
 }
 
 /// Prefix/suffix stacking settings for standalone mode.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct StackConfig {
     /// Enable prefix stacking.
@@ -177,13 +177,16 @@ pub struct StackConfig {
 
 impl Default for StackConfig {
     fn default() -> Self {
+        // Keep these defaults identical to DEFAULT_CONFIG_TEMPLATE and to the Java
+        // canonical template: stacking is opt-in, and an existing config without a
+        // `[standalone.stack]` section must not silently start concatenating affixes.
         Self {
-            prefix_enabled: true,
+            prefix_enabled: false,
             prefix_start_spacer: String::new(),
-            prefix_mid_spacer: String::new(),
+            prefix_mid_spacer: " ".to_owned(),
             prefix_end_spacer: String::new(),
-            suffix_enabled: true,
-            suffix_start_spacer: " ".to_owned(),
+            suffix_enabled: false,
+            suffix_start_spacer: String::new(),
             suffix_mid_spacer: " ".to_owned(),
             suffix_end_spacer: String::new(),
             deduplicate: true,
@@ -1345,5 +1348,16 @@ enabled = true
         assert!(cfg.chat.enabled);
         assert!(cfg.chat.display);
         Ok(())
+    }
+    #[test]
+    fn template_stack_defaults_match_serde_defaults() {
+        let parsed = toml::from_str::<Config>(DEFAULT_CONFIG_TEMPLATE);
+        assert!(parsed.is_ok());
+        if let Ok(parsed) = parsed {
+            let defaults = Config::with_defaults();
+            assert_eq!(parsed.standalone.stack, defaults.standalone.stack);
+            assert!(!defaults.standalone.stack.prefix_enabled);
+            assert!(!defaults.standalone.stack.suffix_enabled);
+        }
     }
 }

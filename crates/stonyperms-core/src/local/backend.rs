@@ -268,6 +268,23 @@ impl<S: LocalStorage> LocalBackend<S> {
         }
     }
 
+    /// Re-reads the backing store from disk and swaps in a fresh engine.
+    ///
+    /// This is the standalone counterpart of Gate's `POST /v1/reload`: external edits
+    /// to the JSON directory or SQLite file become visible without restarting the server.
+    pub fn reload_from_storage(&self, actor: Option<&str>) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let _gate = self.write_gate();
+        self.append_entry(
+            &actor,
+            "general",
+            "system",
+            "Reloaded permissions from storage",
+        )?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
     /// Mirrors `POST /v1/check` by evaluating through the local engine.
     ///
     /// The returned `source` label is byte-identical to Gate's, for example `user:direct`,
@@ -3387,6 +3404,28 @@ fn offline_player_uuid(username: &str) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::{path_match, wildcard_or_contains};
+
+    #[test]
+    fn reload_from_storage_picks_up_external_changes() -> Result<(), Box<dyn std::error::Error>> {
+        use super::LocalBackend;
+        use crate::local::engine::EngineConfig;
+        use crate::local::model::Group;
+        use crate::local::storage::JsonStorage;
+
+        let dir = tempfile::tempdir()?;
+        let storage = JsonStorage::new(dir.path())?;
+        let backend = LocalBackend::new(storage.clone(), EngineConfig::default(), "tester")?;
+        assert!(backend.group_record("external").is_err());
+
+        let mut group = Group::new("external", 10);
+        group.display_name = "External".to_owned();
+        storage.save_group(&group)?;
+
+        let response = backend.reload_from_storage(Some("tester"))?;
+        assert!(response.revision > 1);
+        assert!(backend.group_record("external").is_ok());
+        Ok(())
+    }
 
     #[test]
     fn path_match_follows_the_go_algorithm() {

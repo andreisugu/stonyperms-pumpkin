@@ -33,7 +33,7 @@ Behaviour worth knowing before reading the tables:
 | `base_url` | string | `"http://127.0.0.1:8737"` | Gate API root. Must start with `http://` or `https://`. A trailing `/` is stripped. |
 | `token` | string | `""` | Inline read-tier bearer token. Highest precedence, lowest hygiene. |
 | `token_file` | string | `""` | Path to a single-line read-token file. Relative paths resolve against the config file's directory. Trailing whitespace/CRLF is trimmed. |
-| `write_enabled` | bool | `false` | Unlocks the write tier in the API client. Requires a distinct write token; every mutating `/stonyperms` subcommand needs it. |
+| `write_enabled` | bool | `false` | Bridge mode only: unlocks the write tier in the API client. Requires a distinct write token; every mutating `/stonyperms` subcommand needs it. Standalone mode ignores this key and writes directly to the local store. |
 | `write_token` | string | `""` | Inline write-tier token. Must differ from the read token. |
 | `write_token_file` | string | `""` | Path to a single-line write-token file, resolved like `token_file`. |
 | `connect_timeout_ms` | integer | `1500` | TCP/TLS connect timeout. Values below `250` are clamped to `250` by the transport. |
@@ -87,12 +87,12 @@ Metadata priorities are stored and honoured during evaluation.
 | `table_prefix` | string | `"stonyperms_"` | SQLite table prefix, matching Gate's `table_prefix` (`^[a-zA-Z0-9_]{0,32}$`). Unused when `storage_type = "json"`. |
 | `default_group` | string | `"default"` | Fallback group for users without a stored one. |
 | `primary_group_calculation` | string | `"stored"` | `stored`, `parents-by-weight`, or `all-parents-by-weight`, matching `spec/SPEC.md` section 6.3. |
-| `stack.prefix_enabled` | bool | `true` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
+| `stack.prefix_enabled` | bool | `false` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
 | `stack.prefix_start_spacer` | string | `""` | Text before the first prefix. |
-| `stack.prefix_mid_spacer` | string | `""` | Text between prefixes. |
+| `stack.prefix_mid_spacer` | string | `" "` | Text between prefixes. |
 | `stack.prefix_end_spacer` | string | `""` | Text after the last prefix. |
-| `stack.suffix_enabled` | bool | `true` | Enable stacked suffixes. |
-| `stack.suffix_start_spacer` | string | `" "` | Text before the first suffix. |
+| `stack.suffix_enabled` | bool | `false` | Enable stacked suffixes. |
+| `stack.suffix_start_spacer` | string | `""` | Text before the first suffix. |
 | `stack.suffix_mid_spacer` | string | `" "` | Text between suffixes. |
 | `stack.suffix_end_spacer` | string | `""` | Text after the last suffix. |
 | `stack.deduplicate` | bool | `true` | Drop identical affix values, keeping the first occurrence. |
@@ -273,11 +273,14 @@ snapshot TTL `>= 5`.
   component cannot chmod them; that is the operator's job.
 - Use **different** tokens for read and write. Configuration validation rejects
   equality, and Gate rejects a write call signed with the read token.
-- Keep `write_enabled = false` unless a write path is actually needed. Writes are
-  opt-in and default off, and enabling them opens the command tree without opening
-  it to everyone: a non-operator player must also hold `stonyperms-pumpkin:write` or
-  `stonyperms-pumpkin:admin`, because `require_write_node` defaults to `true`. Both
-  gates have to be open; operators pass via break-glass.
+- In bridge mode keep `api.write_enabled = false` unless a write path is actually
+  needed. Writes are opt-in and default off, and enabling them opens the command tree
+  without opening it to everyone: a non-operator player must also hold
+  `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`, because
+  `require_write_node` defaults to `true`. Both gates have to be open; operators pass
+  via break-glass. Standalone writes are local and always available (there is no
+  standalone read-only toggle yet), so rely on `require_write_node` and the node
+  grants to control players.
 - Gate traffic is bearer-authenticated but not encrypted unless `base_url` uses
   `https://`. On a single host, bind Gate's API to loopback rather than exposing
   plaintext HTTP on a public interface.

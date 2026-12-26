@@ -62,8 +62,9 @@ allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
    <pumpkin>/plugins/data/stonyperms-pumpkin/config.toml
    ```
 
-3. Provision a Gate read token (see below), point `config.toml` at it, and
-   restart. On success the server log contains:
+3. Fresh installs default to `mode = "standalone"` and need no token. If you are
+   connecting to Gate or Velocity in `mode = "bridge"`, provision a read token (see
+   below), point `config.toml` at it, and restart. On success the server log contains:
 
    ```text
    StonyPerms Pumpkin adapter loaded

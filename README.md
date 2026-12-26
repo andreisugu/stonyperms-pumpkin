@@ -254,11 +254,13 @@ for mutating subcommands:
 /stonyperms track <list|name> ...                      info|create|delete|set
 ```
 
-Writes need `api.write_enabled` plus a write token distinct from the read token.
-Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`) are
-accepted wherever the Paper / Folia and Fabric / Quilt bridge accepts them. Parent links store expiry in
-both modes; the temporary permission, metadata, and affix verbs are still refused
-because the typed write client cannot express their duration, as described above.
+In bridge mode, writes need `api.write_enabled` plus a write token distinct from the
+read token. In standalone mode writes go directly to the local store; non-operator
+players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` (operators
+pass). Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`)
+are accepted wherever the Paper / Folia and Fabric / Quilt bridge accepts them.
+Parent links, permission nodes, metadata, and affixes all store expiry in standalone
+mode.
 
 ## Parity summary
 
@@ -271,7 +273,8 @@ because the typed write client cannot express their duration, as described above
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
-| Editor / tree sessions, audit log, chat output | Yes in bridge mode; `Unsupported` standalone | Yes |
+| Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes in bridge mode; `Unsupported` standalone | Yes |
+| Audit log and chat/display formatting | Yes in both modes | Yes |
 | Live SSE updates (`/v1/events`) | Yes, as a bounded poll: one request per `api.sse_poll_seconds`, body dropped after at most 250 ms, off by default — 0.55-1.1 s propagation at a 1 s poll against 28-29 s for polling alone. A held body stalls this plugin's dispatch, so the polling form is deliberate — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone SQL, web viewer, placeholders | No | Yes (SQL, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |

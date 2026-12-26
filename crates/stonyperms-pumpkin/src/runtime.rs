@@ -550,7 +550,11 @@ impl Runtime {
     /// Refreshes every online player, grouped by context set.
     pub async fn refresh_all(&self, server: &Server) -> stonyperms_core::Result<usize> {
         let Backend::Bridge(client) = &self.backend else {
-            return Ok(0);
+            let players = server.get_all_players();
+            for player in &players {
+                self.update_display_name(player);
+            }
+            return Ok(players.len());
         };
         let mut groups: BTreeMap<String, (BTreeMap<String, String>, Vec<Uuid>)> = BTreeMap::new();
         for player in server.get_all_players() {
@@ -994,10 +998,7 @@ impl Runtime {
     pub async fn reload(&self, actor: Option<&str>) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client.reload(actor).await.map(mutation),
-            Backend::Standalone(local) => Ok(MutationResponse {
-                revision: local.revision().revision,
-                replayed: false,
-            }),
+            Backend::Standalone(local) => local.reload_from_storage(actor),
         }
     }
 
