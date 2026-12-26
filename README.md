@@ -34,7 +34,7 @@
 
 ## 🚀 Quick Start
 
-Get StonyPerms running on **PumpkinMC `0.3.1+`** in 4 steps:
+Get StonyPerms running on **PumpkinMC `0.3.1+`** in 3 steps:
 
 1. **Download the `.wasm` plugin**
    Grab `stonyperms-pumpkin-<version>.wasm` from [Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) and drop it into `<pumpkin>/plugins/`.
@@ -45,13 +45,10 @@ Get StonyPerms running on **PumpkinMC `0.3.1+`** in 4 steps:
    [plugins.overrides."stonyperms-pumpkin"]
    allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
    ```
-3. **Start Pumpkin once & pick your mode**
-   First boot creates `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml`. It defaults to `mode = "bridge"` (which requires a token), so pick one and restart:
-   - **Single server (no proxy):** change `mode = "standalone"` in `config.toml` and restart.
-   - **Behind Gate or Velocity:** leave `mode = "bridge"`, set `server_name`, `api.base_url`, and `api.token_file` (pointing to your hub's read token, or set env var `STONYPERMS_PUMPKIN_TOKEN`), then restart.
-4. **Check it works**
-   Look for `StonyPerms Pumpkin adapter loaded` in the logs and run `/stonyperms status` in console.
+3. **Start Pumpkin & verify**
+   First boot creates `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` in **`standalone`** mode (local JSON storage) — ready right away. Look for `StonyPerms Pumpkin adapter loaded` in the logs and run `/stonyperms status` in console.
    *(Note: Pumpkin always uses `/stonyperms`, never `/sp`. Operators at permission level 3–4 have automatic admin access.)*
+- **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `api.base_url`, and `api.token_file` (pointing to your hub's read token, or set env var `STONYPERMS_PUMPKIN_TOKEN`), and restart.
 
 > Looking for **Gate**, **Velocity**, **Paper / Folia**, **Fabric / Quilt**, or **NeoForge**? See [`stonyperms-gate` Quick Start](https://github.com/andreisugu/stonyperms-gate#-quick-start) or [`stonyperms-java` Quick Start](https://github.com/andreisugu/stonyperms-java#-quick-start).
 

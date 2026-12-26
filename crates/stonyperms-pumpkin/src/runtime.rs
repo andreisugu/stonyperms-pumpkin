@@ -1862,6 +1862,7 @@ mod tests {
 
     fn config(fail_closed: bool, use_stale: bool) -> Config {
         let mut config = Config::with_defaults();
+        config.mode = Mode::Bridge;
         config.bridge.fail_closed = fail_closed;
         config.bridge.use_stale_on_error = use_stale;
         config

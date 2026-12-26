@@ -355,10 +355,14 @@ impl Config {
     }
 
     /// Returns a configuration with the Pumpkin defaults populated.
+    ///
+    /// Fresh installs default to `Mode::Standalone` so the plugin loads cleanly without
+    /// a proxy hub or API token; existing config files that omit `mode` still deserialize
+    /// `Mode::default()` (`Mode::Bridge`) for backwards compatibility.
     #[must_use]
     pub fn with_defaults() -> Self {
         Self {
-            mode: Mode::Bridge,
+            mode: Mode::Standalone,
             server_name: "pumpkin".to_owned(),
             api: ApiConfig::default(),
             bridge: BridgeSettings::default(),
@@ -689,13 +693,30 @@ mod tests {
         .unwrap_or_default();
 
         assert!(config.validate().is_ok());
+        assert_eq!(config.mode, Mode::Bridge);
         assert!(!config.api.sse_enabled);
         assert_eq!(config.api.sse_poll_seconds, 5);
     }
 
     #[test]
+    fn ensure_file_creates_standalone_config_that_loads_without_tokens()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+
+        let cfg = Config::ensure_file(&path)?;
+        assert_eq!(cfg.mode, Mode::Standalone);
+        assert_eq!(cfg.server_name, "pumpkin");
+        assert!(path.exists());
+        let written = std::fs::read_to_string(&path)?;
+        assert!(written.contains("mode = \"standalone\""));
+        Ok(())
+    }
+
+    #[test]
     fn rejects_write_without_distinct_token() {
         let mut config = Config::with_defaults();
+        config.mode = Mode::Bridge;
         config.api.token = "0123456789abcdef".to_owned();
         config.api.write_enabled = true;
         config.api.write_token = "0123456789abcdef".to_owned();
@@ -994,14 +1015,17 @@ allowed_plugins = ["speedcontrol"]
 
         // Short token & token with whitespace/CRLF control characters
         let mut short_tok = Config::with_defaults();
+        short_tok.mode = Mode::Bridge;
         short_tok.api.token = "too-short".to_owned();
         assert!(short_tok.validate().is_err());
 
         let mut crlf_tok = Config::with_defaults();
+        crlf_tok.mode = Mode::Bridge;
         crlf_tok.api.token = "0123456789abcdef\r\nX-Inject: 1".to_owned();
         assert!(crlf_tok.validate().is_err());
 
         let mut space_tok = Config::with_defaults();
+        space_tok.mode = Mode::Bridge;
         space_tok.api.token = "0123456789 abcdef".to_owned();
         assert!(space_tok.validate().is_err());
         Ok(())

@@ -98,8 +98,8 @@ cat > "$STAGE/pumpkin.md" <<EOF
 
 | Mode | Best For | Storage / Source of Truth |
 | :--- | :--- | :--- |
-| **\`bridge\`** *(default)* | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Fetches evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
-| **\`standalone\`** | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms_pumpkin-sqlite.wasm\` artifact) |
+| **\`standalone\`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms_pumpkin-sqlite.wasm\` artifact) |
+| **\`bridge\`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Fetches evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
 
 ---
 

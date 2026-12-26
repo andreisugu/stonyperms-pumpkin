@@ -109,6 +109,7 @@ fn client(responses: Vec<HttpResponse>) -> (Arc<MockTransport>, StonyPermsClient
 
 fn config() -> Config {
     let mut config = Config::with_defaults();
+    config.mode = stonyperms_core::config::Mode::Bridge;
     config.api.base_url = BASE_URL.to_owned();
     config.api.token = READ_TOKEN.to_owned();
     config.bridge.default_actor = "pumpkin".to_owned();

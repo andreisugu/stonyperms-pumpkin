@@ -23,7 +23,7 @@ Behaviour worth knowing before reading the tables:
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `mode` | string | `"bridge"` | `bridge` evaluates snapshots served by Gate or Velocity. `standalone` evaluates locally against JSON or SQLite storage under `[standalone]`. |
+| `mode` | string | `"standalone"` | `standalone` (default on fresh installs) evaluates locally against JSON or SQLite storage under `[standalone]`. `bridge` evaluates snapshots served by Gate or Velocity. Existing configs that omit `mode` keep `bridge` for backwards compatibility. |
 | `server_name` | string | `"pumpkin"` | Backend name sent as the `server` context and shown by `/stonyperms status`. Must not be empty. Use the same value as the backend name in the Gate network. |
 
 ## `[api]`
