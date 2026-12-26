@@ -357,16 +357,16 @@ pub fn expand_shorthand(pattern: &str) -> Vec<String> {
 }
 
 fn find_first_group(value: &str) -> Option<(usize, usize)> {
-    let chars: Vec<char> = value.chars().collect();
-    for (index, ch) in chars.iter().enumerate() {
+    for (start, ch) in value.char_indices() {
         let close = match ch {
             '{' => '}',
             '(' => ')',
             _ => continue,
         };
-        for (offset, candidate) in chars[index + 1..].iter().enumerate() {
-            if *candidate == close {
-                return Some((index, index + 1 + offset));
+        let rest_start = start + ch.len_utf8();
+        for (rel, candidate) in value[rest_start..].char_indices() {
+            if candidate == close {
+                return Some((start, rest_start + rel));
             }
         }
     }
@@ -382,7 +382,7 @@ fn expand_segment(inner: &str) -> Vec<String> {
             && start >= 0
             && end >= 0
         {
-            let step = if end >= start { 1 } else { -1 };
+            let step: i64 = if end >= start { 1 } else { -1 };
             let mut values = Vec::new();
             let mut value = start;
             loop {
@@ -390,7 +390,10 @@ fn expand_segment(inner: &str) -> Vec<String> {
                 if value == end || values.len() >= MAX_SHORTHAND_EXPANSIONS {
                     break;
                 }
-                value += step;
+                let Some(next) = value.checked_add(step) else {
+                    break;
+                };
+                value = next;
             }
             return values;
         }
@@ -721,5 +724,26 @@ mod tests {
         };
         assert!(node.matches_permission("anything.at.all"));
         assert_eq!(node.evaluate_match("anything").specificity, 1);
+    }
+
+    #[test]
+    fn shorthand_ranges_handle_max_i64_and_utf8_prefixes_without_overflow_or_panic() {
+        let max_range = expand_shorthand("homes.{9223372036854775805-9223372036854775807}");
+        assert_eq!(
+            max_range,
+            vec![
+                "homes.9223372036854775805".to_owned(),
+                "homes.9223372036854775806".to_owned(),
+                "homes.9223372036854775807".to_owned(),
+            ]
+        );
+
+        let huge_range = expand_shorthand("homes.{0-2147483647}");
+        assert_eq!(huge_range.len(), 128);
+        assert_eq!(huge_range.first().map(String::as_str), Some("homes.0"));
+        assert_eq!(huge_range.last().map(String::as_str), Some("homes.127"));
+
+        let utf8 = expand_shorthand("café.{a,b}");
+        assert_eq!(utf8, vec!["café.a".to_owned(), "café.b".to_owned()]);
     }
 }
