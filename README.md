@@ -227,7 +227,8 @@ host. Run Gate with that backend and use `mode = "bridge"` instead.
 
 ## Commands
 
-Both modes register `/stonyperms` only; neither claims `/sp`. The tree is gated on
+Bridge mode registers `/stonyperms` only so Gate keeps `/sp`; standalone mode also
+answers `/sp` as an alias, matching Gate and Java standalone. The tree is gated on
 the `stonyperms-pumpkin:admin` node; operators at permission level 3 or 4 always pass
 as a break-glass fallback, and `stonyperms-pumpkin:admin` also implies write.
 Non-operator players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`
@@ -255,9 +256,9 @@ for mutating subcommands:
 ```
 
 In bridge mode, writes need `api.write_enabled` plus a write token distinct from the
-read token. In standalone mode writes go directly to the local store; non-operator
-players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` (operators
-pass). Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`)
+read token. In standalone mode writes go directly to the local store and can be
+disabled with `standalone.write_enabled = false`; non-operator players need
+`stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` (operators pass). Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`)
 are accepted wherever the Paper / Folia and Fabric / Quilt bridge accepts them.
 Parent links, permission nodes, metadata, and affixes all store expiry in standalone
 mode.
@@ -269,7 +270,7 @@ mode.
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |
 | `/stonyperms` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
-| Write tier | Yes, `api.write_enabled` plus a `stonyperms-pumpkin:write`/`admin` node (operators pass) | Yes, plus a `stonyperms.write` node |
+| Write tier | Yes; bridge `api.write_enabled` + token, standalone `standalone.write_enabled`, plus `stonyperms-pumpkin:write`/`admin` (operators pass) | Yes, plus a `stonyperms.write` node |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |

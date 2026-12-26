@@ -292,12 +292,14 @@ evidence = [
 [[claims]]
 id = "sp-command"
 capability = "`/sp` command"
-pumpkin = "Never claimed"
-siblings = "Never claimed in bridge mode"
+pumpkin = "Standalone: `/sp` alias; bridge: never claimed (Gate keeps `/sp`)"
+siblings = "Never claimed in bridge mode; standalone Gate/Java answer `/sp`"
 status = "parity"
 assessment = "Yes"
 evidence = [
     "file:crates/stonyperms-pumpkin/src/lib.rs",
+    "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
+    "test:standalone_claims_sp_alias_but_bridge_does_not",
 ]
 
 [[claims]]
@@ -329,15 +331,16 @@ evidence = [
 [[claims]]
 id = "write-tier"
 capability = "Write tier"
-pumpkin = "Full; `api.write_enabled` plus a distinct write token; `stonyperms-pumpkin:write` or `admin` is required by default (operators pass)"
+pumpkin = "Full; bridge uses `api.write_enabled` plus a distinct write token, standalone uses `standalone.write_enabled`; `stonyperms-pumpkin:write` or `admin` is required by default (operators pass)"
 siblings = "`stonyperms.write` plus `write.enabled`"
 status = "parity"
 assessment = "Yes"
-note = "— non-operator players must hold the write or admin node, as in both siblings, where admin implies write and operators bypass (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three"
+note = "— non-operator players must hold the write or admin node, as in both siblings, where admin implies write and operators bypass (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three. Standalone can be made read-only with `standalone.write_enabled = false`"
 evidence = [
     "file:crates/stonyperms-core/src/config.rs",
     "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
     "test:write_gate_accepts_write_admin_and_veto_only_when_required_is_off",
+    "test:standalone_write_toggle_controls_runtime_write_enabled",
     "test:rejects_write_without_distinct_token",
     "test:writes_fail_closed_before_the_transport",
     "test:write_enabled_requires_flag_and_token",

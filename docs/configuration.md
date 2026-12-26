@@ -87,6 +87,7 @@ Metadata priorities are stored and honoured during evaluation.
 | `table_prefix` | string | `"stonyperms_"` | SQLite table prefix, matching Gate's `table_prefix` (`^[a-zA-Z0-9_]{0,32}$`). Unused when `storage_type = "json"`. |
 | `default_group` | string | `"default"` | Fallback group for users without a stored one. |
 | `primary_group_calculation` | string | `"stored"` | `stored`, `parents-by-weight`, or `all-parents-by-weight`, matching `spec/SPEC.md` section 6.3. |
+| `write_enabled` | bool | `true` | Accept local writes in standalone mode. Set to `false` for a read-only standalone server; bridge mode uses `api.write_enabled` instead. |
 | `stack.prefix_enabled` | bool | `false` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
 | `stack.prefix_start_spacer` | string | `""` | Text before the first prefix. |
 | `stack.prefix_mid_spacer` | string | `" "` | Text between prefixes. |
@@ -231,7 +232,7 @@ Worth knowing before enabling it:
 | Evaluation | Hub pre-evaluates; the adapter only resolves within the snapshot | Local engine mirroring `spec/SPEC.md` |
 | Network | Required; failures fall back to cache or Pumpkin defaults | None |
 | Read token | Required (16+ characters) | Unused |
-| Write token | Optional (`api.write_enabled = true`) | Unused (local writes enabled directly) |
+| Write token | Optional (`api.write_enabled = true`) | Unused; `standalone.write_enabled` gates local writes |
 | Plugin load | Succeeds | Succeeds |
 
 ## Credential resolution order
@@ -278,9 +279,9 @@ snapshot TTL `>= 5`.
   without opening it to everyone: a non-operator player must also hold
   `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`, because
   `require_write_node` defaults to `true`. Both gates have to be open; operators pass
-  via break-glass. Standalone writes are local and always available (there is no
-  standalone read-only toggle yet), so rely on `require_write_node` and the node
-  grants to control players.
+  via break-glass. In standalone mode use `standalone.write_enabled = false` for a
+  read-only server; when enabled, `require_write_node` and the node grants still
+  control players.
 - Gate traffic is bearer-authenticated but not encrypted unless `base_url` uses
   `https://`. On a single host, bind Gate's API to loopback rather than exposing
   plaintext HTTP on a public interface.

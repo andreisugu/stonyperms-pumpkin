@@ -74,8 +74,13 @@ impl Ctx<'_> {
     /// write token below the API minimum, can never reach the API with an unchecked write.
     pub(crate) fn allow_write(&self) -> bool {
         if !self.runtime.write_enabled() {
+            let reason = if self.runtime.is_standalone() {
+                "standalone.write_enabled=false"
+            } else {
+                "api.write_enabled=false or missing write token"
+            };
             self.send(format_args!(
-                "{}StonyPerms writes are disabled on this server (write.enabled=false).",
+                "{}StonyPerms writes are disabled on this server ({reason}).",
                 format::ERROR
             ));
             return false;
@@ -634,9 +639,24 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
 }
 
 /// Builds the `/stonyperms` command tree.
+/// Returns the primary name and aliases for this mode.
+///
+/// Bridge mode must not claim `/sp` because Gate owns it; standalone has no Gate
+/// and mirrors the Java standalone adapters by also answering `/sp`.
+fn command_names(standalone: bool) -> Vec<String> {
+    if standalone {
+        vec!["stonyperms".to_owned(), "sp".to_owned()]
+    } else {
+        crate::COMMAND_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+}
+
 #[must_use]
 pub fn build(runtime: Arc<Runtime>) -> Command {
-    let names = crate::COMMAND_NAMES.map(str::to_owned);
+    let names = command_names(runtime.is_standalone());
     let mut command = Command::new(&names, "StonyPerms status, lookups, and administration")
         .execute(SubCommand {
             runtime: runtime.clone(),
@@ -828,5 +848,10 @@ mod tests {
         assert!(write_allowed(Tri::Undefined, Tri::Undefined, false));
         assert!(!write_allowed(Tri::False, Tri::Undefined, false));
         assert!(write_allowed(Tri::False, Tri::True, false));
+    }
+    #[test]
+    fn standalone_claims_sp_alias_but_bridge_does_not() {
+        assert_eq!(command_names(true), vec!["stonyperms", "sp"]);
+        assert_eq!(command_names(false), vec!["stonyperms"]);
     }
 }

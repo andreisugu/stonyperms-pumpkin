@@ -258,7 +258,7 @@ impl Runtime {
     pub fn write_enabled(&self) -> bool {
         match &self.backend {
             Backend::Bridge(client) => client.write_enabled(),
-            Backend::Standalone(_) => true,
+            Backend::Standalone(_) => self.config.standalone.write_enabled,
         }
     }
 
@@ -894,7 +894,13 @@ impl Runtime {
     pub async fn health(&self) -> stonyperms_core::Result<Health> {
         match &self.backend {
             Backend::Bridge(client) => client.health().await,
-            Backend::Standalone(local) => Ok(local.health()),
+            Backend::Standalone(local) => Ok(Health {
+                status: "ok".to_owned(),
+                schema_version: 1,
+                revision: local.revision().revision,
+                write_enabled: self.config.standalone.write_enabled,
+                sse_enabled: false,
+            }),
         }
     }
 
@@ -2012,6 +2018,33 @@ mod tests {
         match found {
             Ok(response) => response.user,
             Err(_) => unreachable!("the record was just asserted to resolve"),
+        }
+    }
+
+    #[test]
+    fn standalone_write_toggle_controls_runtime_write_enabled() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let mut config = config(false, true);
+        config.mode = Mode::Standalone;
+        config.standalone.write_enabled = false;
+        let runtime = Runtime::standalone(config, directory);
+        assert!(
+            runtime.is_ok(),
+            "standalone runtime failed: {:?}",
+            runtime.as_ref().err()
+        );
+        let Ok(runtime) = runtime else {
+            return;
+        };
+        assert!(!runtime.write_enabled());
+        let health = block_on(runtime.health());
+        assert!(
+            health.is_ok(),
+            "standalone health failed: {:?}",
+            health.as_ref().err()
+        );
+        if let Ok(health) = health {
+            assert!(!health.write_enabled);
         }
     }
 

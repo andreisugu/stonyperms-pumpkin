@@ -280,6 +280,8 @@ pub struct StandaloneConfig {
     pub default_group: String,
     /// `stored`, `parents-by-weight`, or `all-parents-by-weight`.
     pub primary_group_calculation: String,
+    /// Whether standalone writes are accepted. Set false for read-only standalone.
+    pub write_enabled: bool,
     /// Prefix/suffix stacking.
     pub stack: StackConfig,
 }
@@ -294,6 +296,7 @@ impl Default for StandaloneConfig {
             database: StandaloneDatabaseConfig::default(),
             default_group: "default".to_owned(),
             primary_group_calculation: "stored".to_owned(),
+            write_enabled: true,
             stack: StackConfig::default(),
         }
     }
@@ -397,6 +400,8 @@ storage_dir = "data"
 default_group = "default"
 # Primary group calculation: "stored", "parents-by-weight", or "all-parents-by-weight".
 primary_group_calculation = "stored"
+# Set write_enabled = false to make standalone mode read-only.
+write_enabled = true
 
 [standalone.database]
 file = "stonyperms.db"
@@ -1358,6 +1363,11 @@ enabled = true
             assert_eq!(parsed.standalone.stack, defaults.standalone.stack);
             assert!(!defaults.standalone.stack.prefix_enabled);
             assert!(!defaults.standalone.stack.suffix_enabled);
+            assert!(defaults.standalone.write_enabled);
+            assert_eq!(
+                parsed.standalone.write_enabled,
+                defaults.standalone.write_enabled
+            );
         }
     }
 }
