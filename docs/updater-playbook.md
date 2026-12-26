@@ -387,17 +387,21 @@ Paper/Folia/Quilt/NeoForge/Pumpkin major updates. Every check is a real runnable
    - For Pumpkin, co-load a second real WASM component alongside `stonyperms_pumpkin.wasm` when
      verifying major host/WIT bumps.
 
-3. **State-Migration & Mixed-Version Rolling-Upgrade Verification (Mandatory when touching storage,
-   config versions, HTTP/SSE contracts, or cutting a release):**
-   - **Existing-state migration:** Seed a SQLite/JSON store + config with the **previous release**
-     artifact (downloaded from the latest GitHub Release tag), stop it cleanly, replace ONLY the
-     StonyPerms binary/jar with the **new build**, boot it against the existing data/config
-     directory, and verify clean config auto-migration, zero schema errors, and 100% preserved
-     users/groups/nodes/tracks/audit logs.
-   - **Rolling network upgrade:** Boot the **new** Gate/Velocity hub alongside the **previous
-     release** Paper/Fabric/NeoForge/Pumpkin backend jar/wasm (and vice versa) and verify HTTP
-     snapshot fetch, `ETag`, SSE invalidation, and write-back continue working without lockstep
-     downtime.
+3. **State-Migration & Mixed-Version Rolling-Upgrade Verification (built into `upgrade-verify.sh`;
+   mandatory when touching storage, config versions, HTTP/SSE contracts, or cutting a release):**
+   ```bash
+   ../stonyperms-java/scripts/upgrade-verify.sh --build                  # upgrades from latest GitHub release
+   ../stonyperms-java/scripts/upgrade-verify.sh --from-tag v0.5.0        # pin a specific baseline release
+   ```
+   - Downloads the previous GitHub Release jars + verifies their `SHA256SUMS`.
+   - **Rolling Direction 1:** Boots the previous-release Velocity hub alongside the new `HEAD` Paper
+     backend, verifying SSE connect and live write-back.
+   - **In-place SQLite/config migration:** Stops the previous-release hub, swaps ONLY the Velocity jar
+     to `HEAD` against the existing SQLite DB & config, and verifies zero errors plus 100% preserved
+     groups, wildcards, negation, contexts, prefixes, tracks, users, and audit logs.
+   - **Rolling Direction 2:** Boots the previous-release Paper backend alongside the upgraded `HEAD`
+     Velocity hub, verifying SSE connect, live write-back, group sync, and a live MC `26.4.1` bot
+     login/chat/clickable-editor check.
 
 ### Tier 4 — Local Real-Client Visual & Browser Verification (Mandatory for Chat/Tablist/UI/Forwarding Changes)
 When touching display formatting (hex colors, prefixes/suffixes, tablist, clickable chat components),
@@ -406,23 +410,29 @@ rendered verification suites locally (zero manual launching needed):
 
 1. **Real Minecraft client visual & live-session suite (`horizon-verify.sh` via Horizon `--offscreen`):**
    ```bash
-   ../stonyperms-java/scripts/horizon-verify.sh --screenshots /tmp/sp-horizon-shots all   # or paper / fabric / pumpkin
+   ../stonyperms-java/scripts/horizon-verify.sh --build --screenshots /tmp/sp-horizon-shots all
+   # or subset: paper | switch | web | fabric | neoforge | folia | pumpkin
    ```
    - Drives a real `horizon-client --offscreen` instance via `horizon-ctl` across Velocity modern
-     forwarding → Paper, Fabric, and PumpkinMC.
+     forwarding → Paper (including live `/server survival` context switching between two backends),
+     Fabric, NeoForge, Folia (auto-activates when Folia matches `PAPER_MC_VER`), and PumpkinMC.
    - Verifies mid-session rank grants without relogging (denied → live Brigadier resync → allowed),
      24-bit `&#RRGGBB` hex + Unicode/special-char rendering in chat and tablist, clickable editor URL
-     components, exact-second temporary permission expiry, live Nether world-context swaps
-     (`world=world_nether`), and PumpkinMC `TextComponent` formatting, producing PNG screenshots you
-     can visually inspect.
+     components, unbroken **Browser UI → Velocity SQLite → SSE → Paper → Horizon** live-save E2E,
+     exact-second temporary permission expiry, live Nether world-context swaps (`world=world_nether`),
+     and PumpkinMC `TextComponent` formatting, producing inspectable PNG screenshots.
 
-2. **StonyPermsWeb headless Chromium browser smoke (`web-smoke.mjs`):**
+2. **StonyPermsWeb headless Chromium interactive E2E smoke (`web-smoke.mjs`):**
    ```bash
    node ../stonyperms-gate/scripts/web-smoke.mjs --screenshots /tmp/sp-horizon-shots
+   # or against a live Gate/Velocity hub session:
+   node ../stonyperms-gate/scripts/web-smoke.mjs --url http://127.0.0.1:8737 --session <token>
    ```
-   - Zero-dependency Node CDP check against local headless Chromium verifying desktop (`1440×900`)
-     and mobile (`390×844`) layout, zero uncaught JS exceptions, zero console errors, zero failed
-     asset requests, zero broken images, and zero clipped mobile navbar controls.
+   - Zero-dependency Node CDP check against local headless Chromium verifying interactive navigation
+     (`Home`, `Wiki`, `Verbose Viewer` demo, `Permission Tree` demo), live editor group select → add
+     permission → click Save → `POST /v1/editor/sessions/<token>/save` confirmation, desktop
+     (`1440×900`) and mobile (`390×844`) layout, zero JS exceptions, zero console errors, zero failed
+     assets, zero broken images, and zero clipped mobile navbar controls.
 
 ---
 
