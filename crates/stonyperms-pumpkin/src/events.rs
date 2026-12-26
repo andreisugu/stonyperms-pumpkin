@@ -103,7 +103,7 @@ pub struct ChatFormat {
 }
 
 impl EventHandler<PlayerChatEvent> for ChatFormat {
-    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerChatEvent>) {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerChatEvent>) {
         let config = self.runtime.config();
         if !config.chat.enabled {
             return;
@@ -111,6 +111,9 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         let Ok(mut chat) = event.get() else {
             return;
         };
+        if chat.cancelled {
+            return;
+        }
         let uuid = uuid_of(&chat.player);
         let contexts = self.runtime.contexts_for(&chat.player);
         let Some((prefix, suffix)) = self.runtime.cached_affixes(uuid, &contexts) else {
@@ -118,10 +121,32 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         };
         let name = chat.player.get_name();
         let message = chat.message.clone();
-        // The host re-broadcasts `message` as written, so the formatted line replaces it wholesale.
-        // Only trusted format/prefix/suffix segments translate `&` codes; player text stays verbatim.
-        chat.message = crate::chat::format_chat_line(config, &prefix, &name, &suffix, &message);
+        let (before, after) = crate::chat::split_chat_parts(config, &prefix, &name, &suffix);
+
+        // Cancel Pumpkin's default `<player> message` plain-text broadcast (which does not parse
+        // legacy `§`/`&` codes and would duplicate the sender name) and send a styled
+        // TextComponent directly to recipients. Untrusted player text is appended via
+        // `TextComponent::text` so players cannot inject color codes.
+        let recipients = std::mem::take(&mut chat.recipients);
+        chat.cancelled = true;
         let _ = event.set(chat);
+
+        let targets = if recipients.is_empty() {
+            server.get_all_players()
+        } else {
+            recipients
+        };
+        for recipient in targets {
+            let mut line =
+                pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&before, '&')
+                    .add_child(pumpkin_plugin_api::TextComponent::text(&message));
+            if !after.is_empty() {
+                line = line.add_child(
+                    pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&after, '&'),
+                );
+            }
+            recipient.send_system_message(line, false);
+        }
     }
 }
 

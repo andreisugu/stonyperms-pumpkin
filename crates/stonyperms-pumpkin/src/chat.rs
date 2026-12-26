@@ -15,9 +15,38 @@ const SUFFIX: &str = "{suffix}";
 /// Placeholder replaced by the chat message.
 const MESSAGE: &str = "{message}";
 
+/// Splits a chat template around `{message}` into `(before, after)` trusted segments with
+/// `{prefix}`, `{name}`, and `{suffix}` substituted (leaving `&` legacy color codes ready for
+/// `TextComponent::from_legacy_string_with_code`). Untrusted player text is kept separate so
+/// players can never inject formatting codes or placeholder tokens.
+#[must_use]
+pub(crate) fn split_chat_parts(
+    config: &Config,
+    prefix: &str,
+    name: &str,
+    suffix: &str,
+) -> (String, String) {
+    let format = config.chat.format.as_str();
+    let template = if format.contains(MESSAGE) {
+        format.to_owned()
+    } else if format.ends_with(char::is_whitespace) {
+        format!("{format}{MESSAGE}")
+    } else {
+        format!("{format} {MESSAGE}")
+    };
+    let (raw_before, raw_after) = template.split_once(MESSAGE).unwrap_or((&template, ""));
+    let subst = |s: &str| {
+        s.replace(PREFIX, prefix)
+            .replace(SUFFIX, suffix)
+            .replace(NAME, name)
+    };
+    (subst(raw_before), subst(raw_after))
+}
+
 /// Renders a chat line with legacy `&` codes translated ONLY in trusted format/prefix/suffix
 /// segments — untrusted player chat text is inserted verbatim so players cannot inject color or
 /// formatting codes (`§`) into global chat.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn format_chat_line(
     config: &Config,
@@ -93,6 +122,7 @@ pub(crate) fn format_display_name(
 }
 
 /// Converts `&`-style legacy codes to section signs for raw chat strings.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn section_codes(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -184,5 +214,14 @@ mod tests {
             format_chat_line(&config, "&6&l[VIP] ", "Notch", "", "&4RED &kOBF"),
             "\u{00a7}6\u{00a7}l[VIP] Notch &4RED &kOBF"
         );
+    }
+
+    #[test]
+    fn split_chat_parts_preserves_trusted_format_and_isolates_message() {
+        let mut config = config();
+        config.chat.format = "{prefix}{name}{suffix}&r&7: &f{message}".to_owned();
+        let (before, after) = split_chat_parts(&config, "&6[VIP] ", "Notch", " &7*");
+        assert_eq!(before, "&6[VIP] Notch &7*&r&7: &f");
+        assert_eq!(after, "");
     }
 }

@@ -399,6 +399,31 @@ Paper/Folia/Quilt/NeoForge/Pumpkin major updates. Every check is a real runnable
      snapshot fetch, `ETag`, SSE invalidation, and write-back continue working without lockstep
      downtime.
 
+### Tier 4 — Local Real-Client Visual & Browser Verification (Mandatory for Chat/Tablist/UI/Forwarding Changes)
+When touching display formatting (hex colors, prefixes/suffixes, tablist, clickable chat components),
+proxy forwarding, Brigadier command sync, Pumpkin chat events, or `web/` UI assets, run both real
+rendered verification suites locally (zero manual launching needed):
+
+1. **Real Minecraft client visual & live-session suite (`horizon-verify.sh` via Horizon `--offscreen`):**
+   ```bash
+   ../stonyperms-java/scripts/horizon-verify.sh --screenshots /tmp/sp-horizon-shots all   # or paper / fabric / pumpkin
+   ```
+   - Drives a real `horizon-client --offscreen` instance via `horizon-ctl` across Velocity modern
+     forwarding → Paper, Fabric, and PumpkinMC.
+   - Verifies mid-session rank grants without relogging (denied → live Brigadier resync → allowed),
+     24-bit `&#RRGGBB` hex + Unicode/special-char rendering in chat and tablist, clickable editor URL
+     components, exact-second temporary permission expiry, live Nether world-context swaps
+     (`world=world_nether`), and PumpkinMC `TextComponent` formatting, producing PNG screenshots you
+     can visually inspect.
+
+2. **StonyPermsWeb headless Chromium browser smoke (`web-smoke.mjs`):**
+   ```bash
+   node ../stonyperms-gate/scripts/web-smoke.mjs --screenshots /tmp/sp-horizon-shots
+   ```
+   - Zero-dependency Node CDP check against local headless Chromium verifying desktop (`1440×900`)
+     and mobile (`390×844`) layout, zero uncaught JS exceptions, zero console errors, zero failed
+     asset requests, zero broken images, and zero clipped mobile navbar controls.
+
 ---
 
 ## 5. Failure-Handling & Rollback Discipline
@@ -498,10 +523,16 @@ these, and append new entries across all 3 repos whenever future upgrades uncove
 6. **Refresh Coalescing (`RefreshGate`):**
    If an SSE invalidation arrives while a refresh is already in flight, set `RETRY_REQUESTED` and
    re-run when the in-flight request finishes instead of dropping the invalidation.
-7. **Pumpkin Chat Formatting & SemVer Build Metadata:**
-   Translate legacy `&` color codes to `§` safely (`chat.rs` / `events.rs`). Everything after `+` in
-   Pumpkin tags (`0.3.1+26.4.1-26.70`) is SemVer build metadata, NOT a prerelease; only `-...` before
-   `+` (`0.1.0-dev+...`) is a prerelease. Pre-approve exact WASM SHA-256 in `permission_cache.json`.
+7. **Pumpkin Chat Formatting, Config Overrides & SemVer Build Metadata:**
+   Pumpkin's `PlayerChatEvent` wraps `chat.message` in `<Player> {message}` as plain text without
+   parsing `§`/`&`. To apply prefix/suffix colors cleanly without double-names or raw `§` codes,
+   `stonyperms-pumpkin` cancels `PlayerChatEvent` and sends a styled `TextComponent` built via
+   `TextComponent::from_legacy_string_with_code` + `add_child(TextComponent::text(&raw_message))`
+   (preventing player chat color injection). Everything after `+` in Pumpkin tags
+   (`0.3.1+26.4.1-26.70`) is SemVer build metadata, NOT a prerelease; only `-...` before `+`
+   (`0.1.0-dev+...`) is a prerelease. Pumpkin `0.3.1+` uses `pumpkin.toml`
+   (`[plugins]` `ask_permission_confirmation = false` + `[plugins.overrides."stonyperms-pumpkin"]`
+   `allowed_permissions = [...]`) for non-interactive headless permissions.
 8. **NeoForge Opt-In `IPermissionHandler`:**
    NeoForge defaults to `neoforge:default_handler` unless `permissionHandler = "stonyperms:handler"`
    is set in `config/neoforge-synced.toml`.
@@ -528,3 +559,14 @@ these, and append new entries across all 3 repos whenever future upgrades uncove
     `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports` (`packets.json`).
     In `live-smoke.sh`, `fetch_fill_jar` prefers `STABLE`/`DEFAULT` builds and falls back to latest
     only on prerelease MC lines.
+15. **Live Brigadier Resync & Velocity Proxy Command Routing:**
+    Paper must call `player.updateCommands()` on snapshot changes and `applyUnavailable` (matching
+    Fabric/NeoForge `sendCommands`), so players granted or revoked `/stonyperms` mid-session get
+    updated tab-completion without relogging. Through Velocity, `/stonyperms` hits the proxy hub
+    command; backend Paper commands are reachable via `/stonyperms:stonyperms`.
+16. **24-Bit Hex Colors (`&#RRGGBB`) & StonyPermsWeb Mobile Viewport Layout:**
+    Preserve `&#RRGGBB`/`§#RRGGBB` support across `DisplayFormat`, Paper (`LEGACY_HEX_SERIALIZER`),
+    Fabric (`FabricLegacyText`), and NeoForge (`NeoForgeLegacyText`) so hex prefixes/suffixes render
+    consistently in chat and tablist instead of leaking literal `#RRGGBB` text. Whenever touching
+    `web/`, run `node scripts/web-smoke.mjs` to catch JS exceptions, broken assets, and clipped
+    mobile navbar controls at `390×844`.
