@@ -135,7 +135,11 @@ cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$JAVA_DIR/scripts/check-famil
     fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-java"
 cmp -s "$GATE_DIR/scripts/check-family-parity.sh" "$PUMPKIN_DIR/scripts/check-family-parity.sh" ||
     fail "scripts/check-family-parity.sh differs between stonyperms-gate and stonyperms-pumpkin"
-printf '  AGENTS.md, docs/updater-playbook.md & parity scripts: OK\n'
+cmp -s "$GATE_DIR/scripts/generate-release-notes.sh" "$JAVA_DIR/scripts/generate-release-notes.sh" ||
+    fail "scripts/generate-release-notes.sh differs between stonyperms-gate and stonyperms-java"
+cmp -s "$GATE_DIR/scripts/generate-release-notes.sh" "$PUMPKIN_DIR/scripts/generate-release-notes.sh" ||
+    fail "scripts/generate-release-notes.sh differs between stonyperms-gate and stonyperms-pumpkin"
+printf '  AGENTS.md, docs/updater-playbook.md & shared scripts: OK\n'
 
 printf '=== 5. Upstream watcher unit tests & shellcheck ===\n'
 for repo_dir in "$GATE_DIR" "$JAVA_DIR" "$PUMPKIN_DIR"; do
@@ -172,8 +176,11 @@ for rel in ("web/wiki-data.js", "web/app.js", "web/index.html"):
             if m.group(1) not in slugs:
                 errors.append(f"{rel}: broken wiki link -> /wiki/{m.group(1)}")
 
-# 6b. Validate SEO, OpenGraph, theme, Dark Reader, and no hardcoded version in web/index.html
+# 6b. Validate SEO, OpenGraph, theme, Dark Reader, no hardcoded version & no false YAML storage claim in web/
 index_html = open(os.path.join(gate_dir, "web", "index.html"), encoding="utf-8").read()
+app_js = open(os.path.join(gate_dir, "web", "app.js"), encoding="utf-8").read()
+if "YAML/JSON storage" in app_js or "YAML/JSON storage" in index_html:
+    errors.append("web/ claims 'YAML/JSON storage', but StonyPerms has no YAML storage backend (JSON/SQLite/MySQL/PostgreSQL only)")
 for needle, label in (
     ('name="description"', "meta description"),
     ('property="og:title"', "og:title"),
@@ -206,11 +213,31 @@ for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("
         ("https://discord.gg/hMpK3QpXKn", "Discord invite"),
         ("Gate", "Gate hub mention"),
         ("Velocity", "Velocity hub mention"),
+        ("Migrating from LuckPerms", "LuckPerms migration section"),
+        ("Supported Versions Policy", "Supported Versions Policy callout"),
+        ("stonyperms-web-editor.png", "StonyPermsWeb Editor preview screenshot"),
     ):
         if needle not in readme:
             errors.append(f"{name}/README.md missing {label}")
     for m in re.finditer(r'go get\s+github\.com/andreisugu/stonyperms-gate@v[0-9]+\.[0-9]+\.[0-9]+', readme):
         errors.append(f"{name}/README.md hardcodes stale version pin '{m.group(0)}' (use @latest)")
+
+for sf_path in (
+    os.path.join(gate_dir, "docs/storefront/gate.md"),
+    os.path.join(java_dir, "docs/storefront/velocity.md"),
+    os.path.join(java_dir, "docs/storefront/paper.md"),
+    os.path.join(java_dir, "docs/storefront/fabric.md"),
+    os.path.join(java_dir, "docs/storefront/neoforge.md"),
+    os.path.join(pumpkin_dir, "docs/storefront/pumpkin.md"),
+):
+    sf_txt = open(sf_path, encoding="utf-8").read()
+    for needle, label in (
+        ("Migrating from LuckPerms", "LuckPerms migration section"),
+        ("Supported Versions Policy", "Supported Versions Policy note"),
+        ("stonyperms-web-editor.png", "StonyPermsWeb Editor preview"),
+    ):
+        if needle not in sf_txt:
+            errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} missing {label}")
 
 # 6e. Validate declarative GitHub repo metadata manifest
 meta_path = os.path.join(gate_dir, "docs", "family-metadata.json")

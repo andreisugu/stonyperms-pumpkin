@@ -77,7 +77,7 @@ format_subject() {
     fi
 }
 
-while IFS=$'\t' read -r full_sha short_sha subject; do
+while IFS=$'\t' read -r full_sha short_sha subject || [[ -n "${full_sha:-}" ]]; do
     [[ -n "${full_sha:-}" ]] || continue
     total_commits=$((total_commits + 1))
 
@@ -90,7 +90,7 @@ while IFS=$'\t' read -r full_sha short_sha subject; do
 
     lower=$(printf '%s' "$subject" | tr '[:upper:]' '[:lower:]')
     case "$lower" in
-        feat* | add\ * | support\ *)
+        feat* | add\ * | support\ * | implement\ * | enforce\ *)
             feat_lines+=("$bullet")
             ;;
         fix* | harden* | preserve* | prevent* | resolve*)
@@ -106,7 +106,7 @@ while IFS=$'\t' read -r full_sha short_sha subject; do
             maint_lines+=("$bullet")
             ;;
     esac
-done < <(git log --no-merges --pretty=format:'%H%x09%h%x09%s' "$RANGE" 2>/dev/null || true)
+done < <(git log --no-merges --pretty=tformat:'%H%x09%h%x09%s' "$RANGE" 2>/dev/null || true)
 
 emit_section() {
     local heading=$1

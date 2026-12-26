@@ -92,6 +92,16 @@ cat > "$STAGE/pumpkin.md" <<EOF
 
 **StonyPerms Pumpkin** is a WebAssembly permissions plugin (\`${WASM_TARGET}\`, smoke-tested on Pumpkin \`${PUMPKIN_HOST_VER}\` using v0.2 WIT / \`pumpkin-plugin-api ${PUMPKIN_API_VER}\`) for **[PumpkinMC](https://pumpkinmc.org/)**. Run it **standalone** with canonical JSON or SQLite storage, or connect it in **bridge mode** to **StonyPerms Gate** or **StonyPerms Velocity** over HTTP.
 
+[![StonyPermsWeb Editor](https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor.png)](https://stonyperms.192015145.xyz/editor?demo=1)
+
+---
+
+## Migrating from LuckPerms
+
+Export from LuckPerms (\`/lp export lp-migration\`), copy \`lp-migration.json.gz\` into \`plugins/data/stonyperms-pumpkin/exports/\`, and run \`/stonyperms import luckperms lp-migration.json.gz --replace\`. Groups, weights, prefixes/suffixes, contexts, regex \`r=\` nodes, temporary expiries, tracks, and users import natively, and \`/stonyperms\` mirrors LuckPerms' full CLI command tree.
+
+> **Supported Versions Policy:** StonyPerms intentionally targets the modern Minecraft era (**PumpkinMC ${PUMPKIN_HOST_VER}** on \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock, plus **Minecraft ${PUMPKIN_MC_JAVA}+ / Java 25+** on Java servers and Gate). No backports to legacy Minecraft \`1.8\`–\`1.21\` are planned.
+
 ---
 
 ## Two Operating Modes

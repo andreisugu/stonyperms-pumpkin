@@ -28,6 +28,16 @@
   <a href="#build">Build</a>
 </p>
 
+<a href="https://stonyperms.192015145.xyz/editor?demo=1">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor-light.png" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor.png" />
+    <img src="https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor.png" alt="StonyPermsWeb Permissions Editor — click to try the interactive demo" width="880" />
+  </picture>
+</a>
+<br />
+<sub><em><strong>StonyPermsWeb</strong> Editor (available via <code>/stonyperms editor</code> when bridged to Gate or Velocity) — <a href="https://stonyperms.192015145.xyz/editor?demo=1">launch interactive demo</a></em></sub>
+
 </div>
 
 ---
@@ -51,6 +61,24 @@ Get StonyPerms running on **PumpkinMC `0.3.1+`** in 3 steps:
 - **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `[bridge].url`, and `[bridge].token_file` (pointing to your hub's read token, or set env var `STONYPERMS_TOKEN`), and restart.
 
 > Looking for **Gate**, **Velocity**, **Paper / Folia**, **Fabric / Quilt**, or **NeoForge**? See [`stonyperms-gate` Quick Start](https://github.com/andreisugu/stonyperms-gate#-quick-start) or [`stonyperms-java` Quick Start](https://github.com/andreisugu/stonyperms-java#-quick-start).
+
+---
+
+## 🔄 Migrating from LuckPerms
+
+Moving an existing Minecraft community onto PumpkinMC? StonyPerms Pumpkin imports standard LuckPerms `/lp export` bundles (`.json` and `.json.gz`) natively in standalone mode — or syncs directly from an already-migrated Gate or Velocity hub:
+
+```text
+# 1. On your existing LuckPerms server:
+/lp export lp-migration
+
+# 2. Copy lp-migration.json.gz into plugins/data/stonyperms-pumpkin/exports/ and run:
+/stonyperms import luckperms lp-migration.json.gz --replace
+```
+
+The `/stonyperms` CLI mirrors LuckPerms' full command tree (`creategroup`, `listgroups`, `createtrack`, `user`/`group`/`track`/`log`, `settemp`, `addtemp`, `promote`/`demote`, `clone`, `clear`, `bulkupdate`, `verbose`, `tree`).
+
+> **Supported Versions Policy:** StonyPerms intentionally targets the modern Minecraft era (**PumpkinMC 0.3.1+** on `26.4.1` Java / `1.26.70` Bedrock, plus **Minecraft 26.4.1+ / Java 25+** on Paper, Folia, Fabric, Quilt, NeoForge, Velocity, and Gate). No backports to legacy Minecraft `1.8`–`1.21` are planned.
 
 ---
 
