@@ -109,13 +109,11 @@ Two channels publish from this repository, and the tag decides which one:
 
 | Channel | Tag | Title | Assets |
 | :--- | :--- | :--- | :--- |
-| Versioned | `v0.4.0` | `StonyPerms Pumpkin v0.4.0` | `stonyperms-pumpkin-0.4.0.wasm`, plus `SHA256SUMS` |
+| Versioned | `v0.5.2` | `StonyPerms Pumpkin v0.5.2` | `stonyperms-pumpkin-0.5.2.wasm`, `stonyperms-pumpkin-0.5.2-sqlite.wasm`, plus `SHA256SUMS` |
 | Nightly | `nightly` | `StonyPerms Pumpkin nightly` | the default and the `-sqlite` component, plus `SHA256SUMS` |
 
-The versioned release ships the default component only, because `wasm` is the job that runs on a
-tag; the SQLite-feature build needs wasi-sdk and only the nightly assembles it. If a versioned
-release ever needs both, it is `release.yml` that has to learn to build the second one, not the
-nightly that has to stop.
+Both channels build and smoke-test the default component and the `--features sqlite` component
+(using wasi-sdk) before publishing, alongside `SHA256SUMS`.
 
 The other two repositories follow the same pattern: `stonyperms-java` publishes one jar per
 module, and `stonyperms-gate` publishes a release with no asset at all because it is a Go plugin

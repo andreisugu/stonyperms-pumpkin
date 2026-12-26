@@ -98,7 +98,7 @@ cat > "$STAGE/pumpkin.md" <<EOF
 
 | Mode | Best For | Storage / Source of Truth |
 | :--- | :--- | :--- |
-| **\`standalone\`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms_pumpkin-sqlite.wasm\` artifact) |
+| **\`standalone\`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms-pumpkin-<version>-sqlite.wasm\` artifact) |
 | **\`bridge\`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Fetches evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
 
 ---
@@ -109,15 +109,15 @@ cat > "$STAGE/pumpkin.md" <<EOF
 - **Full Spec Conformance:** Evaluates exact nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, shorthand expansion, regex (\`r=...\`), per-server/world contexts, inheritance weights, expiry, and tracks — verified against the shared cross-language conformance spec in CI.
 - **Complete \`/stonyperms\` CLI:** Diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`bulkupdate\` with preview, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
 - **StonyPermsWeb Integration (Bridge Mode):** \`/stonyperms editor\`, \`/stonyperms tree\`, and \`/stonyperms applyedits\` work through your Gate or Velocity hub to open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with Live Save.
-- **Two Ready-to-Drop Artifacts:**
-  - \`stonyperms_pumpkin.wasm\` — pure Rust, supports \`bridge\` and \`standalone\` JSON.
-  - \`stonyperms_pumpkin-sqlite.wasm\` — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
+- **Two Ready-to-Drop Artifacts (Versioned & Nightly):**
+  - \`stonyperms-pumpkin-<version>.wasm\` (nightly: \`stonyperms_pumpkin.wasm\`) — pure Rust, supports \`bridge\` and \`standalone\` JSON.
+  - \`stonyperms-pumpkin-<version>-sqlite.wasm\` (nightly: \`stonyperms_pumpkin-sqlite.wasm\`) — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
 
 ---
 
 ## Installation & Quick Start
 
-1. Download \`stonyperms_pumpkin.wasm\` (or \`stonyperms_pumpkin-sqlite.wasm\` if you want standalone SQLite) from [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) (or the [rolling nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)).
+1. Download \`stonyperms-pumpkin-<version>.wasm\` (or \`stonyperms-pumpkin-<version>-sqlite.wasm\` if you want standalone SQLite) from [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) (or the [rolling nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)).
 2. Copy the \`.wasm\` file into your Pumpkin server's \`plugins/\` directory.
 3. Start Pumpkin once to generate \`plugins/data/stonyperms-pumpkin/config.toml\`.
 
@@ -145,7 +145,7 @@ sse_poll_seconds = 5
 mode = "standalone"
 
 [standalone]
-storage_type = "json" # or "sqlite" with stonyperms_pumpkin-sqlite.wasm
+storage_type = "json" # or "sqlite" with stonyperms-pumpkin-<version>-sqlite.wasm
 storage_dir = "data"
 \`\`\`
 

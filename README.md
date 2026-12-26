@@ -38,7 +38,7 @@ Get StonyPerms running on **PumpkinMC `0.3.1+`** in 3 steps:
 
 1. **Download the `.wasm` plugin**
    Grab `stonyperms-pumpkin-<version>.wasm` from [Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) and drop it into `<pumpkin>/plugins/`.
-   *(Want local SQLite instead of JSON? Grab `stonyperms_pumpkin-sqlite.wasm` from the [`nightly` release](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly) or build with `--features sqlite`.)*
+   *(Want local SQLite instead of JSON? Download `stonyperms-pumpkin-<version>-sqlite.wasm` from the same [GitHub Release](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) or build with `--features sqlite`.)*
 2. **Required extra step (Pumpkin `0.3.1+` / headless servers) — pre-approve plugin permissions**
    Add this to `pumpkin.toml` so Pumpkin loads the plugin automatically instead of pausing for a console prompt:
    ```toml

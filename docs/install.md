@@ -41,8 +41,10 @@ allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
 
 ## Install
 
-1. Download the release asset `stonyperms-pumpkin-<version>.wasm` (or build it,
-   see below) and place it in the Pumpkin plugin directory:
+1. Download the release asset `stonyperms-pumpkin-<version>.wasm` (or
+   `stonyperms-pumpkin-<version>-sqlite.wasm` if you want standalone SQLite
+   storage; or build from source, see below) and place it in the Pumpkin plugin
+   directory:
 
    ```bash
    cp stonyperms-pumpkin-<version>.wasm <pumpkin>/plugins/stonyperms-pumpkin.wasm
@@ -51,7 +53,8 @@ allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
    The file name is free-form; Pumpkin reads the component metadata
    (`stonyperms-pumpkin`) from the artifact. The crate output is
    `stonyperms_pumpkin.wasm`; release assets are the same bytes renamed to
-   `stonyperms-pumpkin-<version>.wasm`.
+   `stonyperms-pumpkin-<version>.wasm` (and `stonyperms-pumpkin-<version>-sqlite.wasm`
+   when built with `--features sqlite`).
 
 2. Start Pumpkin once so the component can create its default configuration:
 

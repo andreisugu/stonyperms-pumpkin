@@ -22,12 +22,13 @@ env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.100.1"
   WASM_TARGET: wasm32-wasip3
+  WASI_SDK_VERSION: "35.0"
 
 jobs:
   release:
-    name: Publish wasm component
+    name: Publish wasm components
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
@@ -76,20 +77,48 @@ jobs:
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Test (default + sqlite)
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked
+          cargo test --workspace --features sqlite --locked
 
-      - name: Build wasm component
-        run: cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
+      - name: Build default wasm component
+        run: |
+          set -euo pipefail
+          cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
+          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+          test -s "$artifact"
+          mkdir -p dist
+          cp "$artifact" "dist/stonyperms-pumpkin-${VERSION}.wasm"
+
+      - name: Install wasi-sdk ${{ env.WASI_SDK_VERSION }}
+        run: |
+          set -euo pipefail
+          root="wasi-sdk-$WASI_SDK_VERSION-x86_64-linux"
+          curl -fsSL -o wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+          tar xf wasi-sdk.tar.gz
+          test -x "$root/bin/clang"
+          echo "WASI_SDK_PATH=$PWD/$root" >> "$GITHUB_ENV"
+
+      - name: Build SQLite wasm component
+        run: |
+          set -euo pipefail
+          export CC_wasm32_wasip3="$WASI_SDK_PATH/bin/clang"
+          export AR_wasm32_wasip3="$WASI_SDK_PATH/bin/llvm-ar"
+          export CFLAGS_wasm32_wasip3="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot"
+          cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET" --features sqlite
+          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+          test -s "$artifact"
+          cp "$artifact" "dist/stonyperms-pumpkin-${VERSION}-sqlite.wasm"
 
       - name: Collect release assets
         shell: bash
         run: |
           set -euo pipefail
-          artifact="target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
-          test -s "$artifact"
-          mkdir -p dist
-          cp "$artifact" "dist/stonyperms-pumpkin-${VERSION}.wasm"
+          test -s "dist/stonyperms-pumpkin-${VERSION}.wasm"
+          test -s "dist/stonyperms-pumpkin-${VERSION}-sqlite.wasm"
           if compgen -G 'dist/*SNAPSHOT*' >/dev/null; then
             echo "::error::SNAPSHOT artifact in release assets"
             exit 1
@@ -97,8 +126,11 @@ jobs:
           (cd dist && sha256sum -- *.wasm | LC_ALL=C sort -k2 > SHA256SUMS)
           cat dist/SHA256SUMS
 
-      - name: Smoke-test release artifact on real Pumpkin host before upload
-        run: ./scripts/smoke-test.sh --mode both "dist/stonyperms-pumpkin-${VERSION}.wasm"
+      - name: Smoke-test release artifacts on real Pumpkin host before upload
+        run: |
+          set -euo pipefail
+          ./scripts/smoke-test.sh --mode both "dist/stonyperms-pumpkin-${VERSION}.wasm"
+          ./scripts/smoke-test.sh --mode standalone --storage sqlite "dist/stonyperms-pumpkin-${VERSION}-sqlite.wasm"
 
       # Same shape as the nightly body in ci.yml: the commit and its subject, when the job
       # built it, the workflow run that built it, and a table of assets with their digests.
@@ -146,7 +178,8 @@ jobs:
             ./scripts/generate-release-notes.sh "$TAG" "$previous_tag" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
             printf '### Installing (`StonyPerms Pumpkin v%s`)\n\n' "$VERSION"
-            printf "Drop \`stonyperms-pumpkin-%s.wasm\` into your Pumpkin server's \`plugins/\` folder.\n\n" "$VERSION"
+            printf -- "- **Standard (Bridge or Standalone JSON):** drop \`stonyperms-pumpkin-%s.wasm\` into \`plugins/\`\n" "$VERSION"
+            printf -- "- **SQLite (Standalone SQLite + Bridge):** drop \`stonyperms-pumpkin-%s-sqlite.wasm\` into \`plugins/\`\n\n" "$VERSION"
             printf '### Assets & Checksums\n\n'
             printf '| Asset | SHA-256 |\n'
             printf '| :--- | :--- |\n'
