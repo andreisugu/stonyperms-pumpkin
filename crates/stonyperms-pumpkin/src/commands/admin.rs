@@ -1,6 +1,7 @@
 //! Diagnostics, cache control, checks, and the audit log.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use stonyperms_core::local::bundle;
@@ -26,7 +27,7 @@ const HELP: &[&str] = &[
     "&7group &8<&fname&8> &8- &finfo|listmembers|showtracks|setweight|setdisplayname|rename|clone|clear|permission|parent|meta|editor",
     "&7track &8<&fname&8> &8- &finfo|append|insert|remove|clear|rename|clone|editor",
     "&7log &8<&frecent|search|userhistory|grouphistory|trackhistory|notify&8> ...",
-    "&7editor &8[&ffilter&8] &8| &7applyedits &8<&fcode&8> &8- &fStonyPermsWeb live or portable session",
+    "&7editor &8[&ffilter&8] &8| &7applyedits &8<&fcode|file <name>&8> &8- &fStonyPermsWeb live or portable session",
     "&7tree &8[&froot&8] [&fplayer&8] &8- &fopen the permission tree viewer",
     "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
     "&7verbose &8<&fon|off|record|paste|show|clear&8> &8- &fwhy a node resolved the way it did",
@@ -949,18 +950,40 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
     }
 }
 
-/// `/stonyperms applyedits <code>`, applying a portable `sp1_`/`sp2_` edit code.
+/// `/stonyperms applyedits <code|file <name>>`, applying a portable `sp1_`/`sp2_` edit code.
 pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     if !context.allow_write() {
         return;
     }
-    let code = code.trim();
+    let raw = code.trim();
+    if raw.is_empty() {
+        context.send("&cUsage: /stonyperms applyedits <code|file <name>>");
+        return;
+    }
+    let mut parts = raw.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("").trim();
+    let code = if first.eq_ignore_ascii_case("file") {
+        if rest.is_empty() {
+            context.send("&cUsage: /stonyperms applyedits file <name>");
+            return;
+        }
+        match read_spedit_file(context.runtime.data_folder(), rest) {
+            Ok(code) => code,
+            Err(error) => {
+                context.send(format_args!("&cFailed to apply edits: {error}"));
+                return;
+            }
+        }
+    } else {
+        raw.to_owned()
+    };
     if code.is_empty() {
-        context.send("&cUsage: /stonyperms applyedits <code>");
+        context.send("&cThe .spedit file is empty");
         return;
     }
     let actor = context.actor();
-    match context.runtime.apply_edits(code, Some(&actor)).await {
+    match context.runtime.apply_edits(&code, Some(&actor)).await {
         Ok(response) => {
             let body = &response.body;
             context.send(format_args!(
@@ -976,6 +999,38 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
         }
         Err(error) => context.send(format_args!("&cFailed to apply edits: {error}")),
     }
+}
+
+/// Largest `.spedit` file accepted, matching Gate's portable-code bound.
+const MAX_SPEDIT_BYTES: u64 = 2 * 64 * 1024;
+
+/// Reads a `.spedit` code from `<data_folder>/imports/<name>`.
+fn read_spedit_file(data_folder: &Path, raw_name: &str) -> Result<String, String> {
+    let raw = raw_name.trim();
+    if raw.is_empty()
+        || raw == "."
+        || raw == ".."
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.contains('\0')
+        || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+    {
+        return Err("invalid .spedit file name".to_owned());
+    }
+    let clean = if raw.to_ascii_lowercase().ends_with(".spedit") {
+        raw.to_owned()
+    } else {
+        format!("{raw}.spedit")
+    };
+    let path = data_folder.join("imports").join(&clean);
+    let metadata = std::fs::metadata(&path)
+        .map_err(|error| format!("could not read {clean}: {error}"))?;
+    if metadata.len() > MAX_SPEDIT_BYTES {
+        return Err(format!("{clean} is too large"));
+    }
+    let content = std::fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {clean}: {error}"))?;
+    Ok(content.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -1028,5 +1083,32 @@ mod tests {
             file_label(std::path::Path::new("/data/stonyperms/exports/backup.json")),
             "backup.json"
         );
+    }
+
+    #[test]
+    fn spedit_files_are_read_from_imports_without_traversal() {
+        let directory =
+            std::env::temp_dir().join(format!("stonyperms-spedit-{}", Uuid::new_v4()));
+        let imports = directory.join("imports");
+        assert!(std::fs::create_dir_all(&imports).is_ok());
+        assert!(std::fs::write(imports.join("changes.spedit"), " sp1_abc \n").is_ok());
+
+        assert_eq!(
+            read_spedit_file(&directory, "changes").unwrap_or_default(),
+            "sp1_abc"
+        );
+        assert_eq!(
+            read_spedit_file(&directory, "changes.spedit").unwrap_or_default(),
+            "sp1_abc"
+        );
+        for bad in ["", ".", "..", "../changes", "sub/changes", "bad\nname"] {
+            assert!(
+                read_spedit_file(&directory, bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(read_spedit_file(&directory, "missing").is_err());
+
+        std::fs::remove_dir_all(&directory).ok();
     }
 }

@@ -88,6 +88,7 @@ Metadata priorities are stored and honoured during evaluation.
 | `default_group` | string | `"default"` | Fallback group for users without a stored one. |
 | `primary_group_calculation` | string | `"stored"` | `stored`, `parents-by-weight`, or `all-parents-by-weight`, matching `spec/SPEC.md` section 6.3. |
 | `write_enabled` | bool | `true` | Accept local writes in standalone mode. Set to `false` for a read-only standalone server; bridge mode uses `api.write_enabled` instead. |
+| `web_base_url` | string | `"https://stonyperms.192015145.xyz"` | Static StonyPermsWeb origin used for portable `/stonyperms editor` and `/stonyperms tree` links when standalone mode has no inbound HTTP server. Must be an absolute `http(s)` URL with no query or fragment; a trailing slash is stripped. |
 | `stack.prefix_enabled` | bool | `false` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
 | `stack.prefix_start_spacer` | string | `""` | Text before the first prefix. |
 | `stack.prefix_mid_spacer` | string | `" "` | Text between prefixes. |
@@ -97,6 +98,14 @@ Metadata priorities are stored and honoured during evaluation.
 | `stack.suffix_mid_spacer` | string | `" "` | Text between suffixes. |
 | `stack.suffix_end_spacer` | string | `""` | Text after the last suffix. |
 | `stack.deduplicate` | bool | `true` | Drop identical affix values, keeping the first occurrence. |
+
+Standalone `/stonyperms editor` and `/stonyperms tree` use the portable StonyPermsWeb
+flow: the link carries a compressed `sp1_` snapshot in its URL hash, the browser edits
+it without a server, and `/stonyperms applyedits <code>` applies the resulting `sp1_` or
+`sp2_` code locally. Codes longer than Minecraft's chat limit can be saved as
+`imports/<name>.spedit` under the plugin data folder and applied with
+`/stonyperms applyedits file <name>`. Bridge mode still asks Gate or Velocity for a
+live-save session instead.
 
 ### `storage_type = "sqlite"`
 

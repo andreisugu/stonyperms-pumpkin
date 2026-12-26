@@ -40,7 +40,7 @@
 //! engine from storage, and swap it in, holding the engine lock only to clone the record
 //! being mutated and to install the reloaded engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,16 +49,19 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::api::ParentMode;
+use crate::api::{ParentMode, WriteResponse};
 use crate::context::validate_contexts;
 use crate::local::bundle::{ExportBundle, ImportSummary};
+use crate::local::editor::{
+    self, EditorApplySummary, EditorSavePayload, TreeSessionData, TreeSessionMetadata,
+};
 use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
 use crate::local::storage::{DEFAULT_GROUP, JsonStorage, LocalStorage};
 use crate::model::{
-    BulkConstraint, BulkUpdateRequest, BulkUpdateSummary, CheckResponse, GroupRecordResponse,
-    GroupRef, Health, MutationResponse, Revision, SearchHit, SearchResponse, Snapshot,
-    TrackRecordResponse, UserRecordResponse, UserSummary, UsersPage,
+    BulkConstraint, BulkUpdateRequest, BulkUpdateSummary, CheckResponse, CreatedSession,
+    GroupRecordResponse, GroupRef, Health, MutationResponse, Revision, SearchHit, SearchResponse,
+    Snapshot, TrackRecordResponse, UserRecordResponse, UserSummary, UsersPage,
 };
 use crate::{Error, Result};
 
@@ -3289,6 +3292,510 @@ fn invalid_track() -> Error {
 /// Returns Gate's `409 track_conflict` API error for a progression failure.
 fn track_conflict(message: &str) -> Error {
     Error::api(409, "track_conflict", message)
+}
+
+// -----------------------------------------------------------------------------
+// Portable StonyPermsWeb sessions
+//
+// Standalone hosts have no inbound HTTP server, so editor and tree sessions are
+// encoded as `sp1_` snapshots in the static web app's URL hash and applied back
+// through `applyedits`. The payload and sanitizers mirror Gate and Java.
+// -----------------------------------------------------------------------------
+
+impl<S: LocalStorage> LocalBackend<S> {
+    /// Builds a portable StonyPermsWeb editor session for `POST /v1/editor/sessions`.
+    ///
+    /// The returned URL points at the static web app with an `sp1_` snapshot in the
+    /// hash, so no API server is needed. Saving in the browser yields an `sp1_`/`sp2_`
+    /// code for [`LocalBackend::apply_editor_code`].
+    pub fn create_editor_session(
+        &self,
+        request: &Value,
+        actor: Option<&str>,
+        base_url: &str,
+    ) -> Result<CreatedSession> {
+        let now_ms = now_unix().saturating_mul(1000);
+        let actor = actor
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let value = request_string(request, "actor");
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "Console".to_owned());
+        let target_type = request_string(request, "targetType")
+            .trim()
+            .to_ascii_lowercase();
+        let target_type = if target_type.is_empty() {
+            "all".to_owned()
+        } else {
+            target_type
+        };
+        let mut target = request_string(request, "target").trim().to_owned();
+        let revision = self.current_revision();
+
+        let engine = self.engine();
+        let data = engine.data();
+        let mut target_uuid = None;
+        if target_type == "user" && !target.is_empty() {
+            target_uuid = Uuid::parse_str(&target)
+                .ok()
+                .filter(|uuid| data.users.contains_key(uuid))
+                .or_else(|| {
+                    data.users
+                        .values()
+                        .find(|user| user.username.eq_ignore_ascii_case(&target))
+                        .map(|user| user.uuid)
+                });
+            if let Some(uuid) = target_uuid {
+                target = uuid.to_string();
+            }
+        }
+
+        let mut groups: Vec<Group> = data.groups.values().cloned().collect();
+        groups.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut tracks: Vec<Track> = data.tracks.values().cloned().collect();
+        tracks.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut users: Vec<User> = data.users.values().cloned().collect();
+        users.sort_by(|left, right| {
+            left.username
+                .to_ascii_lowercase()
+                .cmp(&right.username.to_ascii_lowercase())
+                .then_with(|| left.uuid.cmp(&right.uuid))
+        });
+        users.truncate(editor::MAX_EDITOR_USERS);
+        if let Some(uuid) = target_uuid
+            && !users.iter().any(|user| user.uuid == uuid)
+            && let Some(user) = data.users.get(&uuid)
+        {
+            users.push(user.clone());
+        }
+        drop(engine);
+
+        let payload = EditorSavePayload {
+            groups,
+            tracks,
+            users,
+            base_revision: revision,
+            actor: actor.clone(),
+            ..EditorSavePayload::default()
+        };
+        let code = editor::encode_portable(&payload)?;
+        let target_query = match target_type.as_str() {
+            "group" if !target.is_empty() => format!("group:{}", target.to_ascii_lowercase()),
+            "user" if !target.is_empty() => format!("user:{target}"),
+            "track" if !target.is_empty() => format!("track:{}", target.to_ascii_lowercase()),
+            _ => String::new(),
+        };
+        let path = if target_query.is_empty() {
+            format!("/editor#data={code}")
+        } else {
+            format!(
+                "/editor?target={}#data={code}",
+                editor::url_escape_simple(&target_query)
+            )
+        };
+        let expires_at = editor::session_expiry_millis(now_ms);
+        Ok(CreatedSession {
+            token: editor::new_session_token(),
+            url: editor::join_web_path(base_url, &path),
+            apply_code: String::new(),
+            expires_at,
+            live_save: false,
+            count: 0,
+        })
+    }
+
+    /// Builds a portable permission-tree viewer session for `POST /v1/tree/sessions`.
+    pub fn create_tree_session(
+        &self,
+        request: &Value,
+        actor: Option<&str>,
+        base_url: &str,
+    ) -> Result<CreatedSession> {
+        let now_ms = now_unix().saturating_mul(1000);
+        let actor = actor
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let value = request_string(request, "actor");
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_else(|| "Console".to_owned());
+        let command_alias = request_string_or(request, "commandAlias", "sp");
+        let root = normalize_tree_root(&request_string(request, "root"));
+        let player = request_string(request, "player").trim().to_owned();
+        let contexts: BTreeMap<String, String> = request
+            .get("contexts")
+            .and_then(Value::as_object)
+            .map(|object| {
+                object
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        value.as_str().map(|value| (key.clone(), value.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let engine = self.engine();
+        let data = engine.data();
+        let target_user = if player.is_empty() {
+            None
+        } else {
+            let found = if let Ok(uuid) = Uuid::parse_str(&player) {
+                data.users.get(&uuid)
+            } else {
+                data.users
+                    .values()
+                    .find(|user| user.username.eq_ignore_ascii_case(&player))
+            };
+            Some(
+                found
+                    .cloned()
+                    .ok_or_else(|| Error::api(404, "user_not_found", format!("user '{player}' not found")))?,
+            )
+        };
+
+        let mut permissions: BTreeSet<String> = editor::DEFAULT_KNOWN_PERMISSIONS
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        for group in data.groups.values() {
+            for node in &group.nodes {
+                let key = node.key.trim();
+                if !key.is_empty() {
+                    permissions.insert(key.to_owned());
+                }
+            }
+        }
+        for user in data.users.values() {
+            for node in &user.nodes {
+                let key = node.key.trim();
+                if !key.is_empty() {
+                    permissions.insert(key.to_owned());
+                }
+            }
+        }
+        for extra in request_strings(request, "extraPermissions") {
+            let trimmed = extra.trim();
+            if !trimmed.is_empty()
+                && trimmed.len() <= 256
+                && trimmed.bytes().all(|byte| byte >= 0x20 && byte != 0x7f)
+            {
+                permissions.insert(trimmed.to_owned());
+            }
+        }
+
+        let prefix = root.trim_matches('.').to_ascii_lowercase();
+        let filtered: Vec<String> = permissions
+            .into_iter()
+            .filter(|permission| {
+                if root == "." || prefix.is_empty() {
+                    return true;
+                }
+                let lower = permission.to_ascii_lowercase();
+                lower == prefix || lower.starts_with(&format!("{prefix}."))
+            })
+            .collect();
+
+        let now = now_unix();
+        let mut results = BTreeMap::new();
+        if let Some(user) = &target_user {
+            for permission in &filtered {
+                let decision = engine.evaluate_at(Some(user), permission, &contexts, now);
+                results.insert(permission.to_string(), decision.value.wire().to_owned());
+            }
+        }
+        let count = filtered.len();
+        let target_username = target_user
+            .as_ref()
+            .map(|user| user.username.clone())
+            .unwrap_or_default();
+        let target_uuid = target_user
+            .as_ref()
+            .map(|user| user.uuid.to_string())
+            .unwrap_or_default();
+        drop(engine);
+
+        let token = editor::new_session_token();
+        let expires_at = editor::session_expiry_millis(now_ms);
+        let payload = TreeSessionData {
+            token: token.clone(),
+            metadata: TreeSessionMetadata {
+                uploaded_by: actor,
+                command_alias,
+                time: now_ms,
+                root,
+                count,
+                expires_at,
+                target_username,
+                target_uuid,
+            },
+            permissions: filtered,
+            results,
+        };
+        let code = editor::encode_portable(&payload)?;
+        let path = format!("/tree#data={code}");
+        Ok(CreatedSession {
+            token,
+            url: editor::join_web_path(base_url, &path),
+            apply_code: String::new(),
+            expires_at,
+            live_save: false,
+            count,
+        })
+    }
+
+    /// Decodes an `sp1_`/`sp2_` portable code and applies it locally.
+    pub fn apply_editor_code(&self, code: &str, actor: Option<&str>) -> Result<WriteResponse> {
+        let payload = editor::decode_editor_payload(code)?;
+        let actor = actor
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let value = payload.actor.trim();
+                (!value.is_empty()).then(|| value.to_owned())
+            })
+            .unwrap_or_else(|| "web-editor".to_owned());
+        let summary = self.apply_editor_payload(&actor, payload)?;
+        let revision = summary.revision;
+        let body = serde_json::to_value(&summary).map_err(|error| {
+            Error::Storage(format!("failed to encode editor summary: {error}"))
+        })?;
+        Ok(WriteResponse {
+            body,
+            revision,
+            replayed: false,
+        })
+    }
+
+    /// Validates and applies one decoded editor payload.
+    fn apply_editor_payload(
+        &self,
+        actor: &str,
+        payload: EditorSavePayload,
+    ) -> Result<EditorApplySummary> {
+        let default_group = self.default_group();
+        let mut deleted_groups = Vec::new();
+        let mut deleted_group_set = BTreeSet::new();
+        for raw_name in payload.deleted_groups {
+            let name = raw_name.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            if name == "default" || name == default_group {
+                return Err(Error::api(
+                    400,
+                    "cannot_delete_default",
+                    "cannot delete the default group",
+                ));
+            }
+            let name = entity_name(&name).ok_or_else(|| {
+                Error::api(
+                    400,
+                    "invalid_editor_payload",
+                    format!("invalid deleted group name '{raw_name}'"),
+                )
+            })?;
+            if deleted_group_set.insert(name.clone()) {
+                deleted_groups.push(name);
+            }
+        }
+
+        let mut deleted_tracks = Vec::new();
+        let mut deleted_track_set = BTreeSet::new();
+        for raw_name in payload.deleted_tracks {
+            let name = raw_name.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            let name = entity_name(&name).ok_or_else(|| {
+                Error::api(
+                    400,
+                    "invalid_editor_payload",
+                    format!("invalid deleted track name '{raw_name}'"),
+                )
+            })?;
+            if deleted_track_set.insert(name.clone()) {
+                deleted_tracks.push(name);
+            }
+        }
+
+        let deleted_user_set: BTreeSet<Uuid> = payload
+            .deleted_users
+            .into_iter()
+            .filter(|uuid| !uuid.is_nil())
+            .collect();
+
+        let mut clean_groups = Vec::new();
+        let mut upserted_group_names = BTreeSet::new();
+        for raw in payload.groups {
+            let group = editor::sanitize_editor_group(raw)?;
+            if deleted_group_set.contains(&group.name) {
+                continue;
+            }
+            upserted_group_names.insert(group.name.clone());
+            clean_groups.push(group);
+        }
+
+        let mut clean_users = Vec::new();
+        for raw in payload.users {
+            let user = editor::sanitize_editor_user(raw)?;
+            if deleted_user_set.contains(&user.uuid) {
+                continue;
+            }
+            clean_users.push(user);
+        }
+
+        let _gate = self.write_gate();
+        let mut current_groups = self.engine().data().groups.clone();
+        let mut current_tracks = self.engine().data().tracks.clone();
+        let mut current_users = self.engine().data().users.clone();
+
+        let mut final_groups: BTreeSet<String> = current_groups
+            .keys()
+            .filter(|name| !deleted_group_set.contains(*name))
+            .cloned()
+            .collect();
+        final_groups.extend(upserted_group_names.iter().cloned());
+
+        let mut clean_tracks = Vec::new();
+        for raw in payload.tracks {
+            let track = editor::sanitize_editor_track(raw, &final_groups)?;
+            if deleted_track_set.contains(&track.name) {
+                continue;
+            }
+            clean_tracks.push(track);
+        }
+
+        let mut summary = EditorApplySummary {
+            applied: true,
+            revision: self.current_revision(),
+            ..EditorApplySummary::default()
+        };
+
+        for group in clean_groups {
+            if current_groups.get(&group.name) == Some(&group) {
+                continue;
+            }
+            self.storage.save_group(&group)?;
+            current_groups.insert(group.name.clone(), group);
+            summary.groups_updated += 1;
+        }
+        for name in deleted_groups {
+            if current_groups.remove(&name).is_none() {
+                continue;
+            }
+            self.storage.delete_group(&name)?;
+            summary.groups_deleted += 1;
+        }
+        for track in clean_tracks {
+            if current_tracks.get(&track.name) == Some(&track) {
+                continue;
+            }
+            self.storage.save_track(&track)?;
+            current_tracks.insert(track.name.clone(), track);
+            summary.tracks_updated += 1;
+        }
+        for name in deleted_tracks {
+            if current_tracks.remove(&name).is_none() {
+                continue;
+            }
+            self.storage.delete_track(&name)?;
+            summary.tracks_deleted += 1;
+        }
+        for user in clean_users {
+            if current_users.get(&user.uuid) == Some(&user) {
+                continue;
+            }
+            self.storage.save_user(&user)?;
+            current_users.insert(user.uuid, user);
+            summary.users_updated += 1;
+        }
+        for uuid in deleted_user_set {
+            if current_users.remove(&uuid).is_none() {
+                continue;
+            }
+            self.storage.delete_user(uuid)?;
+            summary.users_deleted += 1;
+        }
+
+        let total_changes = summary.groups_updated
+            + summary.groups_deleted
+            + summary.tracks_updated
+            + summary.tracks_deleted
+            + summary.users_updated
+            + summary.users_deleted;
+        if total_changes == 0 {
+            return Ok(summary);
+        }
+        self.append_entry(
+            actor,
+            "general",
+            "web-editor",
+            &format!(
+                "Applied web edits ({} groups updated, {} groups deleted, {} tracks updated, {} tracks deleted, {} users updated, {} users deleted)",
+                summary.groups_updated,
+                summary.groups_deleted,
+                summary.tracks_updated,
+                summary.tracks_deleted,
+                summary.users_updated,
+                summary.users_deleted
+            ),
+        )?;
+        self.reload_engine()?;
+        summary.revision = self.bump_revision();
+        Ok(summary)
+    }
+}
+
+/// Reads a string request field, trimming nothing so callers decide.
+fn request_string(request: &Value, key: &str) -> String {
+    request
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Reads a string request field, falling back to `fallback` when absent or empty.
+fn request_string_or(request: &Value, key: &str, fallback: &str) -> String {
+    let value = request_string(request, key);
+    if value.is_empty() {
+        fallback.to_owned()
+    } else {
+        value
+    }
+}
+
+/// Reads an array-of-strings request field, dropping non-string entries.
+fn request_strings(request: &Value, key: &str) -> Vec<String> {
+    request
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Normalizes a tree root the way Gate's `CreateTreeSessionForPlayer` does.
+fn normalize_tree_root(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix('.').unwrap_or(trimmed);
+    if stripped.is_empty() {
+        ".".to_owned()
+    } else {
+        stripped.to_owned()
+    }
 }
 
 // -----------------------------------------------------------------------------

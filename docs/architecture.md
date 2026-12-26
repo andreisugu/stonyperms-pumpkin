@@ -162,9 +162,12 @@ refresh clears it.
 ```
 
 - The admin node gates the whole tree, so subcommands never re-check permissions.
-- `/sp` is never registered: Gate keeps ownership of the admin tree.
+- `/sp` is registered only in standalone mode, where there is no Gate to own it.
 - `check` is the only command that talks to Gate on demand; a failure returns a
   command error and does not touch the cache.
+- In standalone mode `/stonyperms editor` and `/stonyperms tree` put a portable `sp1_`
+  snapshot in a static StonyPermsWeb URL; `/stonyperms applyedits <code|file <name>>`
+  decodes `sp1_`/`sp2_` (or `imports/<name>.spedit`) and applies it locally.
 - Commands emit legacy `&`-code text through `TextComponent::from_legacy_string_with_code(..., '&')`.
 
 ## Conformance surface

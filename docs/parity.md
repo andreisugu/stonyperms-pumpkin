@@ -61,8 +61,8 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Offline user creation | Store reproduces Gate's `createOffline` identifier; the console still needs an existing record, like `withOnlineAutoEnsure` | Same | **Yes** |
 | Temporary records in standalone | Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata | Stored with expiry | **Yes** |
 | Meta priority in standalone | Stored and used to order entries that match equally well | Stored | **Yes** |
-| Editor sessions (`/stonyperms editor`, `/stonyperms applyedits`) | Opened through Gate; refused in standalone | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** in bridge mode |
-| Tree sessions (`/stonyperms tree`) | Opened through Gate; refused in standalone | `POST /v1/tree/sessions` | **Yes** in bridge mode |
+| Editor sessions (`/stonyperms editor`, `/stonyperms applyedits`) | Bridge: live-save session through Gate or Velocity. Standalone: portable `sp1_` snapshot URL for the static StonyPermsWeb app, `sp1_`/`sp2_` apply codes, and `.spedit` files under `imports/` | `POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb | **Yes** — live save through a hub in bridge mode; offline code/file apply against the local store in standalone mode |
+| Tree sessions (`/stonyperms tree`) | Bridge: live session through Gate or Velocity. Standalone: portable `sp1_` tree snapshot with optional per-player results | `POST /v1/tree/sessions` | **Yes** — live viewer through a hub in bridge mode; portable viewer payload in standalone mode |
 | Backend catalog | `POST /v1/backends/catalog` at load: the adapter's nodes and contexts feed autocomplete and the tree viewer | Not needed (Gate knows its own state) | **Yes** |
 | Track assignment (`settrack`, `cleartrack`) | Both modes: the local backend swaps track parents and moves the primary group exactly as `SetUserTrackGroup` does | Yes | **Yes** |
 | Audit log (`/stonyperms log`) | `GET /v1/logs`, and the local audit trail in standalone | `/sp log`, `GET /v1/logs` | **Yes** |
@@ -141,10 +141,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
    imports **no `wasi:sockets` interface at all**, so it cannot express a socket
    on any host. Those engines would need an HTTP SQL gateway and Gate deployment
    would have to provide one.
-3. **Web sessions need Gate.** `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits`
-   call Gate's session endpoints; in standalone mode there is no web server to
-   serve the page, so they answer `Unsupported`.
-4. **No placeholder or in-process service surface.** Pumpkin has no
+3. **No placeholder or in-process service surface.** Pumpkin has no
    PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
    into. What exists instead is IPC: `handle-ipc-message` receives the sender's
    plugin id, so a plugin that knows this one's id can read permissions over
@@ -160,6 +157,9 @@ implemented here | **N/A** no equivalent on Pumpkin.
 - **Standalone evaluation**: `local/engine.rs` reproduces gate's inheritance
   ordering, primary-group modes, affix stacking, and metadata resolution, checked
   against the canonical fixtures in `spec/`.
+- **Portable web editor and tree**: standalone mode encodes `sp1_` editor and tree snapshots for the static
+  StonyPermsWeb app and applies returned `sp1_`/`sp2_` codes (or
+  `imports/<name>.spedit` files) locally; bridge mode keeps hub live save.
 - **Context matching**: identical normalisation and bounds for `server`, `world`,
   and custom keys.
 - **Caching semantics**: TTL from the payload, ETag revalidation, monotonic

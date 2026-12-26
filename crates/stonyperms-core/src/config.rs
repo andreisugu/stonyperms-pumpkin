@@ -282,6 +282,8 @@ pub struct StandaloneConfig {
     pub primary_group_calculation: String,
     /// Whether standalone writes are accepted. Set false for read-only standalone.
     pub write_enabled: bool,
+    /// Fallback StonyPermsWeb origin for portable editor/tree links.
+    pub web_base_url: String,
     /// Prefix/suffix stacking.
     pub stack: StackConfig,
 }
@@ -297,6 +299,7 @@ impl Default for StandaloneConfig {
             default_group: "default".to_owned(),
             primary_group_calculation: "stored".to_owned(),
             write_enabled: true,
+            web_base_url: "https://stonyperms.192015145.xyz".to_owned(),
             stack: StackConfig::default(),
         }
     }
@@ -402,6 +405,8 @@ default_group = "default"
 primary_group_calculation = "stored"
 # Set write_enabled = false to make standalone mode read-only.
 write_enabled = true
+# Static StonyPermsWeb origin used for portable editor/tree links.
+web_base_url = "https://stonyperms.192015145.xyz"
 
 [standalone.database]
 file = "stonyperms.db"
@@ -679,6 +684,21 @@ impl Config {
                 )));
             }
         };
+        self.standalone.web_base_url = self
+            .standalone
+            .web_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        if self.standalone.web_base_url.is_empty() {
+            self.standalone.web_base_url = "https://stonyperms.192015145.xyz".to_owned();
+        }
+        if self.standalone.web_base_url.contains(['?', '#']) {
+            return Err(Error::Config(
+                "standalone.web_base_url must not contain a query or fragment".to_owned(),
+            ));
+        }
+        validate_base_url_named(&self.standalone.web_base_url, "standalone.web_base_url")?;
         let storage_type = StorageType::parse(&self.standalone.storage_type)?;
         if !storage_type.is_available() {
             return Err(Error::Unsupported(format!(
@@ -799,35 +819,39 @@ impl Config {
 }
 
 fn validate_base_url(url: &str) -> Result<()> {
+    validate_base_url_named(url, "api.base_url")
+}
+
+fn validate_base_url_named(url: &str, label: &str) -> Result<()> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
         .ok_or_else(|| {
-            Error::Config("api.base_url must start with http:// or https://".to_owned())
+            Error::Config(format!("{label} must start with http:// or https://"))
         })?;
     if url.bytes().any(|b| b <= 0x20 || b == 0x7F) {
-        return Err(Error::Config(
-            "api.base_url must not contain whitespace or control characters".to_owned(),
-        ));
+        return Err(Error::Config(format!(
+            "{label} must not contain whitespace or control characters"
+        )));
     }
     let authority = rest.split('/').next().unwrap_or("");
     if authority.is_empty() {
-        return Err(Error::Config("api.base_url must include a host".to_owned()));
+        return Err(Error::Config(format!("{label} must include a host")));
     }
     let (host, port_opt) = if let Some(after_bracket) = authority.strip_prefix('[') {
         let Some((h, tail)) = after_bracket.split_once(']') else {
-            return Err(Error::Config(
-                "api.base_url has unclosed IPv6 bracket".to_owned(),
-            ));
+            return Err(Error::Config(format!(
+                "{label} has unclosed IPv6 bracket"
+            )));
         };
         let port = if tail.is_empty() {
             None
         } else if let Some(p) = tail.strip_prefix(':') {
             Some(p)
         } else {
-            return Err(Error::Config(
-                "api.base_url has invalid IPv6 authority".to_owned(),
-            ));
+            return Err(Error::Config(format!(
+                "{label} has invalid IPv6 authority"
+            )));
         };
         (h, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
@@ -836,16 +860,14 @@ fn validate_base_url(url: &str) -> Result<()> {
         (authority, None)
     };
     if host.is_empty() {
-        return Err(Error::Config("api.base_url must include a host".to_owned()));
+        return Err(Error::Config(format!("{label} must include a host")));
     }
     if let Some(port_str) = port_opt {
         let port: u16 = port_str
             .parse()
-            .map_err(|_| Error::Config(format!("api.base_url has invalid port '{port_str}'")))?;
+            .map_err(|_| Error::Config(format!("{label} has invalid port '{port_str}'")))?;
         if port == 0 {
-            return Err(Error::Config(
-                "api.base_url port must be 1..=65535".to_owned(),
-            ));
+            return Err(Error::Config(format!("{label} port must be 1..=65535")));
         }
     }
     Ok(())
@@ -1354,6 +1376,42 @@ enabled = true
         assert!(cfg.chat.display);
         Ok(())
     }
+    #[test]
+    fn standalone_web_base_url_normalizes_and_rejects_bad_urls() {
+        let mut config = Config::with_defaults();
+        assert_eq!(
+            config.standalone.web_base_url,
+            "https://stonyperms.192015145.xyz"
+        );
+        config.standalone.web_base_url = "https://editor.example.com///".to_owned();
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.standalone.web_base_url,
+            "https://editor.example.com"
+        );
+        config.standalone.web_base_url = "  ".to_owned();
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.standalone.web_base_url,
+            "https://stonyperms.192015145.xyz"
+        );
+
+        for bad in [
+            "javascript:alert(1)",
+            "https://editor.example.com?token=1",
+            "https://editor.example.com#fragment",
+            "https://",
+            "ftp://editor.example.com",
+        ] {
+            let mut invalid = Config::with_defaults();
+            invalid.standalone.web_base_url = bad.to_owned();
+            assert!(
+                invalid.validate().is_err(),
+                "expected web_base_url rejection for {bad:?}"
+            );
+        }
+    }
+
     #[test]
     fn template_stack_defaults_match_serde_defaults() {
         let parsed = toml::from_str::<Config>(DEFAULT_CONFIG_TEMPLATE);

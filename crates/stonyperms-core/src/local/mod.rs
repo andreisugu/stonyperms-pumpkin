@@ -17,6 +17,7 @@
 
 pub mod backend;
 pub mod bundle;
+mod editor;
 pub mod engine;
 pub mod model;
 #[cfg(feature = "sqlite")]

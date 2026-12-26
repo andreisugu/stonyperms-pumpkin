@@ -1148,7 +1148,10 @@ impl Runtime {
         }
     }
 
-    /// Opens a StonyPermsWeb editor session, which needs a Gate instance.
+    /// Opens a StonyPermsWeb editor session.
+    ///
+    /// Bridge mode asks Gate or Velocity for a live session. Standalone mode builds a
+    /// portable `sp1_` snapshot link to the static StonyPermsWeb app instead.
     pub async fn create_editor_session(
         &self,
         request: serde_json::Value,
@@ -1156,11 +1159,22 @@ impl Runtime {
     ) -> stonyperms_core::Result<CreatedSession> {
         match &self.backend {
             Backend::Bridge(client) => client.create_editor_session(request, actor).await,
-            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+            Backend::Standalone(local) => {
+                if !self.config.standalone.write_enabled {
+                    return Err(Error::WriteDisabled);
+                }
+                local.create_editor_session(
+                    &request,
+                    actor,
+                    &self.config.standalone.web_base_url,
+                )
+            }
         }
     }
 
-    /// Opens a permission-tree session, which needs a Gate instance.
+    /// Opens a permission-tree viewer session.
+    ///
+    /// Standalone mode encodes the tree into a portable `sp1_` link just like the editor.
     pub async fn create_tree_session(
         &self,
         request: serde_json::Value,
@@ -1168,11 +1182,20 @@ impl Runtime {
     ) -> stonyperms_core::Result<CreatedSession> {
         match &self.backend {
             Backend::Bridge(client) => client.create_tree_session(request, actor).await,
-            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+            Backend::Standalone(local) => {
+                if !self.config.standalone.write_enabled {
+                    return Err(Error::WriteDisabled);
+                }
+                local.create_tree_session(
+                    &request,
+                    actor,
+                    &self.config.standalone.web_base_url,
+                )
+            }
         }
     }
 
-    /// Applies a portable edit code, which needs a Gate instance.
+    /// Applies a portable `sp1_`/`sp2_` edit code locally or through the hub.
     pub async fn apply_edits(
         &self,
         code: &str,
@@ -1180,7 +1203,12 @@ impl Runtime {
     ) -> stonyperms_core::Result<WriteResponse> {
         match &self.backend {
             Backend::Bridge(client) => client.apply_edits(code, actor).await,
-            Backend::Standalone(_) => Err(Error::Unsupported(web_session_message())),
+            Backend::Standalone(local) => {
+                if !self.config.standalone.write_enabled {
+                    return Err(Error::WriteDisabled);
+                }
+                local.apply_editor_code(code, actor)
+            }
         }
     }
 
@@ -1775,15 +1803,10 @@ fn mutation(response: WriteResponse) -> MutationResponse {
     }
 }
 
-/// Message used by the StonyPermsWeb session routes, which a local backend cannot serve.
 /// Message used by the export/import routes, which only a local store can serve.
 fn bundle_message() -> String {
     "export and import need a local store; Gate exposes them as file operations on its own host"
         .to_owned()
-}
-
-fn web_session_message() -> String {
-    "StonyPermsWeb sessions need a Gate instance with the web UI enabled".to_owned()
 }
 
 /// Parses the `/v1/logs` query string the command surface builds into local filters.
@@ -2046,6 +2069,118 @@ mod tests {
         if let Ok(health) = health {
             assert!(!health.write_enabled);
         }
+    }
+
+    #[test]
+    fn standalone_web_sessions_and_applyedits_work_locally() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let mut settings = config(false, true);
+        settings.mode = Mode::Standalone;
+        settings.standalone.web_base_url = "https://editor.example.com/".to_owned();
+        let standalone = Runtime::standalone(settings, directory.clone());
+        assert!(
+            standalone.is_ok(),
+            "standalone runtime failed: {:?}",
+            standalone.as_ref().err()
+        );
+        let Ok(runtime) = standalone else {
+            return;
+        };
+
+        let created = block_on(runtime.create_group("vip", 50, "", Some("tester")));
+        assert!(
+            created.is_ok(),
+            "creating a group failed: {:?}",
+            created.as_ref().err()
+        );
+
+        let session = block_on(runtime.create_editor_session(
+            serde_json::json!({
+                "actor": "Console",
+                "commandAlias": "stonyperms",
+                "targetType": "all"
+            }),
+            Some("Console"),
+        ));
+        assert!(
+            session.is_ok(),
+            "standalone editor session failed: {:?}",
+            session.as_ref().err()
+        );
+        let Ok(session) = session else {
+            return;
+        };
+        assert!(!session.live_save);
+        assert!(session
+            .url
+            .starts_with("https://editor.example.com/editor#data=sp1_"));
+        let code = session.url.split_once("#data=").map(|(_, code)| code.to_owned());
+        assert!(code.is_some(), "editor URL must carry a portable code");
+        let Some(code) = code else {
+            return;
+        };
+        let applied = block_on(runtime.apply_edits(&code, Some("Console")));
+        assert!(
+            applied.is_ok(),
+            "standalone applyedits failed: {:?}",
+            applied.as_ref().err()
+        );
+        if let Ok(applied) = applied {
+            assert_eq!(applied.body["applied"], true);
+            assert_eq!(applied.body["groupsUpdated"], 0);
+        }
+
+        let tree = block_on(runtime.create_tree_session(
+            serde_json::json!({
+                "actor": "Console",
+                "commandAlias": "stonyperms",
+                "root": "stonyperms"
+            }),
+            Some("Console"),
+        ));
+        assert!(
+            tree.is_ok(),
+            "standalone tree session failed: {:?}",
+            tree.as_ref().err()
+        );
+        if let Ok(tree) = tree {
+            assert!(!tree.live_save);
+            assert!(tree.count > 0);
+            assert!(tree
+                .url
+                .starts_with("https://editor.example.com/tree#data=sp1_"));
+        }
+
+        let mut readonly = config(false, true);
+        readonly.mode = Mode::Standalone;
+        readonly.standalone.write_enabled = false;
+        let readonly_dir =
+            std::env::temp_dir().join(format!("stonyperms-runtime-{}", Uuid::new_v4()));
+        let readonly_runtime = Runtime::standalone(readonly, readonly_dir.clone());
+        assert!(readonly_runtime.is_ok());
+        if let Ok(readonly_runtime) = readonly_runtime {
+            assert!(matches!(
+                block_on(readonly_runtime.create_editor_session(
+                    serde_json::json!({"actor": "Console"}),
+                    Some("Console")
+                )),
+                Err(Error::WriteDisabled)
+            ));
+            assert!(matches!(
+                block_on(readonly_runtime.apply_edits("sp1_abc", Some("Console"))),
+                Err(Error::WriteDisabled)
+            ));
+            assert!(matches!(
+                block_on(readonly_runtime.create_tree_session(
+                    serde_json::json!({"actor": "Console"}),
+                    Some("Console")
+                )),
+                Err(Error::WriteDisabled)
+            ));
+        }
+
+        std::fs::remove_dir_all(&directory).ok();
+        std::fs::remove_dir_all(&readonly_dir).ok();
     }
 
     #[test]

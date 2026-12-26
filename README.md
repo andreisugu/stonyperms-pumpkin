@@ -36,7 +36,7 @@
   </picture>
 </a>
 <br />
-<sub><em><strong>StonyPermsWeb</strong> Editor (available via <code>/stonyperms editor</code> when bridged to Gate or Velocity) — <a href="https://stonyperms.192015145.xyz/editor?demo=1">launch interactive demo</a></em></sub>
+<sub><em><strong>StonyPermsWeb</strong> Editor (available via <code>/stonyperms editor</code> with live save in bridge mode or portable snapshot codes in standalone mode) — <a href="https://stonyperms.192015145.xyz/editor?demo=1">launch interactive demo</a></em></sub>
 
 </div>
 
@@ -103,8 +103,12 @@ StonyPerms is one unified permissions suite across proxies and Minecraft server 
 The family's web suite — permissions editor, wiki, and interactive demo — is live at
 [**stonyperms.192015145.xyz**](https://stonyperms.192015145.xyz/), served on GitHub Pages from
 [`stonyperms-gate`'s `web/`](https://github.com/andreisugu/stonyperms-gate/tree/main/web) directory.
-`/stonyperms editor` opens a session there, in bridge mode only: it asks the Gate or Velocity hub
-at `bridge.url` for the link, and standalone mode reports that it needs one.
+`/stonyperms editor` opens a session there in both modes. In bridge mode it asks the Gate or
+Velocity hub at `bridge.url` for a live-save link. In standalone mode it encodes a portable `sp1_`
+snapshot into the link; saving in the browser yields an `sp1_`/`sp2_` code that
+`/stonyperms applyedits <code>` applies locally. Long codes can be saved as
+`imports/<name>.spedit` under the plugin data folder and applied with
+`/stonyperms applyedits file <name>`. `/stonyperms tree` uses the same portable payload.
 
 The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 (`pumpkin:plugin@0.2.x`). It requests only `http.outbound`, `fs.read.data`, and
@@ -175,9 +179,10 @@ only a temporary permission node and leaves a permanent one alone, metadata prio
 stored and used for tie-breaking, and a record whose expiry has passed is ignored by
 evaluation. `unsettemp` applies to permission nodes and metadata alike, removing only an
 expiring value and leaving a permanent one in place instead of
-being stored without the duration. StonyPermsWeb sessions need a Gate instance, so
-`/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits` answer
-`Unsupported` here.
+being stored without the duration. Standalone web sessions use the portable StonyPermsWeb
+flow: `/stonyperms editor` and `/stonyperms tree` encode an `sp1_` snapshot into a static
+StonyPermsWeb link, and `/stonyperms applyedits <code|file <name>>` applies the browser's
+`sp1_`/`sp2_` code or an `imports/<name>.spedit` file to the local store.
 
 The default layout is the canonical atomic JSON used by Gate and the Java bridge:
 
@@ -244,7 +249,7 @@ for mutating subcommands:
 /stonyperms verbose [record|stop|show]                 why a node resolved the way it did
 /stonyperms export [name] | import <name> [--replace]  Gate-format backup and restore
 /stonyperms log [limit] [targetType=|target=|actor=]   audit trail
-/stonyperms editor | tree [root] | applyedits <code>   StonyPermsWeb sessions (bridge only)
+/stonyperms editor | tree [root] | applyedits <code|file <name>>   StonyPermsWeb sessions (live or portable)
 /stonyperms user <target> ...                          info|groups|parents|perms|permission|
                                                        parent|meta|prefix|suffix|add|remove|
                                                        setprimary|promote|demote|clear
@@ -274,10 +279,10 @@ mode.
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
-| Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes in bridge mode; `Unsupported` standalone | Yes |
+| Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes — live save in bridge mode; portable `sp1_`/`sp2_` codes and `.spedit` files in standalone | Yes |
 | Audit log and chat/display formatting | Yes in both modes | Yes |
 | Live SSE updates (`/v1/events`) | Yes, as a bounded poll: one request per `api.sse_poll_seconds`, body dropped after at most 250 ms, off by default — 0.55-1.1 s propagation at a 1 s poll against 28-29 s for polling alone. A held body stalls this plugin's dispatch, so the polling form is deliberate — see [docs/parity.md](docs/parity.md) | Yes |
-| Standalone SQL, web viewer, placeholders | No | Yes (SQL, PAPI) |
+| Standalone network SQL, placeholders | No | Yes (SQL, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |
 
 The full matrix, per-item reasoning, and the ordered gap list live in

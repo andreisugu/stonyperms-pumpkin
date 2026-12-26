@@ -432,28 +432,38 @@ evidence = [
 [[claims]]
 id = "editor-sessions"
 capability = "Editor sessions (`/stonyperms editor`, `/stonyperms applyedits`)"
-pumpkin = "Opened through Gate; refused in standalone"
+pumpkin = "Bridge: live-save session through Gate or Velocity. Standalone: portable `sp1_` snapshot URL for the static StonyPermsWeb app, `sp1_`/`sp2_` apply codes, and `.spedit` files under `imports/`"
 siblings = "`POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb"
 status = "parity"
 assessment = "Yes"
-note = "in bridge mode"
+note = "— live save through a hub in bridge mode; offline code/file apply against the local store in standalone mode"
 evidence = [
+    "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/backend.rs",
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "test:editor_session_returns_the_browser_url",
     "test:editor_session_needs_the_write_tier_before_the_transport",
+    "test:editor_session_url_round_trips_a_standalone_snapshot",
+    "test:canonical_portable_code_applies_to_the_standalone_store",
+    "test:standalone_web_sessions_and_applyedits_work_locally",
+    "doc:docs/configuration.md#standalone",
 ]
 
 [[claims]]
 id = "tree-sessions"
 capability = "Tree sessions (`/stonyperms tree`)"
-pumpkin = "Opened through Gate; refused in standalone"
+pumpkin = "Bridge: live session through Gate or Velocity. Standalone: portable `sp1_` tree snapshot with optional per-player results"
 siblings = "`POST /v1/tree/sessions`"
 status = "parity"
 assessment = "Yes"
-note = "in bridge mode"
+note = "— live viewer through a hub in bridge mode; portable viewer payload in standalone mode"
 evidence = [
+    "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/backend.rs",
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "test:tree_session_reports_the_node_count",
+    "test:portable_tree_session_evaluates_for_a_player_and_filters_by_root",
+    "test:standalone_web_sessions_and_applyedits_work_locally",
 ]
 
 [[claims]]
@@ -726,22 +736,8 @@ evidence = [
 ]
 
 [[gaps]]
-id = "web-sessions-need-gate"
-number = 3
-title = "Web sessions need Gate"
-body = '''
-`/stonyperms editor`, `/stonyperms tree`, and `/stonyperms applyedits`
-call Gate's session endpoints; in standalone mode there is no web server to
-serve the page, so they answer `Unsupported`.
-'''
-evidence = [
-    "file:crates/stonyperms-pumpkin/src/runtime.rs",
-    "test:editor_session_returns_the_browser_url",
-]
-
-[[gaps]]
 id = "no-placeholder-or-service"
-number = 4
+number = 3
 title = "No placeholder or in-process service surface"
 body = '''
 Pumpkin has no
@@ -786,6 +782,21 @@ evidence = [
     "file:crates/stonyperms-core/src/local/engine.rs",
     "test:regex_nodes_are_anchored_case_insensitive_and_fail_closed",
     "test:check_agrees_with_an_engine_snapshot",
+]
+
+[[highlights]]
+id = "portable-web-sessions"
+label = "Portable web editor and tree"
+body = '''
+standalone mode encodes `sp1_` editor and tree snapshots for the static
+StonyPermsWeb app and applies returned `sp1_`/`sp2_` codes (or
+`imports/<name>.spedit` files) locally; bridge mode keeps hub live save.
+'''
+evidence = [
+    "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/backend.rs",
+    "test:editor_session_url_round_trips_a_standalone_snapshot",
+    "test:portable_tree_session_evaluates_for_a_player_and_filters_by_root",
 ]
 
 [[highlights]]
