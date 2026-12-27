@@ -20,19 +20,24 @@ pub mod bundle;
 mod editor;
 pub mod engine;
 pub mod model;
+pub mod paste_e2e;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod storage;
 
 pub use backend::{
-    ClearScope, LocalBackend, LogFilters, apply_temp_affix_modifier, apply_temp_meta_modifier,
-    apply_temp_node_modifier, apply_temp_parent_modifier,
+    ClearScope, LocalBackend, LogFilters, PreparedEditorSession, PreparedTreeSession,
+    apply_temp_affix_modifier, apply_temp_meta_modifier, apply_temp_node_modifier,
+    apply_temp_parent_modifier,
 };
 pub use bundle::{
     EXPORT_SCHEMA_VERSION, ExportBundle, ImportSummary, decode, encode, read_export,
     resolve_export_path, write_export,
 };
-pub use editor::{PortableVerboseEntry, build_portable_verbose_url};
+pub use editor::{
+    MAX_PORTABLE_CODE_BYTES, PortableVerboseEntry, build_portable_verbose_url,
+    build_verbose_session_json, encode_portable_json, join_web_path, url_escape_simple,
+};
 pub use engine::{
     CheckResult, EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig, evaluate_node_match,
     now_unix, select_best_node,

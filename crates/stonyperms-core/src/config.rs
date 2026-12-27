@@ -286,6 +286,8 @@ pub struct StandaloneConfig {
     pub audit_log_enabled: bool,
     /// Fallback StonyPermsWeb origin for portable editor/tree links.
     pub web_base_url: String,
+    /// Ephemeral E2E-encrypted paste relay origin (`SP1E`). Set to `""`, `"disabled"`, `"none"`, or `"off"` to disable.
+    pub web_paste_url: String,
     /// Interval in seconds between standalone expired-entry cleanup sweeps (`0` disables).
     pub expiry_cleanup_seconds: u64,
     /// Prefix/suffix stacking.
@@ -305,6 +307,7 @@ impl Default for StandaloneConfig {
             write_enabled: true,
             audit_log_enabled: true,
             web_base_url: "https://stonyperms.192015145.xyz".to_owned(),
+            web_paste_url: crate::local::paste_e2e::DEFAULT_PUBLIC_PASTE_URL.to_owned(),
             expiry_cleanup_seconds: 60,
             stack: StackConfig::default(),
         }
@@ -417,6 +420,11 @@ audit_log_enabled = true
 expiry_cleanup_seconds = 60
 # Static StonyPermsWeb origin used for portable editor/tree links.
 web_base_url = "https://stonyperms.192015145.xyz"
+# Ephemeral E2E-encrypted paste relay (SP1E) for short editor/tree/verbose URLs and
+# short /sp applyedits p1_ codes. Plaintext never leaves the server or browser unencrypted;
+# the AES-256-GCM key stays in the URL #fragment. Set to "disabled" (or "") to opt out and
+# always emit inline #data=sp1_... links.
+web_paste_url = "https://paste.stonyperms.192015145.xyz"
 
 [standalone.database]
 file = "stonyperms.db"
@@ -712,6 +720,8 @@ impl Config {
             ));
         }
         validate_base_url_named(&self.standalone.web_base_url, "standalone.web_base_url")?;
+        self.standalone.web_paste_url =
+            crate::local::paste_e2e::normalize_paste_url(&self.standalone.web_paste_url)?;
         let storage_type = StorageType::parse(&self.standalone.storage_type)?;
         if !storage_type.is_available() {
             return Err(Error::Unsupported(format!(
@@ -1468,6 +1478,44 @@ enabled = true
                 defaults.standalone.write_enabled
             );
             assert_eq!(parsed.standalone.expiry_cleanup_seconds, 60);
+            assert_eq!(
+                parsed.standalone.web_paste_url,
+                crate::local::paste_e2e::DEFAULT_PUBLIC_PASTE_URL
+            );
+            assert_eq!(
+                defaults.standalone.web_paste_url,
+                crate::local::paste_e2e::DEFAULT_PUBLIC_PASTE_URL
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_web_paste_url_normalizes_opt_outs_and_rejects_bad_urls() {
+        let mut config = Config::with_defaults();
+        assert_eq!(
+            config.standalone.web_paste_url,
+            "https://paste.stonyperms.192015145.xyz"
+        );
+        for off in ["", "disabled", "NONE", "off"] {
+            config.standalone.web_paste_url = off.to_owned();
+            assert!(config.validate().is_ok(), "expected {off:?} to disable");
+            assert_eq!(config.standalone.web_paste_url, "");
+        }
+        config.standalone.web_paste_url = "http://127.0.0.1:8787/".to_owned();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.standalone.web_paste_url, "http://127.0.0.1:8787");
+
+        for bad in [
+            "http://paste.example.com",
+            "https://user:pass@paste.example.com",
+            "https://paste.example.com?a=1",
+            "https://paste.example.com#frag",
+        ] {
+            config.standalone.web_paste_url = bad.to_owned();
+            assert!(
+                config.validate().is_err(),
+                "expected web_paste_url rejection for {bad:?}"
+            );
         }
     }
 

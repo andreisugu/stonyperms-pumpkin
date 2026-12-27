@@ -53,7 +53,8 @@ use crate::api::{ParentMode, TempModifier, WriteResponse};
 use crate::context::validate_contexts;
 use crate::local::bundle::{ExportBundle, ImportSummary};
 use crate::local::editor::{
-    self, EditorApplySummary, EditorSavePayload, TreeSessionData, TreeSessionMetadata,
+    self, EditorApplySummary, EditorSavePayload, EditorSessionData, EditorSessionMetadata,
+    TreeSessionData, TreeSessionMetadata,
 };
 use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
@@ -4604,18 +4605,39 @@ fn track_conflict(message: &str) -> Error {
 // through `applyedits`. The payload and sanitizers mirror Gate and Java.
 // -----------------------------------------------------------------------------
 
+/// Serialized editor session ready for either `SP1E` paste upload or inline `#data=sp1_` fallback.
+#[derive(Clone, Debug)]
+pub struct PreparedEditorSession {
+    /// Session token.
+    pub token: String,
+    /// Optional editor target query value (e.g. `group:vip`).
+    pub target_query: String,
+    /// Raw UTF-8 JSON payload for encryption or portable encoding.
+    pub payload_json: Vec<u8>,
+    /// Unix-millisecond session expiry.
+    pub expires_at: i64,
+}
+
+/// Serialized tree viewer session ready for either `SP1E` paste upload or inline `#data=sp1_` fallback.
+#[derive(Clone, Debug)]
+pub struct PreparedTreeSession {
+    /// Session token.
+    pub token: String,
+    /// Raw UTF-8 JSON payload for encryption or portable encoding.
+    pub payload_json: Vec<u8>,
+    /// Unix-millisecond session expiry.
+    pub expires_at: i64,
+    /// Number of permission nodes included in the tree.
+    pub count: usize,
+}
+
 impl<S: LocalStorage> LocalBackend<S> {
-    /// Builds a portable StonyPermsWeb editor session for `POST /v1/editor/sessions`.
-    ///
-    /// The returned URL points at the static web app with an `sp1_` snapshot in the
-    /// hash, so no API server is needed. Saving in the browser yields an `sp1_`/`sp2_`
-    /// code for [`LocalBackend::apply_editor_code`].
-    pub fn create_editor_session(
+    /// Builds the serialized JSON payload for a StonyPermsWeb editor session.
+    pub fn prepare_editor_session(
         &self,
         request: &Value,
         actor: Option<&str>,
-        base_url: &str,
-    ) -> Result<CreatedSession> {
+    ) -> Result<PreparedEditorSession> {
         let now_ms = now_unix().saturating_mul(1000);
         let actor = actor
             .map(str::trim)
@@ -4626,6 +4648,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                 (!value.is_empty()).then_some(value)
             })
             .unwrap_or_else(|| "Console".to_owned());
+        let command_alias = request_string_or(request, "commandAlias", "sp");
         let target_type = request_string(request, "targetType")
             .trim()
             .to_ascii_lowercase();
@@ -4635,7 +4658,10 @@ impl<S: LocalStorage> LocalBackend<S> {
             target_type
         };
         let mut target = request_string(request, "target").trim().to_owned();
+        let filter = request_string(request, "filter").trim().to_owned();
+        let plugin_version = request_string(request, "pluginVersion").trim().to_owned();
         let revision = self.current_revision();
+        let default_group = self.default_group();
 
         let engine = self.engine();
         let data = engine.data();
@@ -4675,47 +4701,101 @@ impl<S: LocalStorage> LocalBackend<S> {
         }
         drop(engine);
 
-        let payload = EditorSavePayload {
+        let extra_permissions = request_strings(request, "extraPermissions");
+        let extra_servers = request_strings(request, "servers");
+        let extra_contexts = request_string_lists_map(request, "extraContexts");
+        let known_permissions =
+            editor::collect_known_permissions(&groups, &users, &extra_permissions);
+        let potential_contexts =
+            editor::collect_potential_contexts(&groups, &users, &extra_servers, &extra_contexts);
+
+        let token = editor::new_session_token();
+        let expires_at = editor::session_expiry_millis(now_ms);
+        let session = EditorSessionData {
+            token: token.clone(),
+            metadata: EditorSessionMetadata {
+                command_alias,
+                actor,
+                target_type: target_type.clone(),
+                target: target.clone(),
+                filter,
+                time: now_ms,
+                expires_at,
+                default_group,
+                revision,
+                live_save: false,
+                plugin_version,
+            },
             groups,
             tracks,
             users,
-            base_revision: revision,
-            actor: actor.clone(),
-            ..EditorSavePayload::default()
+            known_permissions,
+            potential_contexts,
         };
-        let code = editor::encode_portable(&payload)?;
+        let payload_json = serde_json::to_vec(&session)
+            .map_err(|error| Error::Storage(format!("failed to encode editor payload: {error}")))?;
         let target_query = match target_type.as_str() {
             "group" if !target.is_empty() => format!("group:{}", target.to_ascii_lowercase()),
             "user" if !target.is_empty() => format!("user:{target}"),
             "track" if !target.is_empty() => format!("track:{}", target.to_ascii_lowercase()),
             _ => String::new(),
         };
-        let path = if target_query.is_empty() {
-            format!("/editor#data={code}")
-        } else {
-            format!(
-                "/editor?target={}#data={code}",
-                editor::url_escape_simple(&target_query)
-            )
-        };
-        let expires_at = editor::session_expiry_millis(now_ms);
-        Ok(CreatedSession {
-            token: editor::new_session_token(),
-            url: editor::join_web_path(base_url, &path),
-            apply_code: String::new(),
+        Ok(PreparedEditorSession {
+            token,
+            target_query,
+            payload_json,
             expires_at,
-            live_save: false,
-            count: 0,
         })
     }
 
-    /// Builds a portable permission-tree viewer session for `POST /v1/tree/sessions`.
-    pub fn create_tree_session(
+    /// Builds a portable StonyPermsWeb editor session for `POST /v1/editor/sessions`.
+    ///
+    /// The returned URL points at the static web app with an `sp1_` snapshot in the
+    /// hash, so no API server is needed. Saving in the browser yields an `sp1_`/`sp2_`
+    /// code for [`LocalBackend::apply_editor_code`].
+    pub fn create_editor_session(
         &self,
         request: &Value,
         actor: Option<&str>,
         base_url: &str,
     ) -> Result<CreatedSession> {
+        let prepared = self.prepare_editor_session(request, actor)?;
+        if prepared.payload_json.len() > editor::MAX_PORTABLE_CODE_BYTES {
+            return Err(Error::api(
+                413,
+                "payload_too_large",
+                format!(
+                    "editor payload ({} bytes) exceeds the {}-byte inline #data=sp1_ limit; configure standalone.web_paste_url, narrow with a filter, or use bridge mode",
+                    prepared.payload_json.len(),
+                    editor::MAX_PORTABLE_CODE_BYTES
+                ),
+            ));
+        }
+        let code = editor::encode_portable_json(&prepared.payload_json)?;
+        let path = if prepared.target_query.is_empty() {
+            format!("/editor#data={code}")
+        } else {
+            format!(
+                "/editor?target={}#data={code}",
+                editor::url_escape_simple(&prepared.target_query)
+            )
+        };
+        Ok(CreatedSession {
+            token: prepared.token,
+            url: editor::join_web_path(base_url, &path),
+            apply_code: String::new(),
+            expires_at: prepared.expires_at,
+            live_save: false,
+            count: 0,
+        })
+    }
+
+    /// Builds the serialized JSON payload for a permission-tree viewer session.
+    pub fn prepare_tree_session(
+        &self,
+        request: &Value,
+        actor: Option<&str>,
+    ) -> Result<PreparedTreeSession> {
         let now_ms = now_unix().saturating_mul(1000);
         let actor = actor
             .map(str::trim)
@@ -4837,21 +4917,74 @@ impl<S: LocalStorage> LocalBackend<S> {
             permissions: filtered,
             results,
         };
-        let code = editor::encode_portable(&payload)?;
+        let payload_json = serde_json::to_vec(&payload)
+            .map_err(|error| Error::Storage(format!("failed to encode tree payload: {error}")))?;
+        Ok(PreparedTreeSession {
+            token,
+            payload_json,
+            expires_at,
+            count,
+        })
+    }
+
+    /// Builds a portable permission-tree viewer session for `POST /v1/tree/sessions`.
+    pub fn create_tree_session(
+        &self,
+        request: &Value,
+        actor: Option<&str>,
+        base_url: &str,
+    ) -> Result<CreatedSession> {
+        let prepared = self.prepare_tree_session(request, actor)?;
+        if prepared.payload_json.len() > editor::MAX_PORTABLE_CODE_BYTES {
+            return Err(Error::api(
+                413,
+                "payload_too_large",
+                format!(
+                    "tree payload ({} bytes) exceeds the {}-byte inline #data=sp1_ limit; configure standalone.web_paste_url, narrow with a filter, or use bridge mode",
+                    prepared.payload_json.len(),
+                    editor::MAX_PORTABLE_CODE_BYTES
+                ),
+            ));
+        }
+        let code = editor::encode_portable_json(&prepared.payload_json)?;
         let path = format!("/tree#data={code}");
         Ok(CreatedSession {
-            token,
+            token: prepared.token,
             url: editor::join_web_path(base_url, &path),
             apply_code: String::new(),
-            expires_at,
+            expires_at: prepared.expires_at,
             live_save: false,
-            count,
+            count: prepared.count,
         })
     }
 
     /// Decodes an `sp1_`/`sp2_` portable code and applies it locally.
     pub fn apply_editor_code(&self, code: &str, actor: Option<&str>) -> Result<WriteResponse> {
         let payload = editor::decode_editor_payload(code)?;
+        self.apply_editor_save_payload(payload, actor)
+    }
+
+    /// Decodes a raw UTF-8 JSON `EditorSavePayload` (for example from an `SP1E` paste) and applies it locally.
+    pub fn apply_editor_json(
+        &self,
+        json_bytes: &[u8],
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let payload: EditorSavePayload = serde_json::from_slice(json_bytes).map_err(|error| {
+            Error::api(
+                400,
+                "invalid_apply_code",
+                format!("invalid JSON payload: {error}"),
+            )
+        })?;
+        self.apply_editor_save_payload(payload, actor)
+    }
+
+    fn apply_editor_save_payload(
+        &self,
+        payload: EditorSavePayload,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
         let actor = actor
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -5202,6 +5335,29 @@ fn request_strings(request: &Value, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Reads an object mapping context keys to string arrays (or single strings).
+fn request_string_lists_map(request: &Value, key: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Some(object) = request.get(key).and_then(Value::as_object) else {
+        return out;
+    };
+    for (ctx_key, value) in object {
+        let items: Vec<String> = match value {
+            Value::Array(array) => array
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Value::String(single) => vec![single.clone()],
+            _ => Vec::new(),
+        };
+        if !items.is_empty() {
+            out.insert(ctx_key.clone(), items);
+        }
+    }
+    out
 }
 
 /// Normalizes a tree root the way Gate's `CreateTreeSessionForPlayer` does.
@@ -5586,6 +5742,135 @@ mod tests {
         );
         let track_after = backend.track_record("t1")?.track;
         assert_eq!(track_after["groups"], serde_json::json!(["member"]));
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_editor_session_emits_full_editor_session_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{EngineConfig, ExportBundle, Group, JsonStorage, LocalBackend, Node};
+        use serde_json::{Value, json};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir()?;
+        let storage = JsonStorage::new(dir.path())?;
+        let engine_cfg = EngineConfig {
+            default_group: "member".to_owned(),
+            ..EngineConfig::default()
+        };
+        let backend = LocalBackend::new(storage, engine_cfg, "tester")?;
+        let mut member = Group::new("member", 1);
+        member.nodes.push(Node {
+            key: "store.custom.perm".to_owned(),
+            value: true,
+            expiry: 0,
+            contexts: BTreeMap::from([("region".to_owned(), "eu-west".to_owned())]),
+        });
+        let mut bundle = ExportBundle::new(100, "tester");
+        bundle.groups = vec![member];
+        backend.import_bundle(&bundle, true, Some("tester"))?;
+
+        let prepared = backend.prepare_editor_session(
+            &json!({
+                "actor": "AdminAlice",
+                "commandAlias": "sp",
+                "targetType": "group",
+                "target": "member",
+                "extraPermissions": ["plugin.extra.node"],
+                "servers": ["pumpkin-prod"],
+                "extraContexts": { "arena": ["skywars"] },
+            }),
+            Some("AdminAlice"),
+        )?;
+
+        let decoded: Value = serde_json::from_slice(&prepared.payload_json)?;
+        assert_eq!(decoded["token"], prepared.token);
+        let meta = &decoded["metadata"];
+        assert!(meta.get("uploadedBy").is_none());
+        assert_eq!(meta["actor"], "AdminAlice");
+        assert_eq!(meta["commandAlias"], "sp");
+        assert_eq!(meta["targetType"], "group");
+        assert_eq!(meta["target"], "member");
+        assert_eq!(meta["defaultGroup"], "member");
+        assert!(meta["time"].as_i64().unwrap_or(0) > 0);
+        assert!(meta["expiresAt"].as_i64().unwrap_or(0) > meta["time"].as_i64().unwrap_or(0));
+        assert_eq!(meta["liveSave"], false);
+        assert!(decoded["groups"].as_array().is_some_and(|g| g.len() == 1));
+        assert!(decoded["tracks"].is_array());
+        assert!(decoded["users"].is_array());
+
+        let known = decoded["knownPermissions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(known.iter().any(|v| v == "store.custom.perm"));
+        assert!(known.iter().any(|v| v == "plugin.extra.node"));
+
+        let ctxs = &decoded["potentialContexts"];
+        assert!(
+            ctxs["region"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "eu-west"))
+        );
+        assert!(
+            ctxs["server"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "pumpkin-prod"))
+        );
+        assert!(
+            ctxs["arena"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "skywars"))
+        );
+
+        // Verify apply_editor_json still accepts a bare EditorSavePayload cleanly.
+        let save_json = serde_json::to_vec(&json!({
+            "groups": [{
+                "name": "vip",
+                "weight": 20,
+                "nodes": [{ "key": "chat.color", "value": true }]
+            }],
+            "tracks": [],
+            "users": []
+        }))?;
+        let applied = backend.apply_editor_json(&save_json, Some("AdminAlice"))?;
+        assert_eq!(applied.body["applied"], true);
+        assert_eq!(applied.body["groupsUpdated"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn create_editor_session_rejects_inline_fallback_over_64_kib()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{Error, ExportBundle, Group, JsonStorage, LocalBackend, Node};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir()?;
+        let storage = JsonStorage::new(dir.path())?;
+        let backend = LocalBackend::with_defaults(storage)?;
+        let mut group = Group::new("default", 0);
+        for i in 0..1200 {
+            group.nodes.push(Node {
+                key: format!("example.permission.node.number.{i:04}"),
+                value: true,
+                expiry: 0,
+                contexts: BTreeMap::new(),
+            });
+        }
+        let mut bundle = ExportBundle::new(100, "tester");
+        bundle.groups = vec![group];
+        backend.import_bundle(&bundle, true, Some("tester"))?;
+
+        let err = backend.create_editor_session(&json!({}), Some("tester"), "https://web.example");
+        assert!(matches!(
+            err,
+            Err(Error::Api {
+                status: 413,
+                ref code,
+                ref message,
+            }) if code == "payload_too_large" && message.contains("web_paste_url")
+        ));
         Ok(())
     }
 }

@@ -280,13 +280,14 @@ evidence = [
 [[claims]]
 id = "stonyperms-command-tree"
 capability = "`/stonyperms` command tree"
-pumpkin = "`status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees"
+pumpkin = "`status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `reloadconfig`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees"
 siblings = "Same list minus `health`"
 status = "parity"
 assessment = "Yes"
 evidence = [
     "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
     "test:every_route_is_unique",
+    "test:reload_standalone_config_hot_swaps_web_urls_and_reports_structural_changes",
 ]
 
 [[claims]]
@@ -432,13 +433,14 @@ evidence = [
 [[claims]]
 id = "editor-sessions"
 capability = "Editor sessions (`/stonyperms editor`, `/stonyperms applyedits`)"
-pumpkin = "Bridge: live-save session through Gate or Velocity. Standalone: portable `sp1_` snapshot URL for the static StonyPermsWeb app, `sp1_`/`sp2_` apply codes, and `.spedit` files under `imports/`"
-siblings = "`POST /v1/editor/sessions`, `sp1_` codes, StonyPermsWeb"
+pumpkin = "Bridge: live-save session through Gate or Velocity. Standalone: zero-knowledge `SP1E` `#p=...` links and short `p1_...` apply codes via `standalone.web_paste_url`, automatic `#data=sp1_...` fallback (up to 64 KiB) with clickable `[Open Web Editor] [Copy URL]` buttons, offline `sp1_`/`sp2_` codes, and `.spedit` files under `imports/`"
+siblings = "`POST /v1/editor/sessions`, `SP1E` `#p=...` / `p1_...`, `sp1_` codes, StonyPermsWeb"
 status = "parity"
 assessment = "Yes"
-note = "— live save through a hub in bridge mode; offline code/file apply against the local store in standalone mode"
+note = "— live save through a hub in bridge mode; E2E-encrypted `SP1E` paste relay with automatic inline fallback and offline code/file apply in standalone mode"
 evidence = [
     "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/paste_e2e.rs",
     "file:crates/stonyperms-core/src/local/backend.rs",
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "test:editor_session_returns_the_browser_url",
@@ -446,24 +448,28 @@ evidence = [
     "test:editor_session_url_round_trips_a_standalone_snapshot",
     "test:canonical_portable_code_applies_to_the_standalone_store",
     "test:standalone_web_sessions_and_applyedits_work_locally",
+    "test:standalone_paste_disabled_and_fallback_paths_work",
+    "test:inline_fallback_rejects_payloads_over_64_kib",
     "doc:docs/configuration.md#standalone",
 ]
 
 [[claims]]
 id = "tree-sessions"
 capability = "Tree sessions (`/stonyperms tree`)"
-pumpkin = "Bridge: live session through Gate or Velocity. Standalone: portable `sp1_` tree snapshot with optional per-player results"
+pumpkin = "Bridge: live session through Gate or Velocity. Standalone: zero-knowledge `SP1E` `#p=...` tree link with automatic `#data=sp1_...` fallback and optional per-player results"
 siblings = "`POST /v1/tree/sessions`"
 status = "parity"
 assessment = "Yes"
-note = "— live viewer through a hub in bridge mode; portable viewer payload in standalone mode"
+note = "— live viewer through a hub in bridge mode; `SP1E` paste relay or inline portable payload in standalone mode"
 evidence = [
     "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/paste_e2e.rs",
     "file:crates/stonyperms-core/src/local/backend.rs",
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "test:tree_session_reports_the_node_count",
     "test:portable_tree_session_evaluates_for_a_player_and_filters_by_root",
     "test:standalone_web_sessions_and_applyedits_work_locally",
+    "test:standalone_paste_disabled_and_fallback_paths_work",
 ]
 
 [[claims]]
@@ -540,12 +546,13 @@ evidence = [
 [[claims]]
 id = "verbose"
 capability = "Verbose (`/stonyperms verbose`)"
-pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `paste` (stops recording and emits a portable StonyPermsWeb `/verbose#data=sp1_...` viewer link), `show [n]`, `clear`, rendered with source and contexts, gated behind `allow_read`"
+pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `paste` (stops recording and emits a short zero-knowledge `SP1E` `/verbose#p=...` link via `standalone.web_paste_url`, falling back to `/verbose#data=sp1_...`), `show [n]`, `clear`, rendered with source and contexts, gated behind `allow_read`"
 siblings = "Gate/Velocity recording plus the StonyPermsWeb verbose viewer"
 status = "parity"
 assessment = "Yes"
-note = "— `verbose paste` stops recording and encodes the recorded checks into the same portable `sp1_` `/verbose#data=` URL that StonyPermsWeb opens in any browser, without needing a live HTTP server inside the WASI plugin"
+note = "— `verbose paste` stops recording and emits an `SP1E` `#p=...` link (or falls back to `#data=sp1_...`) that StonyPermsWeb opens in any browser, without needing a live HTTP server inside the WASI plugin"
 evidence = [
+    "file:crates/stonyperms-core/src/local/paste_e2e.rs",
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "file:crates/stonyperms-pumpkin/src/commands/admin.rs",
     "test:verbose_paste_stops_recording_and_builds_portable_link",
@@ -788,17 +795,21 @@ evidence = [
 
 [[highlights]]
 id = "portable-web-sessions"
-label = "Portable web editor and tree"
+label = "SP1E and portable web editor and tree"
 body = '''
-standalone mode encodes `sp1_` editor and tree snapshots for the static
-StonyPermsWeb app and applies returned `sp1_`/`sp2_` codes (or
-`imports/<name>.spedit` files) locally; bridge mode keeps hub live save.
+standalone mode emits zero-knowledge `SP1E` `#p=...` editor, tree, and verbose
+links (and short `p1_...` apply codes) via `standalone.web_paste_url`,
+automatically falling back to inline `#data=sp1_...` links (up to 64 KiB) and
+applying returned `p1_`/`sp1_`/`sp2_` codes (or `imports/<name>.spedit` files)
+locally; bridge mode keeps hub live save.
 '''
 evidence = [
     "file:crates/stonyperms-core/src/local/editor.rs",
+    "file:crates/stonyperms-core/src/local/paste_e2e.rs",
     "file:crates/stonyperms-core/src/local/backend.rs",
     "test:editor_session_url_round_trips_a_standalone_snapshot",
     "test:portable_tree_session_evaluates_for_a_player_and_filters_by_root",
+    "test:standalone_paste_disabled_and_fallback_paths_work",
 ]
 
 [[highlights]]

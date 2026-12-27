@@ -22,7 +22,7 @@ The component declares three host permissions in its plugin metadata:
 
 | Permission | Why it is needed |
 | :--- | :--- |
-| `http.outbound` | `GET /v1/players/{uuid}`, `POST /v1/players/batch`, `POST /v1/check` against the Gate API |
+| `http.outbound` | `GET /v1/players/{uuid}`, `POST /v1/players/batch`, `POST /v1/check` against the Gate API in bridge mode, and optional zero-knowledge `SP1E` paste uploads/fetches against `standalone.web_paste_url` in standalone mode |
 | `fs.read.data` | Read `config.toml` and, when configured, the token files |
 | `fs.write.data` | Create `config.toml` with defaults on first start |
 
@@ -164,6 +164,39 @@ token that differs from the read token.
 `/stonyperms check` output includes the resolution source, for example
 `gate.command.server = true (group:admin)`. `undefined` means no node matched
 and Pumpkin's own default applies.
+
+## Standalone web editor & SP1E paste
+
+In `mode = "standalone"`, `/stonyperms editor`, `/stonyperms tree`, and
+`/stonyperms verbose paste` open [StonyPermsWeb](https://stonyperms.192015145.xyz/)
+without requiring an inbound HTTP server on the Pumpkin host:
+
+```toml
+[standalone]
+web_base_url = "https://stonyperms.192015145.xyz"
+# Default public SP1E ephemeral paste relay. Self-hostable (https:// or loopback http://),
+# or set to "" / "disabled" / "none" / "off" to disable external relay requests.
+web_paste_url = "https://paste.stonyperms.192015145.xyz"
+```
+
+- **Zero-knowledge `SP1E` links (`#p={id}.{key}`):** Payloads are gzip-compressed and
+  encrypted with AES-256-GCM (random 256-bit key and 96-bit nonce) before leaving the
+  server. The decryption key stays inside the URL `#fragment` (which browsers never send
+  to servers), so the relay only stores opaque ciphertext.
+- **Short apply codes (`/stonyperms applyedits p1_{id}.{key}`):** Saving edits in the
+  browser produces a short `p1_...` code that fits comfortably in Minecraft chat. The
+  plugin downloads and decrypts the ciphertext locally, verifies purpose and integrity,
+  and applies the edits.
+- **Automatic `#data=sp1_...` fallback:** When `standalone.web_paste_url` is disabled
+  or unreachable, session commands automatically fall back to inline `#data=sp1_...`
+  links (up to 64 KiB decompressed). In-game players receive clickable
+  `[Open Web Editor] [Copy URL]` buttons (with matching labels for tree and verbose
+  views); console senders receive the raw URL. Offline `sp1_`/`sp2_` codes and
+  `imports/<name>.spedit` files (`/stonyperms applyedits file <name>`) always work.
+- **Hot-reloading URLs (`/stonyperms reloadconfig`):** Reloads standalone storage from
+  disk **and** hot-reloads `standalone.web_base_url` and `standalone.web_paste_url`
+  without restarting Pumpkin. Invalid URLs leave the active URLs untouched, and
+  changes to other config fields are reported as still requiring a plugin restart.
 
 ## Administration access
 

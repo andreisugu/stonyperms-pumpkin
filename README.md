@@ -104,11 +104,18 @@ The family's web suite — permissions editor, wiki, and interactive demo — is
 [**stonyperms.192015145.xyz**](https://stonyperms.192015145.xyz/), served on GitHub Pages from
 [`stonyperms-gate`'s `web/`](https://github.com/andreisugu/stonyperms-gate/tree/main/web) directory.
 `/stonyperms editor` opens a session there in both modes. In bridge mode it asks the Gate or
-Velocity hub at `bridge.url` for a live-save link. In standalone mode it encodes a portable `sp1_`
-snapshot into the link; saving in the browser yields an `sp1_`/`sp2_` code that
-`/stonyperms applyedits <code>` applies locally. Long codes can be saved as
-`imports/<name>.spedit` under the plugin data folder and applied with
-`/stonyperms applyedits file <name>`. `/stonyperms tree` uses the same portable payload.
+Velocity hub at `bridge.url` for a live-save link. In standalone mode it uses zero-knowledge
+`SP1E` E2E-encrypted ephemeral paste links (`#p={id}.{key}`) via `standalone.web_paste_url`
+(default `https://paste.stonyperms.192015145.xyz`, self-hostable over `https://` or loopback
+`http://`, or opted out with `""` / `"disabled"` / `"none"` / `"off"`): the AES-256-GCM key stays
+in the URL `#fragment` (or the `p1_` code), so plaintext never hits the relay. Saving in the
+browser yields a short `/stonyperms applyedits p1_{id}.{key}` code (or a portable `sp1_`/`sp2_`
+code when the relay is disabled or unreachable). If the paste relay is disabled or unreachable,
+sessions automatically fall back to inline `#data=sp1_...` links (up to 64 KiB decompressed),
+rendered in-game with clickable `[Open Web Editor] [Copy URL]` buttons (and as a raw URL in
+console). Long portable codes can still be saved as `imports/<name>.spedit` under the plugin data
+folder and applied with `/stonyperms applyedits file <name>`. `/stonyperms tree` and
+`/stonyperms verbose paste` use the same `SP1E` + inline fallback flow.
 
 The adapter is intentionally a **WASM component**, matching Pumpkin's plugin ABI
 (`pumpkin:plugin@0.2.x`). It requests only `http.outbound`, `fs.read.data`, and
@@ -179,10 +186,17 @@ only a temporary permission node and leaves a permanent one alone, metadata prio
 stored and used for tie-breaking, and a record whose expiry has passed is ignored by
 evaluation. `unsettemp` applies to permission nodes and metadata alike, removing only an
 expiring value and leaving a permanent one in place instead of
-being stored without the duration. Standalone web sessions use the portable StonyPermsWeb
-flow: `/stonyperms editor` and `/stonyperms tree` encode an `sp1_` snapshot into a static
-StonyPermsWeb link, and `/stonyperms applyedits <code|file <name>>` applies the browser's
-`sp1_`/`sp2_` code or an `imports/<name>.spedit` file to the local store.
+being stored without the duration. Standalone web sessions use the zero-knowledge `SP1E` paste relay by default:
+`/stonyperms editor`, `/stonyperms tree`, and `/stonyperms verbose paste` upload an
+AES-256-GCM-encrypted blob to `standalone.web_paste_url` (default
+`https://paste.stonyperms.192015145.xyz`; opt out with `""` / `"disabled"` / `"none"` / `"off"`,
+or point at a self-hosted relay) and keep the decryption key inside the URL `#fragment`
+(`#p={id}.{key}`). `/stonyperms applyedits <p1_...|sp1_...|sp2_...|file <name>>` fetches and
+decrypts short `p1_` codes locally, or applies portable `sp1_`/`sp2_` codes and
+`imports/<name>.spedit` files offline. If the relay is disabled or unreachable, links
+automatically fall back to inline `#data=sp1_...` URLs (up to 64 KiB decompressed) with clickable
+`[Open Web Editor] [Copy URL]` buttons in-game. Run `/stonyperms reloadconfig` to hot-reload
+`standalone.web_base_url` and `standalone.web_paste_url` without restarting.
 
 The default layout is the canonical atomic JSON used by Gate and the Java bridge:
 
@@ -244,12 +258,13 @@ for mutating subcommands:
 /stonyperms refresh [player]                           re-fetch evaluated snapshots
 /stonyperms check <player|uuid> <permission>           authoritative single check
 /stonyperms reload [remote] | sync | networksync       cache or Gate reload
+/stonyperms reloadconfig                               reload standalone storage + web_base_url / web_paste_url
 /stonyperms search <query> [page]                      matching nodes and parents
 /stonyperms bulkupdate <scope> <update|delete> ...     mass edit, preview by default
 /stonyperms verbose [record|stop|paste|show]           why a node resolved the way it did
 /stonyperms export [name] | import <name> [--replace]  Gate-format backup and restore
 /stonyperms log [limit] [targetType=|target=|actor=]   audit trail
-/stonyperms editor | tree [root] | applyedits <code|file <name>>   StonyPermsWeb sessions (live or portable)
+/stonyperms editor | tree [root] | applyedits <code|file <name>>   StonyPermsWeb sessions (live, SP1E, or portable)
 /stonyperms user <target> ...                          info|groups|parents|perms|permission|
                                                        parent|meta|prefix|suffix|add|remove|
                                                        setprimary|promote|demote|clear
@@ -279,7 +294,7 @@ mode.
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
-| Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes — live save in bridge mode; portable `sp1_`/`sp2_` codes and `.spedit` files in standalone | Yes |
+| Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes — live save in bridge mode; zero-knowledge `SP1E` `#p=...` / `p1_...` codes with inline `#data=sp1_...` fallback, `sp1_`/`sp2_` codes, and `.spedit` files in standalone | Yes |
 | Audit log and chat/display formatting | Yes in both modes | Yes |
 | Live SSE updates (`/v1/events`) | Yes, as a bounded poll: one request per `api.sse_poll_seconds`, body dropped after at most 250 ms, off by default — 0.55-1.1 s propagation at a 1 s poll against 28-29 s for polling alone. A held body stalls this plugin's dispatch, so the polling form is deliberate — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone network SQL, placeholders | No | Yes (SQL, PAPI) |

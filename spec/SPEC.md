@@ -274,3 +274,53 @@ Hub HTTP API bearer tokens (both read and write tiers) resolve in strict order:
   versions (`0`, `2`, `99`, ...) are rejected cleanly. Auto-detected LuckPerms exports are converted
   to schema version `1` and remain supported.
 - `GET /v1/search` returns `groupHits` and `userHits` as JSON arrays (empty array `[]`, never `null`).
+
+---
+
+## 11. Zero-Knowledge E2E-Encrypted Ephemeral Paste Protocol (`SP1E`)
+
+When a proxy HTTP hub is not exposed (standalone Paper/Folia, Fabric/Quilt, NeoForge, Pumpkin, or Gate with `http_api.enabled = false`), StonyPerms can optionally exchange short clickable links and short `/sp applyedits` codes through an untrusted ephemeral paste relay without exposing plaintext permissions or allowing the relay to tamper with edits.
+
+### 11.1 Binary Envelope Format (`SP1E`)
+Every paste blob MUST use this exact byte layout:
+
+| Offset | Length | Field | Description |
+| :--- | ---: | :--- | :--- |
+| `0` | `4` | Magic | ASCII `"SP1E"` (`0x53 0x50 0x31 0x45`) |
+| `4` | `1` | Version | `0x01` |
+| `5` | `1` | Purpose | `0x01` = `editor-session`, `0x02` = `editor-apply`, `0x03` = `tree-session`, `0x04` = `verbose-session` |
+| `6` | `12` | Nonce | 96-bit cryptographically random AES-GCM nonce (unique per upload) |
+| `18` | `N + 16` | Ciphertext + Tag | `AES-256-GCM(key, nonce, gzip(utf8_json), aad=header[0..6])` with 128-bit authentication tag appended |
+
+- **Additional Authenticated Data (AAD):** Exact 6-byte prefix `header[0..6]` (`"SP1E" || version || purpose`). Callers MUST reject any envelope whose version != `0x01` or whose purpose byte does not equal the expected purpose before or alongside AEAD verification.
+- **Key:** 32 cryptographically random bytes (256-bit key), encoded as unpadded base64url (`[A-Za-z0-9_-]{43}`). Decoders MUST require exact 32-byte decoded length and reject padding (`=`) or trailing garbage.
+- **Size caps:**
+  - Encrypted envelope on wire: `35 <= bytes <= 1,048,576` (1 MiB).
+  - Decompressed UTF-8 JSON after `gunzip`: `<= 4,194,304` bytes (4 MiB) for session views (`0x01`, `0x03`, `0x04`); `<= 1,048,576` bytes (1 MiB) for `editor-apply` (`0x02`).
+
+### 11.2 URL & Command Encoding
+- **Browser URLs (key MUST remain strictly in `#fragment`, never query string):**
+  - Default relay (`https://paste.stonyperms.192015145.xyz`):
+    - `{webBaseUrl}/editor#p={id}.{key}`
+    - `{webBaseUrl}/tree#p={id}.{key}`
+    - `{webBaseUrl}/verbose#p={id}.{key}`
+  - Custom self-hosted relay: append `&relay={percentEncodedRelayOrigin}` inside `#fragment` (`#p={id}.{key}&relay=...`). Browser clients MUST validate `relay` is `https://` (or `http://127.0.0.1` / `http://localhost` / `http://[::1]` for local testing) with no credentials, query, or fragment.
+- **Apply command code:** `p1_{id}.{key}` matching `^p1_([A-Za-z0-9_-]{8,32})\.([A-Za-z0-9_-]{43})$`.
+  - Plugins MUST fetch `p1_` blobs ONLY from their own locally configured `web_paste_url` (never from any URL embedded in the command) to eliminate SSRF.
+  - Plugins MUST NOT follow HTTP redirects when talking to `web_paste_url`.
+  - After decrypting, validating, and applying a `p1_` (`0x02`) edit payload, plugins SHOULD issue a best-effort `DELETE /v1/pastes/{id}` so the edit blob is consumed immediately.
+
+### 11.3 Ephemeral Relay HTTP Contract
+- `GET /v1/health` -> `200 OK` JSON metadata (`ok`, `service`, `format: "SP1E"`, `version: 1`, `maxBytes`, `ttlSeconds`).
+- `POST /v1/pastes` -> body is raw `SP1E` bytes (`application/octet-stream`, `35..1048576` bytes, valid magic/version/purpose). Returns `201 Created` JSON `{"id":"...","expiresAt":"...","ttlSeconds":3600,"bytes":...}` with `Cache-Control: no-store`. Paste IDs MUST be 12+ cryptographically random base64url chars (`>= 72` bits entropy).
+- `GET /v1/pastes/{id}` -> returns `200 OK` raw `SP1E` bytes with `Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, or `404` if missing/expired.
+- `DELETE /v1/pastes/{id}` -> deletes ONLY if stored purpose is `0x02` (`editor-apply`), returning `204 No Content` (or `403` for non-apply purposes, `404` if absent/expired).
+
+### 11.4 Configuration & Automatic Fallback
+- Canonical config key: `standalone.web_paste_url` (TOML) / `standalone.web-paste-url` (Paper YAML) / `[standalone].web_paste_url` + legacy flat `web_paste_url` (Gate).
+- Default: `"https://paste.stonyperms.192015145.xyz"`.
+- Opt-out: `""`, `"disabled"`, `"none"`, or `"off"` disables external paste requests completely.
+- Validation: non-empty values MUST be `https://` (or loopback `http://127.0.0.1` / `localhost` / `[::1]` for testing) with no userinfo, query, or fragment.
+- Graceful fallback: if `web_paste_url` is unreachable, times out, returns a non-2xx status, or is disabled, session creation MUST fall back to inline `#data=sp1_...` (when within portable bounds) rather than failing `/sp editor`.
+- Cross-language conformance vectors live in `spec/conformance/paste_e2e.json`.
+

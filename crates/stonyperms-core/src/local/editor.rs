@@ -32,9 +32,11 @@ const PORTABLE_PREFIX: &str = "sp1_";
 const DELTA_PREFIX: &str = "sp2_";
 
 /// Maximum decompressed payload size, matching Gate and Java.
-const MAX_PORTABLE_CODE_BYTES: usize = 64 << 10;
+pub const MAX_PORTABLE_CODE_BYTES: usize = 64 << 10;
 /// Maximum number of users included in an editor snapshot, matching Gate/Java.
 pub(crate) const MAX_EDITOR_USERS: usize = 500;
+/// Maximum number of known permissions included in an editor snapshot, matching Gate/Java.
+pub(crate) const MAX_KNOWN_PERMISSIONS: usize = 5000;
 /// Maximum entries allowed in one context map.
 const MAX_EDITOR_CONTEXTS: usize = 16;
 /// Maximum bytes in editor text fields (display name, metadata value, context value).
@@ -77,6 +79,40 @@ pub(crate) struct EditorSavePayload {
 
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0
+}
+
+/// Metadata for a full StonyPermsWeb editor session, matching Gate and Java.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorSessionMetadata {
+    pub command_alias: String,
+    pub actor: String,
+    pub target_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filter: String,
+    pub time: i64,
+    pub expires_at: i64,
+    pub default_group: String,
+    pub revision: u64,
+    pub live_save: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub plugin_version: String,
+}
+
+/// Complete editor payload decoded by StonyPermsWeb's `/editor` UI, matching Gate and Java.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorSessionData {
+    pub token: String,
+    pub metadata: EditorSessionMetadata,
+    pub groups: Vec<Group>,
+    pub tracks: Vec<Track>,
+    pub users: Vec<User>,
+    pub known_permissions: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub potential_contexts: BTreeMap<String, Vec<String>>,
 }
 
 /// Summary returned by `applyedits`, matching Gate's `EditorApplySummary`.
@@ -165,13 +201,12 @@ struct VerboseSessionData {
     entries: Vec<PortableVerboseEntry>,
 }
 
-/// Encodes recorded permission checks into a portable StonyPermsWeb `/verbose#data=sp1_...` link.
-pub fn build_portable_verbose_url(
-    base_url: &str,
+/// Builds the raw UTF-8 JSON payload for a StonyPermsWeb `/verbose` session.
+pub fn build_verbose_session_json(
     actor: &str,
     command_alias: &str,
     entries: &[PortableVerboseEntry],
-) -> Result<String> {
+) -> Result<Vec<u8>> {
     let now_ms = now_unix().saturating_mul(1000);
     let actor = actor.trim();
     let uploaded_by = if actor.is_empty() { "Console" } else { actor }.to_owned();
@@ -211,7 +246,19 @@ pub fn build_portable_verbose_url(
         },
         entries: entries.to_vec(),
     };
-    let code = encode_portable(&payload)?;
+    serde_json::to_vec(&payload)
+        .map_err(|error| Error::Storage(format!("failed to encode verbose payload: {error}")))
+}
+
+/// Encodes recorded permission checks into a portable StonyPermsWeb `/verbose#data=sp1_...` link.
+pub fn build_portable_verbose_url(
+    base_url: &str,
+    actor: &str,
+    command_alias: &str,
+    entries: &[PortableVerboseEntry],
+) -> Result<String> {
+    let raw = build_verbose_session_json(actor, command_alias, entries)?;
+    let code = encode_portable_json(&raw)?;
     let origin = if base_url.trim().is_empty() {
         DEFAULT_PUBLIC_WEB_URL
     } else {
@@ -232,13 +279,11 @@ pub(crate) fn session_expiry_millis(now_ms: i64) -> i64 {
     now_ms.saturating_add(WEB_SESSION_TTL_SECONDS * 1000)
 }
 
-/// Encodes `payload` as a full-snapshot `sp1_` portable code.
-pub(crate) fn encode_portable<T: Serialize>(payload: &T) -> Result<String> {
-    let raw = serde_json::to_vec(payload)
-        .map_err(|error| Error::Storage(format!("failed to encode portable payload: {error}")))?;
+/// Encodes raw UTF-8 JSON bytes as a full-snapshot `sp1_` portable code.
+pub fn encode_portable_json(raw: &[u8]) -> Result<String> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder
-        .write_all(&raw)
+        .write_all(raw)
         .map_err(|error| Error::Storage(format!("failed to compress portable payload: {error}")))?;
     let compressed = encoder
         .finish()
@@ -299,7 +344,7 @@ pub(crate) fn decode_editor_payload(code: &str) -> Result<EditorSavePayload> {
 }
 
 /// Joins a web origin and path, trimming trailing slashes from the origin.
-pub(crate) fn join_web_path(base_url: &str, suffix: &str) -> String {
+pub fn join_web_path(base_url: &str, suffix: &str) -> String {
     let mut base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
         base = DEFAULT_PUBLIC_WEB_URL;
@@ -312,7 +357,7 @@ pub(crate) fn join_web_path(base_url: &str, suffix: &str) -> String {
 }
 
 /// Percent-escapes the small query values used by editor/tree links.
-pub(crate) fn url_escape_simple(value: &str) -> String {
+pub fn url_escape_simple(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
@@ -654,6 +699,125 @@ pub(crate) fn sanitize_editor_user_with_default(raw: User, default_group: &str) 
         prefixes,
         suffixes,
     })
+}
+
+/// Collects sorted, deduplicated known permissions from defaults, groups, users, and extras.
+pub(crate) fn collect_known_permissions(
+    groups: &[Group],
+    users: &[User],
+    extras: &[String],
+) -> Vec<String> {
+    let mut set: BTreeSet<String> = DEFAULT_KNOWN_PERMISSIONS
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect();
+    for group in groups {
+        for node in &group.nodes {
+            let key = node.key.trim();
+            if !key.is_empty() {
+                set.insert(key.to_owned());
+            }
+        }
+    }
+    for user in users {
+        for node in &user.nodes {
+            let key = node.key.trim();
+            if !key.is_empty() {
+                set.insert(key.to_owned());
+            }
+        }
+    }
+    for extra in extras {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() && trimmed.len() <= MAX_EDITOR_PERM_LEN && safe_text(trimmed) {
+            set.insert(trimmed.to_owned());
+        }
+    }
+    set.into_iter().take(MAX_KNOWN_PERMISSIONS).collect()
+}
+
+/// Collects sorted potential context suggestions from defaults, entities, servers, and extras.
+pub(crate) fn collect_potential_contexts(
+    groups: &[Group],
+    users: &[User],
+    servers: &[String],
+    extras: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut sets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let add_ctx = |sets: &mut BTreeMap<String, BTreeSet<String>>, raw_key: &str, raw_val: &str| {
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = raw_val.trim();
+        if key.is_empty() || val.is_empty() || !safe_text(&key) || !safe_text(val) {
+            return;
+        }
+        sets.entry(key).or_default().insert(val.to_owned());
+    };
+    let add_map = |sets: &mut BTreeMap<String, BTreeSet<String>>,
+                   map: &BTreeMap<String, String>| {
+        for (key, val) in map {
+            add_ctx(sets, key, val);
+        }
+    };
+
+    for value in ["lobby", "survival", "creative", "hub"] {
+        add_ctx(&mut sets, "server", value);
+    }
+    for value in ["world", "world_nether", "world_the_end", "hub"] {
+        add_ctx(&mut sets, "world", value);
+    }
+    for value in ["overworld", "the_nether", "the_end"] {
+        add_ctx(&mut sets, "dimension-type", value);
+    }
+    for value in ["survival", "creative", "adventure", "spectator"] {
+        add_ctx(&mut sets, "gamemode", value);
+    }
+    for server in servers {
+        add_ctx(&mut sets, "server", server);
+    }
+    for group in groups {
+        for node in &group.nodes {
+            add_map(&mut sets, &node.contexts);
+        }
+        for parent in &group.parents {
+            add_map(&mut sets, &parent.contexts);
+        }
+        for entry in &group.meta_entries {
+            add_map(&mut sets, &entry.contexts);
+        }
+        for affix in &group.prefixes {
+            add_map(&mut sets, &affix.contexts);
+        }
+        for affix in &group.suffixes {
+            add_map(&mut sets, &affix.contexts);
+        }
+    }
+    for user in users {
+        for node in &user.nodes {
+            add_map(&mut sets, &node.contexts);
+        }
+        for parent in &user.parents {
+            add_map(&mut sets, &parent.contexts);
+        }
+        for entry in &user.meta_entries {
+            add_map(&mut sets, &entry.contexts);
+        }
+        for affix in &user.prefixes {
+            add_map(&mut sets, &affix.contexts);
+        }
+        for affix in &user.suffixes {
+            add_map(&mut sets, &affix.contexts);
+        }
+    }
+    for (key, values) in extras {
+        for value in values {
+            add_ctx(&mut sets, key, value);
+        }
+    }
+
+    sets.into_iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(key, values)| (key, values.into_iter().collect()))
+        .collect()
 }
 
 /// Core vocabulary offered to the portable tree viewer when a store has few nodes.

@@ -696,11 +696,13 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["refresh"] => admin::refresh_all(context).await,
         ["refresh", "player"] => admin::refresh_player(context, &args::word(args, "player")).await,
         ["check", "player", "permission"] => admin::check(context, args).await,
-        ["reload"] | ["reloadconfig"] => admin::reload(context, false).await,
+        ["reload"] => admin::reload(context, false, false).await,
+        ["reloadconfig"] => admin::reload(context, false, true).await,
         ["reload", "target"] => {
             admin::reload(
                 context,
                 args::word(args, "target").eq_ignore_ascii_case("remote"),
+                false,
             )
             .await;
         }
@@ -746,8 +748,10 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["export", "name"] => admin::export(context, &args::greedy(args, "name")),
         ["import"] => admin::import(context, ""),
         ["import", "name"] => admin::import(context, &args::greedy(args, "name")),
-        ["verbose"] | ["v"] => admin::verbose(context, ""),
-        ["verbose", "args"] | ["v", "args"] => admin::verbose(context, &args::greedy(args, "args")),
+        ["verbose"] | ["v"] => admin::verbose(context, "").await,
+        ["verbose", "args"] | ["v", "args"] => {
+            admin::verbose(context, &args::greedy(args, "args")).await;
+        }
         ["bulkupdate", "args"] => admin::bulk_update(context, &args::greedy(args, "args")).await,
         ["search", "query"] => admin::search(context, &args::greedy(args, "query")).await,
         ["applyedits", "code"] | ["applyedit", "code"] => {
@@ -816,10 +820,10 @@ pub(crate) fn is_compact_url(url: &str) -> bool {
 /// Truncates very long URLs cleanly for chat hover tooltips.
 pub(crate) fn url_hover_preview(url: &str) -> String {
     let char_count = url.chars().count();
-    if char_count <= 88 {
+    if char_count <= 120 {
         return url.to_owned();
     }
-    let head: String = url.chars().take(84).collect();
+    let head: String = url.chars().take(116).collect();
     format!("{head}... ({char_count} chars)")
 }
 
@@ -1123,5 +1127,22 @@ mod tests {
                 compact: false,
             }
         );
+    }
+
+    #[test]
+    fn url_hover_preview_keeps_urls_up_to_120_chars_intact() {
+        let len_98 = format!(
+            "https://stonyperms.192015145.xyz/editor#p={}",
+            "a".repeat(56)
+        );
+        assert_eq!(len_98.len(), 98);
+        assert_eq!(url_hover_preview(&len_98), len_98);
+
+        let len_120 = "x".repeat(120);
+        assert_eq!(url_hover_preview(&len_120), len_120);
+
+        let len_121 = "x".repeat(121);
+        let truncated = url_hover_preview(&len_121);
+        assert_eq!(truncated, format!("{}... (121 chars)", "x".repeat(116)));
     }
 }

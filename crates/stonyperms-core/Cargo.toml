@@ -17,6 +17,8 @@ toml.workspace = true
 regex.workspace = true
 time.workspace = true
 http.workspace = true
+aes-gcm.workspace = true
+getrandom.workspace = true
 # `.json.gz` export bundles. The pure-Rust backend keeps the default build free of a C
 # toolchain, which the wasm32-wasip3 component requires.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

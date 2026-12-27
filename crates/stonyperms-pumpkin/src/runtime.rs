@@ -12,17 +12,22 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::permission::PermissionLevel;
 use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
+use stonyperms_core::local::paste_e2e::{
+    APPLY_CODE_PREFIX, MAX_PASTE_APPLY_JSON_BYTES, MAX_PASTE_CIPHERTEXT_BYTES,
+    PURPOSE_EDITOR_APPLY, PURPOSE_EDITOR_SESSION, PURPOSE_TREE_SESSION, PURPOSE_VERBOSE_SESSION,
+    build_browser_url, is_valid_paste_id, open_envelope, parse_apply_code, seal_envelope,
+};
 use stonyperms_core::local::{
     ClearScope, DataBundle, EngineConfig, ExportBundle, Group, ImportSummary, LocalBackend,
-    LocalEngine, LogFilters, PortableVerboseEntry, StandaloneBackend, build_portable_verbose_url,
-    now_unix,
+    LocalEngine, LogFilters, MAX_PORTABLE_CODE_BYTES, PortableVerboseEntry, StandaloneBackend,
+    build_verbose_session_json, encode_portable_json, join_web_path, now_unix, url_escape_simple,
 };
 use stonyperms_core::model::{
     BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
@@ -34,10 +39,13 @@ use stonyperms_core::{
     CachedSnapshot, Config, Error, Lookup, ParentMode, SnapshotCache, SnapshotFetch,
     StonyPermsClient, TempModifier, Transport, Tri,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::wasi_http::WasiTransport;
+use crate::wasi_http::{
+    self, MAX_PASTE_UPLOAD_RESPONSE_BYTES, PASTE_DELETE_TIMEOUT, PASTE_REQUEST_TIMEOUT,
+    WasiTransport,
+};
 
 /// Source label reported when no usable snapshot could answer a check.
 pub(crate) const UNAVAILABLE_SOURCE: &str = "bridge:unavailable";
@@ -161,9 +169,28 @@ pub(crate) struct SubjectSnapshot {
     pub(crate) age_seconds: u64,
 }
 
+/// Hot-reloadable standalone web URLs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WebUrls {
+    web_base_url: String,
+    web_paste_url: String,
+}
+
+/// Summary of a standalone `/stonyperms reloadconfig` run.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConfigReloadSummary {
+    /// True when `standalone.web_base_url` changed and was hot-swapped.
+    pub web_base_url_changed: bool,
+    /// True when `standalone.web_paste_url` changed and was hot-swapped.
+    pub web_paste_url_changed: bool,
+    /// Structural fields that changed on disk and still require a plugin restart.
+    pub restart_required_fields: Vec<&'static str>,
+}
+
 /// Shared adapter state.
 pub struct Runtime {
     config: Config,
+    web_urls: RwLock<WebUrls>,
     data_folder: PathBuf,
     backend: Backend,
     cache: Mutex<SnapshotCache>,
@@ -212,8 +239,13 @@ impl Runtime {
             config.request_timeout(),
         ));
         let client = StonyPermsClient::new(transport, config.clone());
+        let web_urls = WebUrls {
+            web_base_url: config.standalone.web_base_url.clone(),
+            web_paste_url: config.standalone.web_paste_url.clone(),
+        };
         Self {
             config,
+            web_urls: RwLock::new(web_urls),
             data_folder,
             backend: Backend::Bridge(Box::new(client)),
             cache: Mutex::new(SnapshotCache::new()),
@@ -236,8 +268,13 @@ impl Runtime {
         let storage = config.open_store(&data_folder)?;
         let engine = EngineConfig::from(&config.standalone);
         let backend = LocalBackend::new(storage, engine, config.bridge.default_actor.clone())?;
+        let web_urls = WebUrls {
+            web_base_url: config.standalone.web_base_url.clone(),
+            web_paste_url: config.standalone.web_paste_url.clone(),
+        };
         Ok(Self {
             config,
+            web_urls: RwLock::new(web_urls),
             data_folder,
             backend: Backend::Standalone(Box::new(backend)),
             cache: Mutex::new(SnapshotCache::new()),
@@ -253,6 +290,112 @@ impl Runtime {
     #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Returns the active (possibly hot-reloaded) `standalone.web_base_url`.
+    #[must_use]
+    pub fn web_base_url(&self) -> String {
+        self.web_urls
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .web_base_url
+            .clone()
+    }
+
+    /// Returns the active (possibly hot-reloaded) `standalone.web_paste_url`.
+    #[must_use]
+    pub fn web_paste_url(&self) -> String {
+        self.web_urls
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .web_paste_url
+            .clone()
+    }
+
+    /// Re-reads `config.toml` in standalone mode and hot-swaps `web_base_url` and `web_paste_url`.
+    ///
+    /// Structural settings (mode, storage backend/path, default group, write toggles, chat/IPC)
+    /// are compared against the loaded startup config and reported so operators know when a
+    /// plugin restart is still required.
+    pub fn reload_standalone_config(&self) -> stonyperms_core::Result<ConfigReloadSummary> {
+        if !self.is_standalone() {
+            return Err(Error::Unsupported(
+                "hot config reload is only supported in standalone mode".to_owned(),
+            ));
+        }
+        let path = self.data_folder.join("config.toml");
+        if !path.exists() {
+            return Err(Error::Config(format!("{} does not exist", path.display())));
+        }
+        let loaded = Config::load(&path)?;
+        let (web_base_url_changed, web_paste_url_changed) = {
+            let mut urls = self
+                .web_urls
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let base_changed = urls.web_base_url != loaded.standalone.web_base_url;
+            let paste_changed = urls.web_paste_url != loaded.standalone.web_paste_url;
+            urls.web_base_url
+                .clone_from(&loaded.standalone.web_base_url);
+            urls.web_paste_url
+                .clone_from(&loaded.standalone.web_paste_url);
+            (base_changed, paste_changed)
+        };
+        let mut restart_required_fields = Vec::new();
+        if self.config.mode != loaded.mode {
+            restart_required_fields.push("mode");
+        }
+        if self.config.server_name != loaded.server_name {
+            restart_required_fields.push("server_name");
+        }
+        if self.config.standalone.storage_type != loaded.standalone.storage_type {
+            restart_required_fields.push("standalone.storage_type");
+        }
+        if self.config.standalone.storage_dir != loaded.standalone.storage_dir {
+            restart_required_fields.push("standalone.storage_dir");
+        }
+        if self.config.standalone.storage_file != loaded.standalone.storage_file {
+            restart_required_fields.push("standalone.storage_file");
+        }
+        if self.config.standalone.table_prefix != loaded.standalone.table_prefix {
+            restart_required_fields.push("standalone.table_prefix");
+        }
+        if self.config.standalone.default_group != loaded.standalone.default_group {
+            restart_required_fields.push("standalone.default_group");
+        }
+        if self.config.standalone.primary_group_calculation
+            != loaded.standalone.primary_group_calculation
+        {
+            restart_required_fields.push("standalone.primary_group_calculation");
+        }
+        if self.config.standalone.write_enabled != loaded.standalone.write_enabled {
+            restart_required_fields.push("standalone.write_enabled");
+        }
+        if self.config.standalone.audit_log_enabled != loaded.standalone.audit_log_enabled {
+            restart_required_fields.push("standalone.audit_log_enabled");
+        }
+        if self.config.standalone.expiry_cleanup_seconds != loaded.standalone.expiry_cleanup_seconds
+        {
+            restart_required_fields.push("standalone.expiry_cleanup_seconds");
+        }
+        if self.config.standalone.stack != loaded.standalone.stack {
+            restart_required_fields.push("standalone.stack");
+        }
+        if self.config.chat.enabled != loaded.chat.enabled
+            || self.config.chat.format != loaded.chat.format
+            || self.config.chat.display != loaded.chat.display
+            || self.config.chat.contexts != loaded.chat.contexts
+        {
+            restart_required_fields.push("chat/display");
+        }
+        if self.config.ipc.allowed_plugins != loaded.ipc.allowed_plugins {
+            restart_required_fields.push("ipc.allowed_plugins");
+        }
+        Ok(ConfigReloadSummary {
+            web_base_url_changed,
+            web_paste_url_changed,
+            restart_required_fields,
+        })
     }
 
     /// True when this runtime evaluates local storage instead of Gate.
@@ -816,9 +959,10 @@ impl Runtime {
         log.iter().skip(skip).cloned().collect()
     }
 
-    /// Stops active verbose recording and encodes buffered checks into a portable
-    /// StonyPermsWeb `/verbose#data=sp1_...` link. Returns `Ok(None)` when empty.
-    pub fn verbose_paste_url(
+    /// Stops active verbose recording and encodes buffered checks into a short `SP1E`
+    /// encrypted paste URL when `standalone.web_paste_url` is enabled, falling back
+    /// cleanly to a portable `/verbose#data=sp1_...` link. Returns `Ok(None)` when empty.
+    pub async fn verbose_paste_url(
         &self,
         actor: &str,
         command_alias: &str,
@@ -847,12 +991,21 @@ impl Runtime {
                 }
             })
             .collect();
-        let url = build_portable_verbose_url(
-            &self.config.standalone.web_base_url,
-            actor,
-            command_alias,
-            &portable,
-        )?;
+        let json_bytes = build_verbose_session_json(actor, command_alias, &portable)?;
+        let web_base_url = self.web_base_url();
+        let paste_url = if self.is_standalone() {
+            self.web_paste_url()
+        } else {
+            String::new()
+        };
+        let url = build_session_url(
+            &web_base_url,
+            &paste_url,
+            "/verbose",
+            PURPOSE_VERBOSE_SESSION,
+            &json_bytes,
+        )
+        .await?;
         Ok(Some((url, portable.len())))
     }
 
@@ -1361,11 +1514,12 @@ impl Runtime {
 
     /// Opens a StonyPermsWeb editor session.
     ///
-    /// Bridge mode asks Gate or Velocity for a live session. Standalone mode builds a
-    /// portable `sp1_` snapshot link to the static StonyPermsWeb app instead.
+    /// Bridge mode asks Gate or Velocity for a live session. Standalone mode uploads an
+    /// `SP1E` encrypted snapshot to `standalone.web_paste_url` when enabled and falls back
+    /// cleanly to a portable `sp1_` snapshot link on any error or when disabled.
     pub async fn create_editor_session(
         &self,
-        request: serde_json::Value,
+        mut request: serde_json::Value,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<CreatedSession> {
         match &self.backend {
@@ -1374,15 +1528,58 @@ impl Runtime {
                 if !self.config.standalone.write_enabled {
                     return Err(Error::WriteDisabled);
                 }
-                local.create_editor_session(&request, actor, &self.config.standalone.web_base_url)
+                if let Some(obj) = request.as_object_mut() {
+                    let server_name = self.config.server_name.trim();
+                    if !server_name.is_empty() && !obj.contains_key("servers") {
+                        obj.insert("servers".to_owned(), serde_json::json!([server_name]));
+                    }
+                    if !self.config.chat.contexts.is_empty() && !obj.contains_key("extraContexts") {
+                        let extras: BTreeMap<String, Vec<String>> = self
+                            .config
+                            .chat
+                            .contexts
+                            .iter()
+                            .map(|(k, v)| (k.clone(), vec![v.clone()]))
+                            .collect();
+                        obj.insert("extraContexts".to_owned(), serde_json::json!(extras));
+                    }
+                }
+                let prepared = local.prepare_editor_session(&request, actor)?;
+                let route = if prepared.target_query.is_empty() {
+                    "/editor".to_owned()
+                } else {
+                    format!(
+                        "/editor?target={}",
+                        url_escape_simple(&prepared.target_query)
+                    )
+                };
+                let web_base_url = self.web_base_url();
+                let web_paste_url = self.web_paste_url();
+                let url = build_session_url(
+                    &web_base_url,
+                    &web_paste_url,
+                    &route,
+                    PURPOSE_EDITOR_SESSION,
+                    &prepared.payload_json,
+                )
+                .await?;
+                Ok(CreatedSession {
+                    token: prepared.token,
+                    url,
+                    apply_code: String::new(),
+                    expires_at: prepared.expires_at,
+                    live_save: false,
+                    count: 0,
+                })
             }
         }
     }
 
     /// Opens a permission-tree viewer session.
     ///
-    /// Standalone mode encodes the tree into a portable `sp1_` link without mutating storage, so
-    /// it remains available when `standalone.write_enabled = false`.
+    /// Standalone mode uploads an `SP1E` encrypted payload when `standalone.web_paste_url`
+    /// is enabled and falls back cleanly to a portable `sp1_` link without mutating storage,
+    /// so it remains available when `standalone.write_enabled = false`.
     pub async fn create_tree_session(
         &self,
         request: serde_json::Value,
@@ -1391,12 +1588,30 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.create_tree_session(request, actor).await,
             Backend::Standalone(local) => {
-                local.create_tree_session(&request, actor, &self.config.standalone.web_base_url)
+                let prepared = local.prepare_tree_session(&request, actor)?;
+                let web_base_url = self.web_base_url();
+                let web_paste_url = self.web_paste_url();
+                let url = build_session_url(
+                    &web_base_url,
+                    &web_paste_url,
+                    "/tree",
+                    PURPOSE_TREE_SESSION,
+                    &prepared.payload_json,
+                )
+                .await?;
+                Ok(CreatedSession {
+                    token: prepared.token,
+                    url,
+                    apply_code: String::new(),
+                    expires_at: prepared.expires_at,
+                    live_save: false,
+                    count: prepared.count,
+                })
             }
         }
     }
 
-    /// Applies a portable `sp1_`/`sp2_` edit code locally or through the hub.
+    /// Applies an encrypted `p1_` paste code or portable `sp1_`/`sp2_` edit code locally or through the hub.
     pub async fn apply_edits(
         &self,
         code: &str,
@@ -1407,6 +1622,40 @@ impl Runtime {
             Backend::Standalone(local) => {
                 if !self.config.standalone.write_enabled {
                     return Err(Error::WriteDisabled);
+                }
+                let trimmed = code.trim();
+                if trimmed.starts_with(APPLY_CODE_PREFIX) {
+                    let (id, key) = parse_apply_code(trimmed).ok_or_else(|| {
+                        Error::api(
+                            400,
+                            "invalid_apply_code",
+                            "invalid p1_ encrypted apply code",
+                        )
+                    })?;
+                    let raw_paste_url = self.web_paste_url();
+                    let paste_url = raw_paste_url.trim().trim_end_matches('/');
+                    if paste_url.is_empty() {
+                        return Err(Error::api(
+                            400,
+                            "paste_relay_disabled",
+                            "cannot resolve p1_ apply code because standalone.web_paste_url is disabled",
+                        ));
+                    }
+                    let url = format!("{paste_url}/v1/pastes/{id}");
+                    let (status, body) = wasi_http::get_binary_capped(
+                        &url,
+                        PASTE_REQUEST_TIMEOUT,
+                        MAX_PASTE_CIPHERTEXT_BYTES,
+                    )
+                    .await?;
+                    let json_bytes = decode_paste_apply_response(status, &body, &key)?;
+                    let response = local.apply_editor_json(&json_bytes, actor)?;
+                    if let Err(error) =
+                        wasi_http::delete_best_effort(&url, PASTE_DELETE_TIMEOUT).await
+                    {
+                        debug!(%error, paste_id = %id, "best-effort delete of applied paste failed");
+                    }
+                    return Ok(response);
                 }
                 local.apply_editor_code(code, actor)
             }
@@ -2368,6 +2617,134 @@ fn decision_for(
     stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts)
 }
 
+/// Validates a `POST /v1/pastes` response and returns the relay-assigned paste ID.
+fn parse_paste_upload_response(status: u16, body: &[u8]) -> stonyperms_core::Result<String> {
+    if (300..400).contains(&status) {
+        return Err(Error::api(
+            status,
+            "paste_redirect_rejected",
+            format!("paste relay returned redirect HTTP {status}; redirects are not followed"),
+        ));
+    }
+    if status != 201 {
+        return Err(Error::api(
+            status,
+            "paste_upload_failed",
+            format!("paste relay upload returned HTTP {status} (expected 201 Created)"),
+        ));
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|error| Error::Decode(format!("invalid JSON from paste relay upload: {error}")))?;
+    let id = parsed
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !is_valid_paste_id(id) {
+        return Err(Error::Decode(
+            "paste relay returned an invalid paste id".to_owned(),
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+/// Validates a `GET /v1/pastes/{id}` response and decrypts an `editor-apply` (`0x02`) envelope.
+fn decode_paste_apply_response(
+    status: u16,
+    body: &[u8],
+    key: &[u8; 32],
+) -> stonyperms_core::Result<Vec<u8>> {
+    if (300..400).contains(&status) {
+        return Err(Error::api(
+            status,
+            "paste_redirect_rejected",
+            format!("paste relay returned redirect HTTP {status}; redirects are not followed"),
+        ));
+    }
+    if status == 404 {
+        return Err(Error::api(
+            404,
+            "paste_not_found",
+            "encrypted paste not found or expired",
+        ));
+    }
+    if status != 200 {
+        return Err(Error::api(
+            status,
+            "paste_fetch_failed",
+            format!("paste relay returned HTTP {status}"),
+        ));
+    }
+    open_envelope(body, key, PURPOSE_EDITOR_APPLY, MAX_PASTE_APPLY_JSON_BYTES)
+}
+
+/// Encodes a session payload as an inline `#data=sp1_...` fallback URL, rejecting payloads
+/// that exceed [`MAX_PORTABLE_CODE_BYTES`] so callers never receive a link the browser rejects.
+fn encode_inline_fallback_url(
+    web_base_url: &str,
+    route: &str,
+    json_bytes: &[u8],
+) -> stonyperms_core::Result<String> {
+    if json_bytes.len() > MAX_PORTABLE_CODE_BYTES {
+        return Err(Error::api(
+            413,
+            "payload_too_large",
+            format!(
+                "session payload ({} bytes) exceeds the {MAX_PORTABLE_CODE_BYTES}-byte inline #data=sp1_ limit; check standalone.web_paste_url, narrow with a filter, or use bridge mode",
+                json_bytes.len()
+            ),
+        ));
+    }
+    let code = encode_portable_json(json_bytes)?;
+    Ok(join_web_path(web_base_url, &format!("{route}#data={code}")))
+}
+
+/// Seals and uploads a session payload to `paste_url`, falling back cleanly to `#data=sp1_...` on any error.
+async fn build_session_url(
+    web_base_url: &str,
+    paste_url: &str,
+    route: &str,
+    purpose: u8,
+    json_bytes: &[u8],
+) -> stonyperms_core::Result<String> {
+    let clean_paste = paste_url.trim().trim_end_matches('/');
+    if !clean_paste.is_empty() {
+        let uploaded = async {
+            let (envelope, key_b64) = seal_envelope(purpose, json_bytes)?;
+            let endpoint = format!("{clean_paste}/v1/pastes");
+            let (status, body) = wasi_http::post_binary(
+                &endpoint,
+                envelope,
+                "application/octet-stream",
+                PASTE_REQUEST_TIMEOUT,
+                MAX_PASTE_UPLOAD_RESPONSE_BYTES,
+            )
+            .await?;
+            let id = parse_paste_upload_response(status, &body)?;
+            Ok::<String, Error>(build_browser_url(
+                web_base_url,
+                route,
+                &id,
+                &key_b64,
+                clean_paste,
+            ))
+        }
+        .await;
+        match uploaded {
+            Ok(url) => return Ok(url),
+            Err(error) => {
+                warn!(
+                    %error,
+                    paste_url = %clean_paste,
+                    route,
+                    "failed to upload SP1E session to paste relay; falling back to inline #data=sp1_ URL"
+                );
+            }
+        }
+    }
+    encode_inline_fallback_url(web_base_url, route, json_bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2967,7 +3344,7 @@ mod tests {
         assert!(runtime.is_verbose());
         let uid = Uuid::new_v4();
         let _ = runtime.check_cached(uid, "demo.fly", &BTreeMap::new());
-        let pasted = runtime.verbose_paste_url("Console", "sp");
+        let pasted = block_on(runtime.verbose_paste_url("Console", "sp"));
         assert!(
             pasted.as_ref().is_ok_and(Option::is_some),
             "expected recorded verbose entries: {:?}",
@@ -2985,6 +3362,226 @@ mod tests {
             "unexpected verbose URL: {}",
             pasted.0
         );
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn paste_upload_response_validates_status_and_id() {
+        assert_eq!(
+            parse_paste_upload_response(201, br#"{"id":"Ab3xK9mQ2pLw","ttlSeconds":3600}"#).ok(),
+            Some("Ab3xK9mQ2pLw".to_owned())
+        );
+        for (status, body) in [
+            (200, br#"{"id":"12345678"}"#.as_slice()),
+            (302, br#"{"id":"Ab3xK9mQ2pLw"}"#.as_slice()),
+            (307, br#"{"id":"Ab3xK9mQ2pLw"}"#.as_slice()),
+            (204, b"".as_slice()),
+            (500, br#"{"error":"boom"}"#.as_slice()),
+            (201, br#"{"id":"short"}"#.as_slice()),
+            (201, br#"{"id":"bad/../id!!"}"#.as_slice()),
+            (201, b"not-json".as_slice()),
+        ] {
+            assert!(
+                parse_paste_upload_response(status, body).is_err(),
+                "expected rejection for HTTP {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn paste_apply_response_validates_status_and_decrypts_sp1e() {
+        let json = br#"{"groups":[],"tracks":[],"users":[],"deletedGroups":[],"deletedTracks":[],"deletedUsers":[]}"#;
+        let sealed = seal_envelope(PURPOSE_EDITOR_APPLY, json);
+        assert!(sealed.is_ok());
+        let Ok((envelope, key_b64)) = sealed else {
+            return;
+        };
+        let key = stonyperms_core::local::paste_e2e::decode_base64url_key(&key_b64);
+        assert!(key.is_some());
+        let Some(key) = key else {
+            return;
+        };
+
+        assert_eq!(
+            decode_paste_apply_response(200, &envelope, &key).ok(),
+            Some(json.to_vec())
+        );
+        assert!(decode_paste_apply_response(404, &envelope, &key).is_err());
+        assert!(decode_paste_apply_response(302, &envelope, &key).is_err());
+        assert!(decode_paste_apply_response(503, &envelope, &key).is_err());
+
+        // Session envelope (0x01) must fail to decrypt as editor-apply (0x02).
+        let session_sealed = seal_envelope(PURPOSE_EDITOR_SESSION, json);
+        assert!(session_sealed.is_ok());
+        let Ok((session_env, session_key_b64)) = session_sealed else {
+            return;
+        };
+        if let Some(session_key) =
+            stonyperms_core::local::paste_e2e::decode_base64url_key(&session_key_b64)
+        {
+            assert!(decode_paste_apply_response(200, &session_env, &session_key).is_err());
+        }
+    }
+
+    #[test]
+    fn standalone_paste_disabled_and_fallback_paths_work() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-paste-{}", Uuid::new_v4()));
+        let mut settings = Config {
+            mode: Mode::Standalone,
+            ..Config::default()
+        };
+        settings.standalone.storage_dir = directory.join("data").display().to_string();
+        settings.standalone.web_base_url = "https://web.example.com".to_owned();
+        settings.standalone.web_paste_url = String::new();
+        let runtime = Runtime::standalone(settings, directory.clone());
+        assert!(runtime.is_ok());
+        let Ok(runtime) = runtime else {
+            return;
+        };
+
+        let editor = block_on(runtime.create_editor_session(serde_json::json!({}), Some("Tester")));
+        assert!(editor.is_ok());
+        if let Ok(session) = editor {
+            assert!(
+                session
+                    .url
+                    .starts_with("https://web.example.com/editor#data=sp1_")
+            );
+        }
+
+        let tree = block_on(runtime.create_tree_session(serde_json::json!({}), Some("Tester")));
+        assert!(tree.is_ok());
+        if let Ok(session) = tree {
+            assert!(
+                session
+                    .url
+                    .starts_with("https://web.example.com/tree#data=sp1_")
+            );
+        }
+
+        // Valid p1_ code must fail explicitly when web_paste_url is disabled.
+        let valid_p1 = "p1_z4Rm9kLp2Q8v.pa6zhImS5-j9xsvcISo_ABUeY3R5QldYrba7jJGa7_A";
+        let disabled_err = block_on(runtime.apply_edits(valid_p1, Some("Tester")));
+        assert!(matches!(
+            disabled_err,
+            Err(Error::Api {
+                status: 400,
+                ref code,
+                ..
+            }) if code == "paste_relay_disabled"
+        ));
+
+        // Malformed p1_ code must fail with invalid_apply_code.
+        let bad_p1 = block_on(runtime.apply_edits("p1_bad.key", Some("Tester")));
+        assert!(matches!(
+            bad_p1,
+            Err(Error::Api {
+                status: 400,
+                ref code,
+                ..
+            }) if code == "invalid_apply_code"
+        ));
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn inline_fallback_rejects_payloads_over_64_kib() {
+        let oversized = vec![b'x'; MAX_PORTABLE_CODE_BYTES + 1];
+        let err = encode_inline_fallback_url("https://web.example.com", "/editor", &oversized);
+        assert!(matches!(
+            err,
+            Err(Error::Api {
+                status: 413,
+                ref code,
+                ref message,
+            }) if code == "payload_too_large"
+                && message.contains("standalone.web_paste_url")
+                && message.contains("filter")
+                && message.contains("bridge mode")
+        ));
+
+        let within = br#"{"groups":[],"tracks":[],"users":[]}"#;
+        let ok_url = encode_inline_fallback_url("https://web.example.com", "/editor", within);
+        assert!(
+            ok_url
+                .as_ref()
+                .is_ok_and(|u| u.starts_with("https://web.example.com/editor#data=sp1_"))
+        );
+    }
+
+    #[test]
+    fn reload_standalone_config_hot_swaps_web_urls_and_reports_structural_changes() {
+        let directory =
+            std::env::temp_dir().join(format!("stonyperms-reloadcfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).ok();
+        let config_path = directory.join("config.toml");
+        let initial_toml = r#"
+mode = "standalone"
+server_name = "pumpkin"
+
+[standalone]
+storage_type = "json"
+storage_dir = "data"
+web_base_url = "https://web-one.example.com"
+web_paste_url = "https://paste-one.example.com"
+"#;
+        assert!(std::fs::write(&config_path, initial_toml).is_ok());
+        let loaded = Config::load(&config_path);
+        assert!(loaded.is_ok());
+        let Ok(loaded) = loaded else {
+            return;
+        };
+        let runtime = Runtime::standalone(loaded, directory.clone());
+        assert!(runtime.is_ok());
+        let Ok(runtime) = runtime else {
+            return;
+        };
+
+        assert_eq!(runtime.web_base_url(), "https://web-one.example.com");
+        assert_eq!(runtime.web_paste_url(), "https://paste-one.example.com");
+
+        let updated_toml = r#"
+mode = "standalone"
+server_name = "pumpkin"
+
+[standalone]
+storage_type = "json"
+storage_dir = "data"
+default_group = "member"
+web_base_url = "https://web-two.example.com/"
+web_paste_url = "https://paste-two.example.com/"
+"#;
+        assert!(std::fs::write(&config_path, updated_toml).is_ok());
+        let summary = runtime.reload_standalone_config();
+        assert!(summary.is_ok());
+        if let Ok(summary) = summary {
+            assert!(summary.web_base_url_changed);
+            assert!(summary.web_paste_url_changed);
+            assert!(
+                summary
+                    .restart_required_fields
+                    .contains(&"standalone.default_group")
+            );
+        }
+        assert_eq!(runtime.web_base_url(), "https://web-two.example.com");
+        assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
+
+        // Invalid URL must fail reload without clobbering active URLs.
+        let invalid_toml = r#"
+mode = "standalone"
+server_name = "pumpkin"
+
+[standalone]
+storage_type = "json"
+storage_dir = "data"
+web_base_url = "https://web-two.example.com"
+web_paste_url = "http://insecure.example.com"
+"#;
+        assert!(std::fs::write(&config_path, invalid_toml).is_ok());
+        assert!(runtime.reload_standalone_config().is_err());
+        assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
 
         std::fs::remove_dir_all(&directory).ok();
     }

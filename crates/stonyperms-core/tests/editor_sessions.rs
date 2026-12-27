@@ -220,8 +220,13 @@ fn editor_session_url_round_trips_a_standalone_snapshot() {
     );
     let code = session.url.split_once("#data=").unwrap().1;
     let payload = decode_portable(code);
-    assert_eq!(payload["baseRevision"], source.revision().revision);
-    assert_eq!(payload["actor"], "Console");
+    assert_eq!(payload["metadata"]["revision"], source.revision().revision);
+    assert_eq!(payload["metadata"]["actor"], "Console");
+    assert!(payload["metadata"].get("uploadedBy").is_none());
+    assert_eq!(payload["metadata"]["commandAlias"], "sp");
+    assert_eq!(payload["metadata"]["defaultGroup"], "default");
+    assert!(payload["knownPermissions"].is_array());
+    assert!(payload["potentialContexts"].is_object());
     assert!(
         payload["groups"]
             .as_array()

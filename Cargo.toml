@@ -30,3 +30,5 @@ http = "1.6"
 tracing = "0.1"
 pumpkin-plugin-api = "0.3.0"
 wstd = "0.7.0"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+getrandom = "0.4"

@@ -88,7 +88,8 @@ Metadata priorities are stored and honoured during evaluation.
 | `default_group` | string | `"default"` | Fallback group for users without a stored one. |
 | `primary_group_calculation` | string | `"stored"` | `stored`, `parents-by-weight`, or `all-parents-by-weight`, matching `spec/SPEC.md` section 6.3. |
 | `write_enabled` | bool | `true` | Accept local writes in standalone mode. Set to `false` for a read-only standalone server; bridge mode uses `api.write_enabled` instead. |
-| `web_base_url` | string | `"https://stonyperms.192015145.xyz"` | Static StonyPermsWeb origin used for portable `/stonyperms editor` and `/stonyperms tree` links when standalone mode has no inbound HTTP server. Must be an absolute `http(s)` URL with no query or fragment; a trailing slash is stripped. |
+| `web_base_url` | string | `"https://stonyperms.192015145.xyz"` | Static StonyPermsWeb origin used for `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms verbose paste` links in standalone mode. Must be an absolute `http(s)` URL with no query or fragment; a trailing slash is stripped. Hot-reloadable via `/stonyperms reloadconfig`. |
+| `web_paste_url` | string | `"https://paste.stonyperms.192015145.xyz"` | Ephemeral zero-knowledge `SP1E` paste relay origin (self-hostable). Non-empty values must be `https://` (or loopback `http://127.0.0.1`, `localhost`, `[::1]`) with no credentials, query, fragment, whitespace, or control characters; trailing `/` is stripped. Set to `""`, `"disabled"`, `"none"`, or `"off"` (case-insensitive) to opt out and always emit inline `#data=sp1_...` links. Hot-reloadable via `/stonyperms reloadconfig`. |
 | `stack.prefix_enabled` | bool | `false` | Enable stacked prefixes (spec/SPEC.md section 7.2). |
 | `stack.prefix_start_spacer` | string | `""` | Text before the first prefix. |
 | `stack.prefix_mid_spacer` | string | `" "` | Text between prefixes. |
@@ -99,13 +100,17 @@ Metadata priorities are stored and honoured during evaluation.
 | `stack.suffix_end_spacer` | string | `""` | Text after the last suffix. |
 | `stack.deduplicate` | bool | `true` | Drop identical affix values, keeping the first occurrence. |
 
-Standalone `/stonyperms editor` and `/stonyperms tree` use the portable StonyPermsWeb
-flow: the link carries a compressed `sp1_` snapshot in its URL hash, the browser edits
-it without a server, and `/stonyperms applyedits <code>` applies the resulting `sp1_` or
-`sp2_` code locally. Codes longer than Minecraft's chat limit can be saved as
-`imports/<name>.spedit` under the plugin data folder and applied with
-`/stonyperms applyedits file <name>`. Bridge mode still asks Gate or Velocity for a
-live-save session instead.
+Standalone `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms verbose paste`
+prefer the zero-knowledge `SP1E` paste relay (`standalone.web_paste_url`): payloads are
+gzip-compressed and AES-256-GCM encrypted before upload, and the key stays in the URL
+`#fragment` (`#p={id}.{key}`). Saving in the browser returns a short
+`/stonyperms applyedits p1_{id}.{key}` code. When the relay is disabled or unreachable,
+links automatically fall back to inline `#data=sp1_...` URLs (up to 64 KiB decompressed)
+with clickable `[Open Web Editor] [Copy URL]` buttons in-game. Offline `sp1_`/`sp2_`
+codes and `imports/<name>.spedit` files (`/stonyperms applyedits file <name>`) remain
+supported. Run `/stonyperms reloadconfig` to hot-reload `web_base_url` and
+`web_paste_url` (other structural changes still require a restart). Bridge mode still
+asks Gate or Velocity for a live-save session instead.
 
 ### `storage_type = "sqlite"`
 

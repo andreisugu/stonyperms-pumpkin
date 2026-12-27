@@ -209,7 +209,7 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
     }
 }
 
-pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
+pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool) {
     if !context.allow_admin() {
         return;
     }
@@ -218,10 +218,45 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
         match context.runtime.reload(Some(&actor)).await {
             Ok(response) => {
                 let _ = context.runtime.refresh_all(context.server).await;
-                context.send(format_args!(
-                    "&aReloaded StonyPerms standalone storage from disk (revision {}); config changes need a plugin reload",
-                    response.revision
-                ));
+                if reload_config {
+                    match context.runtime.reload_standalone_config() {
+                        Ok(summary) => {
+                            let mut notes = Vec::new();
+                            if summary.web_base_url_changed {
+                                notes.push("web_base_url updated".to_owned());
+                            }
+                            if summary.web_paste_url_changed {
+                                notes.push("web_paste_url updated".to_owned());
+                            }
+                            let url_note = if notes.is_empty() {
+                                "web URLs unchanged".to_owned()
+                            } else {
+                                notes.join(", ")
+                            };
+                            context.send(format_args!(
+                                "&aReloaded StonyPerms standalone storage (revision {}) and config ({url_note})",
+                                response.revision
+                            ));
+                            if !summary.restart_required_fields.is_empty() {
+                                context.send(format_args!(
+                                    "&eNote: changes to {} still require a plugin restart.",
+                                    summary.restart_required_fields.join(", ")
+                                ));
+                            }
+                        }
+                        Err(error) => {
+                            context.send(format_args!(
+                                "&eReloaded standalone storage (revision {}), but config reload failed (keeping previous web URLs): {error}",
+                                response.revision
+                            ));
+                        }
+                    }
+                } else {
+                    context.send(format_args!(
+                        "&aReloaded StonyPerms standalone storage from disk (revision {}); use /stonyperms reloadconfig for web URL changes",
+                        response.revision
+                    ));
+                }
             }
             Err(error) => context.send(format_args!("&cReload failed: {error}")),
         }
@@ -603,8 +638,8 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
 ///
 /// A local ring buffer of resolved decisions. Turn recording on, exercise the server,
 /// then either inspect recent checks inline (`show`) or stop recording and export a
-/// portable StonyPermsWeb `/verbose#data=sp1_...` viewer link (`paste`).
-pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
+/// StonyPermsWeb viewer link (`paste`), preferring the `SP1E` paste relay when enabled.
+pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
     if !context.allow_read() {
         return;
     }
@@ -631,7 +666,7 @@ pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
             } else {
                 "stonyperms"
             };
-            match context.runtime.verbose_paste_url(&actor, alias) {
+            match context.runtime.verbose_paste_url(&actor, alias).await {
                 Ok(Some((url, count))) => {
                     let prefix = format!("&6[StonyPerms] &fVerbose viewer ({count} checks):");
                     context.send_url(
