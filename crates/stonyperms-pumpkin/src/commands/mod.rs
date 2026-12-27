@@ -27,6 +27,7 @@ use pumpkin_plugin_api::command::{
     CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
 };
 use pumpkin_plugin_api::commands::{CommandHandler, CommandSuggestionHandler};
+use pumpkin_plugin_api::common::NamedColor;
 use pumpkin_plugin_api::{Server, TextComponent};
 use stonyperms_core::Tri;
 
@@ -50,6 +51,53 @@ impl Ctx<'_> {
                 &message.to_string(),
                 '&',
             ));
+    }
+
+    /// Sends a clickable URL line for in-game players (compact `[Open ...]` + `[Copy URL]`
+    /// buttons for long portable `#data=sp1_...` links, clickable short URL + `[Copy]` for
+    /// live-session links) or prints the raw URL for console senders.
+    pub(crate) fn send_url(&self, prefix: &str, button_label: &str, url: &str, hover_hint: &str) {
+        let plan = url_display_plan(self.sender.is_player(), button_label, url, hover_hint);
+        match plan {
+            UrlDisplayPlan::ConsoleRaw => {
+                self.send(prefix);
+                self.send(format_args!("&b{url}"));
+            }
+            UrlDisplayPlan::Interactive {
+                open_label,
+                open_hover,
+                copy_label,
+                compact,
+            } => {
+                let open = TextComponent::text(&open_label)
+                    .color_named(NamedColor::Aqua)
+                    .underlined(true)
+                    .click_open_url(url)
+                    .hover_show_text(TextComponent::from_legacy_string_with_code(
+                        &open_hover,
+                        '&',
+                    ));
+
+                let copy = TextComponent::text(&copy_label)
+                    .color_named(if compact {
+                        NamedColor::Yellow
+                    } else {
+                        NamedColor::Gray
+                    })
+                    .click_copy_to_clipboard(url)
+                    .hover_show_text(TextComponent::from_legacy_string_with_code(
+                        "&7Click to copy the full URL to your clipboard",
+                        '&',
+                    ));
+
+                let root = TextComponent::from_legacy_string_with_code(&format!("{prefix} "), '&')
+                    .add_child(open)
+                    .add_text(" ")
+                    .add_child(copy);
+
+                self.sender.send_message(root);
+            }
+        }
     }
 
     /// Sends a multi-line record: header in the accent colour, detail lines in grey.
@@ -745,6 +793,75 @@ pub fn build(runtime: Arc<Runtime>) -> Command {
     command
 }
 
+/// How a web URL should be rendered for a command sender.
+#[derive(Debug, PartialEq, Eq)]
+enum UrlDisplayPlan {
+    /// Non-player / console sender: emit the raw URL on its own line so terminal users can copy it.
+    ConsoleRaw,
+    /// In-game player: render clickable `[Open ...]` + `[Copy URL]` (for long portable URLs)
+    /// or clickable short URL + `[Copy]`.
+    Interactive {
+        open_label: String,
+        open_hover: String,
+        copy_label: String,
+        compact: bool,
+    },
+}
+
+/// Returns `true` for portable `#data=` URLs or long links that would wrap across many chat lines.
+pub(crate) fn is_compact_url(url: &str) -> bool {
+    url.contains("#data=") || url.len() > 120
+}
+
+/// Truncates very long URLs cleanly for chat hover tooltips.
+pub(crate) fn url_hover_preview(url: &str) -> String {
+    let char_count = url.chars().count();
+    if char_count <= 88 {
+        return url.to_owned();
+    }
+    let head: String = url.chars().take(84).collect();
+    format!("{head}... ({char_count} chars)")
+}
+
+fn url_display_plan(
+    is_player: bool,
+    button_label: &str,
+    url: &str,
+    hover_hint: &str,
+) -> UrlDisplayPlan {
+    if !is_player {
+        return UrlDisplayPlan::ConsoleRaw;
+    }
+    let compact = is_compact_url(url);
+    let label = button_label.trim();
+    let open_label = if compact {
+        if label.is_empty() {
+            "[Open Link]".to_owned()
+        } else {
+            format!("[{label}]")
+        }
+    } else {
+        url.to_owned()
+    };
+    let hint = if hover_hint.trim().is_empty() {
+        "Click to open in browser"
+    } else {
+        hover_hint.trim()
+    };
+    let open_hover = format!("&e{hint}\n&8{}", url_hover_preview(url));
+    let copy_label = if compact {
+        "[Copy URL]".to_owned()
+    } else {
+        "[Copy]".to_owned()
+    };
+    UrlDisplayPlan::Interactive {
+        open_label,
+        open_hover,
+        copy_label,
+        compact,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -971,5 +1088,40 @@ mod tests {
                 "missing group parent action {expected}"
             );
         }
+    }
+
+    #[test]
+    fn url_display_plan_uses_compact_buttons_for_player_portable_urls() {
+        let portable = format!(
+            "https://stonyperms.192015145.xyz/editor#data=sp1_{}",
+            "A".repeat(400)
+        );
+        assert!(is_compact_url(&portable));
+        assert_eq!(
+            url_display_plan(false, "Open Web Editor", &portable, "Open in browser"),
+            UrlDisplayPlan::ConsoleRaw
+        );
+        let plan = url_display_plan(true, "Open Web Editor", &portable, "Open in browser");
+        assert_eq!(
+            plan,
+            UrlDisplayPlan::Interactive {
+                open_label: "[Open Web Editor]".to_owned(),
+                open_hover: format!("&eOpen in browser\n&8{}", url_hover_preview(&portable)),
+                copy_label: "[Copy URL]".to_owned(),
+                compact: true,
+            }
+        );
+
+        let live = "https://stonyperms.192015145.xyz/editor?session=abc123";
+        assert!(!is_compact_url(live));
+        assert_eq!(
+            url_display_plan(true, "Open Web Editor", live, "Open in browser"),
+            UrlDisplayPlan::Interactive {
+                open_label: live.to_owned(),
+                open_hover: format!("&eOpen in browser\n&8{live}"),
+                copy_label: "[Copy]".to_owned(),
+                compact: false,
+            }
+        );
     }
 }

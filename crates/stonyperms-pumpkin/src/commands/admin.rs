@@ -633,10 +633,13 @@ pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
             };
             match context.runtime.verbose_paste_url(&actor, alias) {
                 Ok(Some((url, count))) => {
-                    context.send(format_args!(
-                        "&6[StonyPerms] &fVerbose viewer link ({count} checks):"
-                    ));
-                    context.send(format_args!("&b{url}"));
+                    let prefix = format!("&6[StonyPerms] &fVerbose viewer ({count} checks):");
+                    context.send_url(
+                        &prefix,
+                        "Open Verbose Viewer",
+                        &url,
+                        "Click to open recorded checks in StonyPermsWeb",
+                    );
                 }
                 Ok(None) => {
                     context
@@ -976,8 +979,12 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
         .await
     {
         Ok(session) => {
-            context.send("&6[StonyPerms] &fWeb Editor link:");
-            context.send(format_args!("&b{}", session.url));
+            context.send_url(
+                "&6[StonyPerms] &fWeb Editor:",
+                "Open Web Editor",
+                &session.url,
+                "Click to open StonyPermsWeb in your browser",
+            );
             if !session.live_save {
                 context.send("&7After saving in the browser, run &f/stonyperms applyedits <code>");
             }
@@ -1018,18 +1025,20 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
         .await
     {
         Ok(session) => {
-            if player.is_empty() {
-                context.send(format_args!(
-                    "&6[StonyPerms] &fPermission tree ({} nodes):",
-                    session.count
-                ));
+            let prefix = if player.is_empty() {
+                format!("&6[StonyPerms] &fPermission tree ({} nodes):", session.count)
             } else {
-                context.send(format_args!(
+                format!(
                     "&6[StonyPerms] &fPermission tree for &e{player}&f ({} nodes):",
                     session.count
-                ));
-            }
-            context.send(format_args!("&b{}", session.url));
+                )
+            };
+            context.send_url(
+                &prefix,
+                "Open Permission Tree",
+                &session.url,
+                "Click to open Permission Tree Viewer",
+            );
         }
         Err(error) => context.send(format_args!(
             "&cFailed to generate permission tree: {error}"
