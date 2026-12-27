@@ -1026,7 +1026,10 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
     {
         Ok(session) => {
             let prefix = if player.is_empty() {
-                format!("&6[StonyPerms] &fPermission tree ({} nodes):", session.count)
+                format!(
+                    "&6[StonyPerms] &fPermission tree ({} nodes):",
+                    session.count
+                )
             } else {
                 format!(
                     "&6[StonyPerms] &fPermission tree for &e{player}&f ({} nodes):",
