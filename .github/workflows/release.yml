@@ -248,10 +248,22 @@ jobs:
       - name: Prepare Pumpkin Market metadata
         run: |
           python3 - <<'PY'
-          import json
+          import json, re
           from pathlib import Path
 
-          description = Path("docs/storefront/pumpkin.md").read_text(encoding="utf-8").strip()
+          # Pumpkin Market renders uploaded screenshots in its native gallery above the
+          # description and does not constrain raw wide <img> tags inside .pd-prose.
+          # Strip redundant wide inline banner/screenshot images so the listing never
+          # overflows behind the sidebar, keeping shields badges and all documentation intact.
+          raw = Path("docs/storefront/pumpkin.md").read_text(encoding="utf-8")
+          lines = [
+              line
+              for line in raw.splitlines()
+              if "storefront-banner-pumpkin.png" not in line
+              and "stonyperms-web-editor.png" not in line
+          ]
+          body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+          description = "# StonyPerms for PumpkinMC\n\n" + body
           Path("market-metadata.json").write_text(
               json.dumps({"translatedDescriptions": {"en-US": description}}, indent=2) + "\n",
               encoding="utf-8",
