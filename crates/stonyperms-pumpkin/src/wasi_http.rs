@@ -29,12 +29,16 @@ impl WasiTransport {
     }
 }
 
-/// Builds the client with the configured connect and first-byte timeouts.
+/// Builds the client with the configured connect timeout and an explicit first-byte timeout.
+///
+/// Ordinary requests use `request_timeout`, while a streaming read uses its own (bounded)
+/// deadline: an SSE poll must stop waiting for the response headers inside the event read
+/// budget instead of holding dispatch for the full request timeout.
 #[cfg(target_os = "wasi")]
-fn build_client(transport: &WasiTransport) -> Client {
+fn build_client(transport: &WasiTransport, first_byte_timeout: Duration) -> Client {
     let mut client = Client::new();
     client.set_connect_timeout(transport.connect_timeout);
-    client.set_first_byte_timeout(transport.request_timeout);
+    client.set_first_byte_timeout(first_byte_timeout.max(Duration::from_millis(1)));
     client
 }
 
@@ -56,7 +60,7 @@ impl Transport for WasiTransport {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse>> {
         Box::pin(async move {
             let request = build_request(request)?;
-            let mut client = build_client(self);
+            let mut client = build_client(self, self.request_timeout);
             client.set_between_bytes_timeout(self.request_timeout);
             let response = client
                 .send(request)
@@ -99,8 +103,8 @@ impl Transport for WasiTransport {
             // that stops producing bytes must not keep this request alive, or the
             // plugin would hold a response across host ticks. One millisecond is
             // the smallest value the option accepts as a real timeout.
-            let mut client = build_client(self);
-            client.set_between_bytes_timeout(deadline.max(Duration::from_millis(1)));
+            let mut client = build_client(self, deadline);
+            client.set_between_bytes_timeout(deadline);
             let response = client
                 .send(request)
                 .await

@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use pumpkin_plugin_api::events::{
-    EventHandler, EventRef, PlayerChatEvent, PlayerJoinEvent, PlayerPermissionCheckEvent,
+    EventHandler, EventRef, PlayerChangeWorldEvent, PlayerChangedWorldEvent, PlayerChatEvent,
+    PlayerJoinEvent, PlayerLeaveEvent, PlayerPermissionCheckEvent,
 };
 use pumpkin_plugin_api::{Server, scheduler};
 use tracing::warn;
@@ -94,6 +95,69 @@ impl EventHandler<PlayerJoinEvent> for PlayerJoin {
                 runtime.update_display_name(&player);
             }
         });
+    }
+}
+
+/// Drops cached snapshots when a player disconnects.
+pub struct PlayerLeave {
+    /// Shared adapter state.
+    pub runtime: Arc<Runtime>,
+}
+
+impl EventHandler<PlayerLeaveEvent> for PlayerLeave {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(leave) = event.get() else {
+            return;
+        };
+        self.runtime.player_left(uuid_of(&leave.player));
+    }
+}
+
+/// Prefetches the destination-world snapshot before a world transfer completes.
+pub struct PlayerChangeWorld {
+    /// Shared adapter state.
+    pub runtime: Arc<Runtime>,
+}
+
+impl EventHandler<PlayerChangeWorldEvent> for PlayerChangeWorld {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerChangeWorldEvent>) {
+        let Ok(change) = event.get() else {
+            return;
+        };
+        if change.cancelled {
+            return;
+        }
+        let uuid = uuid_of(&change.player);
+        let world = change.new_world.get_name();
+        if let Err(error) = self.runtime.refresh_world(uuid, &world).await {
+            warn!(%error, "stonyperms world-change refresh failed");
+        }
+    }
+}
+
+/// Refreshes the destination-world snapshot and display name once a world switch completes.
+pub struct PlayerChangedWorld {
+    /// Shared adapter state.
+    pub runtime: Arc<Runtime>,
+}
+
+impl EventHandler<PlayerChangedWorldEvent> for PlayerChangedWorld {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerChangedWorldEvent>) {
+        let Ok(change) = event.get() else {
+            return;
+        };
+        if change.cancelled {
+            return;
+        }
+        let wit_uuid = change.player.get_id();
+        let uuid = uuid_of(&change.player);
+        let world = change.to_world.get_name();
+        if let Err(error) = self.runtime.refresh_world(uuid, &world).await {
+            warn!(%error, "stonyperms world-change refresh failed");
+        }
+        if let Some(player) = server.get_player_by_uuid(wit_uuid) {
+            self.runtime.update_display_name(&player);
+        }
     }
 }
 

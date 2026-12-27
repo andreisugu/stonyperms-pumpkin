@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use regex::{Regex, RegexBuilder};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 /// Maximum number of shorthand expansions for one permission pattern.
@@ -199,7 +199,10 @@ impl Node {
             return MatchResult::default();
         }
         let raw_key = self.key.trim();
-        if raw_key.len() > 2 && raw_key[..2].eq_ignore_ascii_case("r=") {
+        if raw_key
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("r="))
+        {
             let pattern = raw_key[2..].trim();
             if pattern.is_empty() {
                 return MatchResult::default();
@@ -230,14 +233,15 @@ impl Node {
                     specificity: 1,
                 };
             }
-            if let Some(prefix) = key.strip_suffix('*')
-                && target.starts_with(prefix)
-            {
-                return MatchResult {
-                    matched: true,
-                    exact: false,
-                    specificity: prefix.len(),
-                };
+            if key.ends_with(".*") {
+                let prefix = &key[..key.len() - 1];
+                if target.starts_with(prefix) {
+                    return MatchResult {
+                        matched: true,
+                        exact: false,
+                        specificity: prefix.len(),
+                    };
+                }
             }
             return MatchResult::default();
         }
@@ -255,12 +259,12 @@ impl Node {
             if candidate == "*" && specificity < 1 {
                 matched = true;
                 specificity = 1;
-            } else if let Some(prefix) = candidate.strip_suffix('*')
-                && target.starts_with(prefix)
-                && prefix.len() > specificity
-            {
-                matched = true;
-                specificity = prefix.len();
+            } else if candidate.ends_with(".*") {
+                let prefix = &candidate[..candidate.len() - 1];
+                if target.starts_with(prefix) && prefix.len() > specificity {
+                    matched = true;
+                    specificity = prefix.len();
+                }
             }
         }
         MatchResult {
@@ -291,24 +295,42 @@ impl Node {
     }
 }
 
-fn regex_cache() -> &'static Mutex<BTreeMap<String, Option<Regex>>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Option<Regex>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+/// Maximum number of compiled regexes kept in the process-wide cache, matching
+/// `maxCompiledRegexCache` in SPEC.md.
+const MAX_REGEX_CACHE: usize = 1024;
+
+/// Bounded FIFO cache of compiled permission regexes.
+#[derive(Default)]
+struct RegexCache {
+    entries: BTreeMap<String, Regex>,
+    order: Vec<String>,
+}
+
+fn regex_cache() -> &'static Mutex<RegexCache> {
+    static CACHE: OnceLock<Mutex<RegexCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(RegexCache::default()))
 }
 
 fn compile_regex(pattern: &str) -> Option<Regex> {
-    let mut cache = regex_cache()
+    let mut guard = regex_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(cached) = cache.get(pattern) {
-        return cached.clone();
+    if let Some(cached) = guard.entries.get(pattern) {
+        return Some(cached.clone());
     }
     let compiled = RegexBuilder::new(&format!("^(?:{pattern})$"))
         .case_insensitive(true)
         .build()
-        .ok();
-    cache.insert(pattern.to_owned(), compiled.clone());
-    compiled
+        .ok()?;
+    if guard.order.len() >= MAX_REGEX_CACHE
+        && let Some(oldest) = guard.order.first().cloned()
+    {
+        guard.order.remove(0);
+        guard.entries.remove(&oldest);
+    }
+    guard.order.push(pattern.to_owned());
+    guard.entries.insert(pattern.to_owned(), compiled.clone());
+    Some(compiled)
 }
 
 /// Expands `{a,b}`, `(a|b)`, and `{1-5}` shorthand patterns.
@@ -595,11 +617,21 @@ pub struct SearchResponse {
     #[serde(default)]
     pub query: String,
     /// Hits on group records.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub group_hits: Vec<SearchHit>,
     /// Hits on user records.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub user_hits: Vec<SearchHit>,
+}
+
+/// Deserializes an explicit JSON `null` as `T::default()` so nullable wire arrays are
+/// tolerated instead of failing the whole response.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// An ephemeral StonyPermsWeb session created through the write API.

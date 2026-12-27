@@ -1022,13 +1022,24 @@ fn read_spedit_file(data_folder: &Path, raw_name: &str) -> Result<String, String
     } else {
         format!("{raw}.spedit")
     };
-    let path = data_folder.join("imports").join(&clean);
-    let metadata = std::fs::metadata(&path)
+    let imports_dir = data_folder.join("imports");
+    let canonical_dir = std::fs::canonicalize(&imports_dir)
         .map_err(|error| format!("could not read {clean}: {error}"))?;
+    let path = imports_dir.join(&clean);
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| format!("could not read {clean}: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{clean} must be a regular file"));
+    }
+    let canonical =
+        std::fs::canonicalize(&path).map_err(|error| format!("could not read {clean}: {error}"))?;
+    if !canonical.starts_with(&canonical_dir) {
+        return Err(format!("{clean} escapes the imports directory"));
+    }
     if metadata.len() > MAX_SPEDIT_BYTES {
         return Err(format!("{clean} is too large"));
     }
-    let content = std::fs::read_to_string(&path)
+    let content = std::fs::read_to_string(&canonical)
         .map_err(|error| format!("could not read {clean}: {error}"))?;
     Ok(content.trim().to_owned())
 }
@@ -1087,8 +1098,7 @@ mod tests {
 
     #[test]
     fn spedit_files_are_read_from_imports_without_traversal() {
-        let directory =
-            std::env::temp_dir().join(format!("stonyperms-spedit-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("stonyperms-spedit-{}", Uuid::new_v4()));
         let imports = directory.join("imports");
         assert!(std::fs::create_dir_all(&imports).is_ok());
         assert!(std::fs::write(imports.join("changes.spedit"), " sp1_abc \n").is_ok());

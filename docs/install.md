@@ -143,7 +143,7 @@ base_url = "http://127.0.0.1:8737"
 token_file = "/etc/stonyperms/read.token"
 ```
 
-`token_file` wins over an environment variable and loses to an inline `token`;
+Environment variables take highest precedence, followed by `token_file`, then inline `token`;
 the full order is in [configuration.md](configuration.md#credential-resolution-order).
 
 A read token must be **at least 16 characters**; the adapter rejects shorter

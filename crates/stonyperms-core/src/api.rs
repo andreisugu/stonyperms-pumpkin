@@ -526,7 +526,9 @@ impl StonyPermsClient {
             "durationSeconds": duration_seconds,
             "contexts": contexts,
         });
-        if let Some(priority) = priority {
+        if let Some(priority) = priority
+            && priority != 0
+        {
             body["priority"] = json!(priority);
         }
         self.write(
@@ -593,6 +595,33 @@ impl StonyPermsClient {
         .await
     }
 
+    /// Sets a user prefix in replace mode, replacing every prefix sharing its contexts.
+    pub async fn set_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+            "mode": "set",
+        });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/prefixes", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
     /// Removes a user prefix by priority.
     pub async fn remove_prefix(
         &self,
@@ -628,6 +657,33 @@ impl StonyPermsClient {
             "priority": priority,
             "durationSeconds": duration_seconds,
             "contexts": contexts,
+        });
+        self.write(
+            Method::POST,
+            &format!("/v1/users/{}/suffixes", percent_encode(id.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Sets a user suffix in replace mode, replacing every suffix sharing its contexts.
+    pub async fn set_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+            "mode": "set",
         });
         self.write(
             Method::POST,
@@ -885,7 +941,9 @@ impl StonyPermsClient {
             "durationSeconds": duration_seconds,
             "contexts": contexts,
         });
-        if let Some(priority) = priority {
+        if let Some(priority) = priority
+            && priority != 0
+        {
             body["priority"] = json!(priority);
         }
         self.write(
@@ -952,6 +1010,33 @@ impl StonyPermsClient {
         .await
     }
 
+    /// Sets a group prefix in replace mode, replacing every prefix sharing its contexts.
+    pub async fn group_set_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+            "mode": "set",
+        });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/prefixes", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
     /// Removes a group prefix.
     pub async fn group_remove_prefix(
         &self,
@@ -987,6 +1072,33 @@ impl StonyPermsClient {
             "priority": priority,
             "durationSeconds": duration_seconds,
             "contexts": contexts,
+        });
+        self.write(
+            Method::POST,
+            &format!("/v1/groups/{}/suffixes", percent_encode(name.trim())),
+            Some(body),
+            actor,
+            None,
+        )
+        .await
+    }
+
+    /// Sets a group suffix in replace mode, replacing every suffix sharing its contexts.
+    pub async fn group_set_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let body = json!({
+            "value": value,
+            "priority": priority,
+            "durationSeconds": duration_seconds,
+            "contexts": contexts,
+            "mode": "set",
         });
         self.write(
             Method::POST,
@@ -1368,6 +1480,10 @@ pub enum ParentMode {
     Set,
     /// Stack duration onto an existing association.
     Accumulate,
+    /// Replace an existing association, keeping a longer active expiry.
+    Replace,
+    /// Reject a temporary addition when a matching active entry exists.
+    Deny,
 }
 
 impl ParentMode {
@@ -1378,6 +1494,8 @@ impl ParentMode {
             Self::Add => "add",
             Self::Set => "set",
             Self::Accumulate => "accumulate",
+            Self::Replace => "replace",
+            Self::Deny => "deny",
         }
     }
 
@@ -1387,7 +1505,43 @@ impl ParentMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "set" => Self::Set,
             "accumulate" | "accum" => Self::Accumulate,
+            "replace" => Self::Replace,
+            "deny" => Self::Deny,
             _ => Self::Add,
+        }
+    }
+}
+
+/// Collision modifier applied when writing a temporary entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TempModifier {
+    /// Replace an existing entry, keeping the longer active expiry.
+    #[default]
+    Replace,
+    /// Add the requested duration to an active existing expiry.
+    Accumulate,
+    /// Refuse the write when an active or permanent matching entry exists.
+    Deny,
+}
+
+impl TempModifier {
+    /// Returns the wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Accumulate => "accumulate",
+            Self::Deny => "deny",
+        }
+    }
+
+    /// Parses a modifier, defaulting to replace.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "accumulate" | "accum" => Self::Accumulate,
+            "deny" => Self::Deny,
+            _ => Self::Replace,
         }
     }
 }

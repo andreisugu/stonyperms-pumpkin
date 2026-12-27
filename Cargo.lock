@@ -780,6 +780,7 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "http",
+ "md-5",
  "regex",
  "rusqlite",
  "serde",

@@ -59,9 +59,17 @@ pub fn resolve_at(
     contexts: &BTreeMap<String, String>,
     now_epoch_seconds: i64,
 ) -> Decision {
+    if snapshot.user.uuid.is_none()
+        && snapshot.user.username.is_empty()
+        && snapshot.user.primary_group.is_empty()
+        && snapshot.groups.is_empty()
+        && snapshot.nodes.is_empty()
+    {
+        return Decision::undefined("none (nil user)");
+    }
     let target = permission.trim().to_ascii_lowercase();
     if target.is_empty() {
-        return Decision::undefined("default");
+        return Decision::undefined("default (undefined)");
     }
 
     // Preserve the evaluation order of the snapshot by walking sources in the
@@ -108,7 +116,11 @@ pub fn resolve_at(
         }
         if let Some((node, matched)) = best {
             let label = if matched.exact {
-                source
+                if source == "user" {
+                    "user:direct".to_owned()
+                } else {
+                    source
+                }
             } else {
                 format!("{source}:wildcard ({})", node.key)
             };
@@ -120,7 +132,49 @@ pub fn resolve_at(
         }
     }
 
-    Decision::undefined("default")
+    if let Some(decision) = synthetic_group_permission(snapshot, &target) {
+        return decision;
+    }
+
+    Decision::undefined("default (undefined)")
+}
+
+/// LuckPerms-style synthetic group permissions evaluated only when no explicit node matched.
+fn synthetic_group_permission(snapshot: &Snapshot, target: &str) -> Option<Decision> {
+    let mut primary = snapshot.user.primary_group.trim().to_ascii_lowercase();
+    if primary.is_empty() {
+        primary = "default".to_owned();
+    }
+    let granted = || {
+        Some(Decision {
+            value: Tri::True,
+            source: format!("synthetic:{target}"),
+            node: None,
+        })
+    };
+    if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
+        let name = name.trim();
+        if !name.is_empty() && primary == name {
+            return granted();
+        }
+        return None;
+    }
+    let name = target
+        .strip_prefix("stonyperms.group.")
+        .or_else(|| target.strip_prefix("group."))?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    if primary == name
+        || snapshot
+            .groups
+            .iter()
+            .any(|group| group.name.eq_ignore_ascii_case(name))
+    {
+        return granted();
+    }
+    None
 }
 
 fn better_match(
@@ -227,7 +281,7 @@ mod tests {
         let contexts = BTreeMap::new();
         let result = resolve(&snapshot, "vip.keep", &contexts);
         assert_eq!(result.value, Tri::True);
-        assert_eq!(result.source, "user");
+        assert_eq!(result.source, "user:direct");
     }
 
     #[test]

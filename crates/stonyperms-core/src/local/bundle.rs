@@ -34,6 +34,9 @@ use crate::{Error, Result};
 
 const MAX_EXPANDED_LP_CONTEXTS: usize = 64;
 
+/// Maximum decompressed size of an imported bundle, matching the 16 MiB cap.
+pub const MAX_IMPORT_BUNDLE_BYTES: usize = 16 << 20;
+
 /// The only bundle version Gate writes (`exportSchemaVersion` in `manager/bulk_ops.go`).
 pub const EXPORT_SCHEMA_VERSION: u32 = 1;
 
@@ -143,19 +146,61 @@ pub fn resolve_export_path(dir: &Path, raw_name: &str, for_write: bool) -> Resul
         } else {
             format!("{clean}.json")
         };
-        return Ok((dir.join(file), gzip));
+        match fs::canonicalize(dir) {
+            Ok(canonical_dir) => {
+                let path = canonical_dir.join(file);
+                ensure_no_symlink_escape(&canonical_dir, &path)?;
+                return Ok((path, gzip));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((dir.join(file), gzip));
+            }
+            Err(error) => return Err(storage_error("resolve the export directory", &error)),
+        }
     }
 
+    let canonical_dir = fs::canonicalize(dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Error::api(
+                404,
+                "not_found",
+                format!("export file \"{clean}\" not found in {}", dir.display()),
+            )
+        } else {
+            storage_error("resolve the export directory", &error)
+        }
+    })?;
     let mut candidates = vec![clean.to_owned()];
     if !lower.ends_with(".json") && !lower.ends_with(".json.gz") {
         candidates.push(format!("{clean}.json"));
         candidates.push(format!("{clean}.json.gz"));
     }
     for candidate in candidates {
-        let path = dir.join(&candidate);
-        if path.is_file() {
+        let path = canonical_dir.join(&candidate);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage_error("inspect the export file", &error)),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(Error::api(
+                400,
+                "invalid_request",
+                "export path cannot be a symlink",
+            ));
+        }
+        let canonical = fs::canonicalize(&path)
+            .map_err(|error| storage_error("resolve the export file", &error))?;
+        if !canonical.starts_with(&canonical_dir) {
+            return Err(Error::api(
+                400,
+                "invalid_request",
+                "export path escapes the exports directory",
+            ));
+        }
+        if metadata.is_file() {
             let gzip = candidate.to_ascii_lowercase().ends_with(".gz");
-            return Ok((path, gzip));
+            return Ok((canonical, gzip));
         }
     }
     Err(Error::api(
@@ -163,6 +208,33 @@ pub fn resolve_export_path(dir: &Path, raw_name: &str, for_write: bool) -> Resul
         "not_found",
         format!("export file \"{clean}\" not found in {}", dir.display()),
     ))
+}
+
+/// Rejects an existing path that is a symlink or resolves outside `canonical_dir`.
+fn ensure_no_symlink_escape(canonical_dir: &Path, path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(Error::api(
+                    400,
+                    "invalid_request",
+                    "export path cannot be a symlink",
+                ));
+            }
+            let canonical = fs::canonicalize(path)
+                .map_err(|error| storage_error("resolve the export file", &error))?;
+            if !canonical.starts_with(canonical_dir) {
+                return Err(Error::api(
+                    400,
+                    "invalid_request",
+                    "export path escapes the exports directory",
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(storage_error("inspect the export path", &error)),
+    }
+    Ok(())
 }
 
 /// Serializes `bundle` the way Gate writes it, gzip-compressed when `gzip` is set.
@@ -345,15 +417,28 @@ pub fn convert_luckperms_export(json: &[u8]) -> Result<ExportBundle> {
 }
 
 fn decompress_if_gzip(bytes: &[u8], gzip: bool) -> Result<Vec<u8>> {
-    if !gzip {
-        return Ok(bytes.to_vec());
-    }
     let mut out = Vec::new();
-    MultiGzDecoder::new(bytes)
-        .read_to_end(&mut out)
-        .map_err(|error| {
-            Error::Storage(format!("failed to decompress the export bundle: {error}"))
-        })?;
+    if gzip {
+        let decoder = MultiGzDecoder::new(bytes);
+        decoder
+            .take((MAX_IMPORT_BUNDLE_BYTES + 1) as u64)
+            .read_to_end(&mut out)
+            .map_err(|error| {
+                Error::Storage(format!("failed to decompress the export bundle: {error}"))
+            })?;
+    } else {
+        bytes
+            .take((MAX_IMPORT_BUNDLE_BYTES + 1) as u64)
+            .read_to_end(&mut out)
+            .map_err(|error| storage_error("read the export bundle", &error))?;
+    }
+    if out.len() > MAX_IMPORT_BUNDLE_BYTES {
+        return Err(Error::api(
+            400,
+            "invalid_bundle",
+            format!("decompressed export bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes"),
+        ));
+    }
     Ok(out)
 }
 
@@ -756,19 +841,28 @@ fn apply_lp_node_to_user(user: &mut User, node_val: &Value) {
 pub fn write_export(dir: &Path, raw_name: &str, bundle: &ExportBundle) -> Result<PathBuf> {
     let (path, gzip) = resolve_export_path(dir, raw_name, true)?;
     let payload = encode(bundle, gzip)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| storage_error("create the export directory", &error))?;
-    }
-    let mut temp = path.clone().into_os_string();
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::Storage("export path is missing a parent directory".to_owned()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| storage_error("create the export directory", &error))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| storage_error("resolve the export directory", &error))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| Error::Storage("export path is missing a file name".to_owned()))?;
+    let target = canonical_parent.join(file_name);
+    ensure_no_symlink_escape(&canonical_parent, &target)?;
+    let mut temp = target.clone().into_os_string();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
+    ensure_no_symlink_escape(&canonical_parent, &temp)?;
     fs::write(&temp, payload).map_err(|error| storage_error("write the export bundle", &error))?;
-    fs::rename(&temp, &path).map_err(|error| {
+    fs::rename(&temp, &target).map_err(|error| {
         let _ = fs::remove_file(&temp);
         storage_error("publish the export bundle", &error)
     })?;
-    Ok(path)
+    Ok(target)
 }
 
 /// Reads the bundle `raw_name` resolves to under `dir`, plus the file it came from.

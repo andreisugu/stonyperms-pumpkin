@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::local::engine::now_unix;
 use crate::local::model::{Affix, Group, Inheritance, MetaEntry, Node, Track, User};
+use crate::local::offline_player_uuid;
 use crate::{Error, Result};
 
 /// Public StonyPermsWeb origin used when a standalone host does not configure one.
@@ -141,7 +142,10 @@ pub(crate) fn encode_portable<T: Serialize>(payload: &T) -> Result<String> {
     let compressed = encoder
         .finish()
         .map_err(|error| Error::Storage(format!("failed to compress portable payload: {error}")))?;
-    Ok(format!("{PORTABLE_PREFIX}{}", base64url_encode(&compressed)))
+    Ok(format!(
+        "{PORTABLE_PREFIX}{}",
+        base64url_encode(&compressed)
+    ))
 }
 
 /// Decodes an `sp1_` or `sp2_` portable code into an editor payload.
@@ -170,9 +174,13 @@ pub(crate) fn decode_editor_payload(code: &str) -> Result<EditorSavePayload> {
     let mut decoder = GzDecoder::new(compressed.as_slice());
     let mut decompressed = Vec::new();
     let mut limited = (&mut decoder).take((MAX_PORTABLE_CODE_BYTES + 1) as u64);
-    limited
-        .read_to_end(&mut decompressed)
-        .map_err(|error| Error::api(400, "invalid_apply_code", format!("invalid gzip payload: {error}")))?;
+    limited.read_to_end(&mut decompressed).map_err(|error| {
+        Error::api(
+            400,
+            "invalid_apply_code",
+            format!("invalid gzip payload: {error}"),
+        )
+    })?;
     if decompressed.len() > MAX_PORTABLE_CODE_BYTES {
         return Err(Error::api(
             400,
@@ -180,8 +188,13 @@ pub(crate) fn decode_editor_payload(code: &str) -> Result<EditorSavePayload> {
             format!("decompressed payload exceeds {MAX_PORTABLE_CODE_BYTES} bytes"),
         ));
     }
-    serde_json::from_slice(&decompressed)
-        .map_err(|error| Error::api(400, "invalid_apply_code", format!("invalid JSON payload: {error}")))
+    serde_json::from_slice(&decompressed).map_err(|error| {
+        Error::api(
+            400,
+            "invalid_apply_code",
+            format!("invalid JSON payload: {error}"),
+        )
+    })
 }
 
 /// Joins a web origin and path, trimming trailing slashes from the origin.
@@ -213,8 +226,7 @@ pub(crate) fn url_escape_simple(value: &str) -> String {
 
 /// Encodes bytes with unpadded base64url.
 fn base64url_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
@@ -307,15 +319,17 @@ fn sanitize_contexts(raw: BTreeMap<String, String>) -> Result<BTreeMap<String, S
         let key = key.trim().to_ascii_lowercase();
         if key.is_empty()
             || key.len() > 32
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+            || !key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
         {
             return Err(invalid_payload(format!("invalid context key '{key}'")));
         }
         let value = value.trim().to_owned();
         if value.len() > MAX_EDITOR_TEXT_LEN || !safe_text(&value) {
-            return Err(invalid_payload(format!("invalid context value for '{key}'")));
+            return Err(invalid_payload(format!(
+                "invalid context value for '{key}'"
+            )));
         }
         out.insert(key, value);
     }
@@ -493,10 +507,7 @@ pub(crate) fn sanitize_editor_user(raw: User) -> Result<User> {
         if username.is_empty() {
             return Err(invalid_payload("user entry requires uuid or username"));
         }
-        Uuid::new_v3(
-            &Uuid::NAMESPACE_DNS,
-            format!("OfflinePlayer:{}", username.to_ascii_lowercase()).as_bytes(),
-        )
+        offline_player_uuid(&username)
     } else {
         raw.uuid
     };

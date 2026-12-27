@@ -26,14 +26,14 @@
 //!
 //! Write helpers take a duration, not an absolute expiry: `duration_seconds <= 0` stores a
 //! permanent record (`expiry = 0`), anything positive stores `now + duration_seconds`, the
-//! same resolution `resolveExpiry` performs for `durationSeconds`. Gate's explicit `expiry`
-//! body field and the `deny` collision modifier are not part of this surface, and
-//! [`ParentMode::Add`] / [`ParentMode::Set`] both replace the matching link instead of `Set`
-//! dropping every other parent, because the adapter only ever writes one link at a time.
+//! same resolution `resolveExpiry` performs for `durationSeconds`. Temporary writes honour
+//! Gate's `replace`, `accumulate`, and `deny` collision modifiers and never shorten an active
+//! permanent entry. [`ParentMode::Set`] clears other parents with the same contexts before
+//! installing the requested link, matching the reference write route.
 //!
-//! `createOffline` matches Gate byte for byte: the offline identifier is the RFC 4122 v3
-//! UUID over `OfflinePlayer:<lowercase name>` in the DNS namespace, the same value
-//! `manager.resolveOrCreateUser` and `LocalPermissionManager.offlinePlayerUuid` produce.
+//! `createOffline` uses the canonical vanilla Minecraft offline identifier: a raw MD5 of
+//! `OfflinePlayer:<exact-case name>` with RFC 4122 v3 version/variant bits (no namespace
+//! prefix). Existing users are matched case-insensitively first.
 //!
 //! Concurrency: reads share the engine behind an [`RwLock`] and never block each other.
 //! Writes serialise on a dedicated gate, then persist, append the audit entry, reload the
@@ -49,7 +49,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::api::{ParentMode, WriteResponse};
+use crate::api::{ParentMode, TempModifier, WriteResponse};
 use crate::context::validate_contexts;
 use crate::local::bundle::{ExportBundle, ImportSummary};
 use crate::local::editor::{
@@ -81,7 +81,7 @@ pub const DEFAULT_LOG_LIMIT: usize = 50;
 pub const MAX_LOG_LIMIT: usize = 1000;
 
 /// Revision reported by a freshly opened backend, matching `manager.New`.
-const INITIAL_REVISION: u64 = 1;
+const INITIAL_REVISION: u64 = 2;
 
 /// Longest accepted group, track, or parent name, matching Gate's `^[a-z0-9_+-]{1,64}$`.
 const MAX_ENTITY_NAME_LEN: usize = 64;
@@ -278,6 +278,9 @@ impl<S: LocalStorage> LocalBackend<S> {
     pub fn reload_from_storage(&self, actor: Option<&str>) -> Result<MutationResponse> {
         let actor = self.resolve_actor(actor);
         let _gate = self.write_gate();
+        // Validate the backing store before recording success, then reload once more so the
+        // fresh audit entry is visible in the in-memory engine immediately.
+        self.reload_engine()?;
         self.append_entry(
             &actor,
             "general",
@@ -305,6 +308,27 @@ impl<S: LocalStorage> LocalBackend<S> {
             source: result.source,
             revision: self.current_revision(),
         }
+    }
+
+    /// Evaluates a permission for a group through the full engine.
+    ///
+    /// Considers direct nodes, inherited parents, wildcards, `r=` regexes, contexts, and
+    /// expiry. Returns a `404 group_not_found` error for an unknown group.
+    pub fn group_check(
+        &self,
+        name: &str,
+        permission: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> Result<CheckResponse> {
+        let group = self.find_group(name)?;
+        let result =
+            self.engine()
+                .group_permission_value_at(Some(&group), permission, contexts, now_unix());
+        Ok(CheckResponse {
+            value: result.value.wire().to_owned(),
+            source: result.source,
+            revision: self.current_revision(),
+        })
     }
 
     /// Mirrors `GET /v1/users/{id}` for a UUID or a stored username.
@@ -644,9 +668,33 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.set_permission_with_modifier(
+            id,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+    }
+
+    /// Mirrors `POST /v1/users/{id}/permissions` with an explicit collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_permission_with_modifier(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let key = permission_key(key)?;
-        let expiry = resolve_expiry(now_unix(), duration_seconds);
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_user(id, actor, |user| {
             push_node(
                 &mut user.nodes,
@@ -656,7 +704,9 @@ impl<S: LocalStorage> LocalBackend<S> {
                     expiry,
                     contexts: contexts.clone(),
                 },
-            );
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set permission '{key}' to {value}")))
         })
     }
@@ -718,13 +768,15 @@ impl<S: LocalStorage> LocalBackend<S> {
                 },
                 mode,
                 now,
-            );
-            if set_primary {
+            )?;
+            if set_primary || mode == ParentMode::Set {
                 user.primary_group = group.clone();
             }
             Ok(Some(match mode {
                 ParentMode::Accumulate => format!("Accumulated parent group '{group}'"),
-                ParentMode::Add | ParentMode::Set => format!("Added parent group '{group}'"),
+                ParentMode::Add | ParentMode::Set | ParentMode::Replace | ParentMode::Deny => {
+                    format!("Added parent group '{group}'")
+                }
             }))
         })
     }
@@ -765,23 +817,24 @@ impl<S: LocalStorage> LocalBackend<S> {
     ) -> Result<ImportSummary> {
         bundle.validate()?;
         let actor = self.resolve_actor(actor);
+        let _gate = self.write_gate();
         let engine = self.engine();
         let existing_groups: Vec<String> = engine.data().groups.keys().cloned().collect();
         let existing_tracks: Vec<String> = engine.data().tracks.keys().cloned().collect();
         let existing_users: Vec<Uuid> = engine.data().users.keys().copied().collect();
+        let default_group = engine.default_group().to_owned();
         drop(engine);
         let had_default = existing_groups
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(DEFAULT_GROUP));
+            .any(|name| name.eq_ignore_ascii_case(&default_group));
 
-        let _gate = self.write_gate();
         if replace {
             for name in existing_groups {
                 let carried = bundle
                     .groups
                     .iter()
                     .any(|group| group.name.trim().eq_ignore_ascii_case(&name));
-                if !carried && name != DEFAULT_GROUP {
+                if !carried && !name.eq_ignore_ascii_case(&default_group) {
                     self.storage.delete_group(&name)?;
                 }
             }
@@ -811,15 +864,15 @@ impl<S: LocalStorage> LocalBackend<S> {
             self.storage.save_group(&record)?;
             groups += 1;
         }
-        // Gate recreates `default` only when the store is left without one, so an import that
-        // omits it must not overwrite the group that was already there.
+        // Gate recreates the configured default group only when the store is left without
+        // one, so an import that omits it must not overwrite the group that was already there.
         if !had_default
             && !bundle
                 .groups
                 .iter()
-                .any(|group| group.name.trim().eq_ignore_ascii_case(DEFAULT_GROUP))
+                .any(|group| group.name.trim().eq_ignore_ascii_case(&default_group))
         {
-            self.storage.save_group(&Group::new(DEFAULT_GROUP, 0))?;
+            self.storage.save_group(&Group::new(&default_group, 0))?;
         }
 
         let mut tracks = 0;
@@ -842,8 +895,6 @@ impl<S: LocalStorage> LocalBackend<S> {
             users += 1;
         }
 
-        let revision = self.bump_revision();
-        self.reload_engine()?;
         self.append_entry(
             &actor,
             "general",
@@ -852,6 +903,8 @@ impl<S: LocalStorage> LocalBackend<S> {
                 "Imported {groups} groups, {tracks} tracks, {users} users (replace={replace})"
             ),
         )?;
+        self.reload_engine()?;
+        let revision = self.bump_revision();
         Ok(ImportSummary {
             groups,
             tracks,
@@ -909,7 +962,7 @@ impl<S: LocalStorage> LocalBackend<S> {
             },
             ParentMode::Add,
             now_unix(),
-        );
+        )?;
         if contexts.is_empty() {
             let primary = user.primary_group.to_ascii_lowercase();
             if primary.is_empty()
@@ -977,6 +1030,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
+        let name = self.normalize_group_name(name)?;
         let track_name = entity_name(track).ok_or_else(invalid_track)?;
         let Some(track) = self.track_by_name(&track_name) else {
             return Err(track_not_found());
@@ -991,9 +1045,12 @@ impl<S: LocalStorage> LocalBackend<S> {
             ));
         }
         let target = self.require_group_exists(&target)?;
+        if self.would_create_cycle(&name, &target) {
+            return Err(inheritance_cycle());
+        }
         let audit = format!("Set track '{}' parent to '{target}'", track.name);
         let contexts = contexts.clone();
-        self.mutate_group(name, actor, move |record| {
+        self.mutate_group(&name, actor, move |record| {
             record.parents.retain(|parent| {
                 !(members.contains(&parent.group.to_ascii_lowercase())
                     && same_contexts(&parent.contexts, &contexts))
@@ -1007,7 +1064,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                 },
                 ParentMode::Add,
                 now_unix(),
-            );
+            )?;
             Ok(Some(audit.clone()))
         })
     }
@@ -1053,18 +1110,30 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.remove_parent_if(id, group, false, contexts, actor)
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/parents/{group}` with `tempOnly`.
+    pub fn remove_parent_if(
+        &self,
+        id: &str,
+        group: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let group = entity_name(group).ok_or_else(invalid_group)?;
         let default_group = self.default_group();
         self.mutate_user(id, actor, move |user| {
-            if !remove_parent(&mut user.parents, &group, contexts) {
+            if !remove_parent_if(&mut user.parents, &group, contexts, temp_only) {
                 return Err(Error::api(
                     404,
                     "parent_not_found",
                     "parent group link does not exist",
                 ));
             }
-            if user.primary_group.eq_ignore_ascii_case(&group) {
+            if !temp_only && user.primary_group.eq_ignore_ascii_case(&group) {
                 user.primary_group = default_group;
             }
             Ok(Some(format!("Removed parent group '{group}'")))
@@ -1084,8 +1153,11 @@ impl<S: LocalStorage> LocalBackend<S> {
     ) -> Result<MutationResponse> {
         let group = self.require_group_exists(group)?;
         self.mutate_user(id, actor, |user| {
+            let now = now_unix();
             let has_global_parent = user.parents.iter().any(|parent| {
-                parent.group.eq_ignore_ascii_case(&group) && parent.contexts.is_empty()
+                parent.group.eq_ignore_ascii_case(&group)
+                    && parent.contexts.is_empty()
+                    && !parent.is_expired(now)
             });
             if !has_global_parent {
                 push_parent(
@@ -1097,7 +1169,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                     },
                     ParentMode::Add,
                     now_unix(),
-                );
+                )?;
             }
             let unchanged = has_global_parent && user.primary_group.eq_ignore_ascii_case(&group);
             user.primary_group = group.clone();
@@ -1126,6 +1198,31 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.set_meta_with_modifier(
+            id,
+            key,
+            value,
+            priority,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+    }
+
+    /// Mirrors `PUT /v1/users/{id}/meta/{key}` with an explicit collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_meta_with_modifier(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         let key = meta_key(key)?;
         if value.len() > MAX_META_VALUE_LEN || !safe_text(value) {
             return Err(Error::api(
@@ -1144,7 +1241,13 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts: contexts.clone(),
         };
         self.mutate_user(id, actor, |user| {
-            set_meta_entry(&mut user.meta, &mut user.meta_entries, &entry);
+            set_meta_entry(
+                &mut user.meta,
+                &mut user.meta_entries,
+                &entry,
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set meta '{key}'")))
         })
     }
@@ -1232,7 +1335,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.add_affix(
+        self.add_prefix_with_modifier_impl(
             id,
             value,
             priority,
@@ -1240,6 +1343,56 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts,
             actor,
             AffixKind::Prefix,
+            false,
+            TempModifier::Replace,
+        )
+    }
+
+    /// Mirrors `POST /v1/users/{id}/prefixes` with `mode=set` and/or a collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_prefix_with_modifier(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_prefix_with_modifier_impl(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            false,
+            modifier,
+        )
+    }
+
+    /// Mirrors `POST /v1/users/{id}/prefixes` with `mode=set`.
+    pub fn set_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_prefix_with_modifier_impl(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            true,
+            TempModifier::Replace,
         )
     }
 
@@ -1253,7 +1406,40 @@ impl<S: LocalStorage> LocalBackend<S> {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.remove_affix(id, priority, actor, AffixKind::Prefix)
+        self.remove_affix_match_impl(
+            id,
+            priority,
+            None,
+            false,
+            &BTreeMap::new(),
+            actor,
+            AffixKind::Prefix,
+            true,
+        )
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/prefixes/{priority}` with value/contexts/tempOnly filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_prefix_match(
+        &self,
+        id: &str,
+        priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        self.remove_affix_match_impl(
+            id,
+            priority,
+            value,
+            temp_only,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            false,
+        )
     }
 
     /// Mirrors `POST /v1/users/{id}/suffixes`.
@@ -1266,7 +1452,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.add_affix(
+        self.add_prefix_with_modifier_impl(
             id,
             value,
             priority,
@@ -1274,6 +1460,56 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts,
             actor,
             AffixKind::Suffix,
+            false,
+            TempModifier::Replace,
+        )
+    }
+
+    /// Mirrors `POST /v1/users/{id}/suffixes` with a collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_suffix_with_modifier(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_prefix_with_modifier_impl(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            false,
+            modifier,
+        )
+    }
+
+    /// Mirrors `POST /v1/users/{id}/suffixes` with `mode=set`.
+    pub fn set_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.add_prefix_with_modifier_impl(
+            id,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            true,
+            TempModifier::Replace,
         )
     }
 
@@ -1286,7 +1522,40 @@ impl<S: LocalStorage> LocalBackend<S> {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.remove_affix(id, priority, actor, AffixKind::Suffix)
+        self.remove_affix_match_impl(
+            id,
+            priority,
+            None,
+            false,
+            &BTreeMap::new(),
+            actor,
+            AffixKind::Suffix,
+            true,
+        )
+    }
+
+    /// Mirrors `DELETE /v1/users/{id}/suffixes/{priority}` with value/contexts/tempOnly filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_suffix_match(
+        &self,
+        id: &str,
+        priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        self.remove_affix_match_impl(
+            id,
+            priority,
+            value,
+            temp_only,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            false,
+        )
     }
 
     /// Mirrors `POST /v1/users/{id}/promote`.
@@ -1458,6 +1727,126 @@ impl<S: LocalStorage> LocalBackend<S> {
         Ok(self.mutation_response())
     }
 
+    /// Renames a group, cascading every parent, track, and user reference.
+    ///
+    /// Mirrors Gate's `RenameGroup`: the configured default group and the literal
+    /// `default` cannot be renamed, a missing source returns `404 group_not_found`, and
+    /// a taken destination returns `409 group_exists`. All stored fields, including
+    /// `metaEntries`, move with the group.
+    pub fn rename_group(
+        &self,
+        old_name: &str,
+        new_name: &str,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let old_name = old_name.trim().to_ascii_lowercase();
+        let new_name = entity_name(new_name).ok_or_else(invalid_group)?;
+        if old_name.is_empty() {
+            return Err(invalid_group());
+        }
+        let default_group = self.default_group();
+        if old_name == DEFAULT_GROUP || old_name == default_group {
+            return Err(Error::api(
+                400,
+                "cannot_rename_default",
+                "cannot rename the default group",
+            ));
+        }
+        let _gate = self.write_gate();
+        let Some(old_group) = self.group_by_name(&old_name) else {
+            return Err(group_not_found());
+        };
+        if old_name == new_name {
+            return Ok(self.idle_response());
+        }
+        if self.group_by_name(&new_name).is_some() {
+            return Err(Error::api(409, "group_exists", "group already exists"));
+        }
+
+        let engine = self.engine();
+        let data = engine.data();
+        let mut other_groups = Vec::new();
+        for group in data.groups.values() {
+            if group.name.eq_ignore_ascii_case(&old_name) {
+                continue;
+            }
+            if group
+                .parents
+                .iter()
+                .any(|parent| parent.group.eq_ignore_ascii_case(&old_name))
+            {
+                let mut copy = group.clone();
+                rewrite_inheritance_refs(&mut copy.parents, &old_name, &new_name);
+                other_groups.push(copy);
+            }
+        }
+        let mut tracks = Vec::new();
+        for track in data.tracks.values() {
+            if track
+                .groups
+                .iter()
+                .any(|group| group.eq_ignore_ascii_case(&old_name))
+            {
+                let mut copy = track.clone();
+                for group in &mut copy.groups {
+                    if group.eq_ignore_ascii_case(&old_name) {
+                        *group = new_name.clone();
+                    }
+                }
+                tracks.push(copy);
+            }
+        }
+        let mut users = Vec::new();
+        for user in data.users.values() {
+            let primary_match = user.primary_group.eq_ignore_ascii_case(&old_name);
+            let parent_match = user
+                .parents
+                .iter()
+                .any(|parent| parent.group.eq_ignore_ascii_case(&old_name));
+            if !primary_match && !parent_match {
+                continue;
+            }
+            let mut copy = user.clone();
+            if primary_match {
+                copy.primary_group.clone_from(&new_name);
+            }
+            if parent_match {
+                rewrite_inheritance_refs(&mut copy.parents, &old_name, &new_name);
+            }
+            users.push(copy);
+        }
+        drop(engine);
+
+        let mut renamed = old_group;
+        renamed.name.clone_from(&new_name);
+        rewrite_inheritance_refs(&mut renamed.parents, &old_name, &new_name);
+
+        self.storage.save_group(&renamed)?;
+        for group in &other_groups {
+            self.storage.save_group(group)?;
+        }
+        for track in &tracks {
+            self.storage.save_track(track)?;
+        }
+        for user in &users {
+            self.storage.save_user(user)?;
+        }
+        if let Err(error) = self.storage.delete_group(&old_name) {
+            // Compensate the new copy when the old key could not be removed.
+            let _ = self.storage.delete_group(&new_name);
+            return Err(error);
+        }
+        self.append_entry(
+            &actor,
+            "group",
+            &new_name,
+            &format!("Renamed group '{old_name}' to '{new_name}'"),
+        )?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
     /// Mirrors `POST /v1/groups/{name}/permissions`.
     ///
     /// `duration_seconds` above zero stores a temporary node, `0` or a negative value a
@@ -1471,9 +1860,33 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.group_set_permission_with_modifier(
+            name,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/permissions` with an explicit collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_set_permission_with_modifier(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let key = permission_key(key)?;
-        let expiry = resolve_expiry(now_unix(), duration_seconds);
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_group(name, actor, |group| {
             push_node(
                 &mut group.nodes,
@@ -1483,7 +1896,9 @@ impl<S: LocalStorage> LocalBackend<S> {
                     expiry,
                     contexts: contexts.clone(),
                 },
-            );
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set permission '{key}' to {value}")))
         })
     }
@@ -1514,11 +1929,25 @@ impl<S: LocalStorage> LocalBackend<S> {
 
     /// Mirrors `POST /v1/groups/{name}/parents`.
     ///
-    /// The parent must exist and a group cannot inherit from itself.
+    /// The parent must exist and the inheritance graph must stay acyclic.
     pub fn group_add_parent(
         &self,
         name: &str,
         parent: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_parent_with_mode(name, parent, ParentMode::Add, 0, contexts, actor)
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/parents` with duration and collision mode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_add_parent_with_mode(
+        &self,
+        name: &str,
+        parent: &str,
+        mode: ParentMode,
+        duration_seconds: i64,
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
@@ -1532,18 +1961,28 @@ impl<S: LocalStorage> LocalBackend<S> {
                 "a group cannot inherit from itself",
             ));
         }
+        if self.would_create_cycle(&name, &parent) {
+            return Err(inheritance_cycle());
+        }
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_group(&name, actor, |group| {
             push_parent(
                 &mut group.parents,
                 Inheritance {
                     group: parent.clone(),
-                    expiry: 0,
+                    expiry,
                     contexts: contexts.clone(),
                 },
-                ParentMode::Add,
-                now_unix(),
-            );
-            Ok(Some(format!("Added parent group '{parent}'")))
+                mode,
+                now,
+            )?;
+            Ok(Some(match mode {
+                ParentMode::Accumulate => format!("Accumulated parent group '{parent}'"),
+                ParentMode::Add | ParentMode::Set | ParentMode::Replace | ParentMode::Deny => {
+                    format!("Added parent group '{parent}'")
+                }
+            }))
         })
     }
 
@@ -1557,10 +1996,22 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.group_remove_parent_if(name, parent, false, contexts, actor)
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/parents/{parent}` with `tempOnly`.
+    pub fn group_remove_parent_if(
+        &self,
+        name: &str,
+        parent: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         validate_api_contexts(contexts)?;
         let parent = entity_name(parent).ok_or_else(invalid_group)?;
         self.mutate_group(name, actor, |group| {
-            if !remove_parent(&mut group.parents, &parent, contexts) {
+            if !remove_parent_if(&mut group.parents, &parent, contexts, temp_only) {
                 return Err(Error::api(
                     404,
                     "parent_not_found",
@@ -1586,6 +2037,31 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
+        self.group_set_meta_with_modifier(
+            name,
+            key,
+            value,
+            priority,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+    }
+
+    /// Mirrors `PUT /v1/groups/{name}/meta/{key}` with an explicit collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_set_meta_with_modifier(
+        &self,
+        name: &str,
+        key: &str,
+        value: &str,
+        priority: Option<i32>,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
         let key = meta_key(key)?;
         if value.len() > MAX_META_VALUE_LEN || !safe_text(value) {
             return Err(Error::api(
@@ -1604,7 +2080,13 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts: contexts.clone(),
         };
         self.mutate_group(name, actor, |group| {
-            set_meta_entry(&mut group.meta, &mut group.meta_entries, &entry);
+            set_meta_entry(
+                &mut group.meta,
+                &mut group.meta_entries,
+                &entry,
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set meta '{key}'")))
         })
     }
@@ -1689,7 +2171,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_add_affix(
+        self.group_add_prefix_with_modifier_impl(
             name,
             value,
             priority,
@@ -1697,19 +2179,100 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts,
             actor,
             AffixKind::Prefix,
+            false,
+            TempModifier::Replace,
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/prefixes` with a collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_add_prefix_with_modifier(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_prefix_with_modifier_impl(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            false,
+            modifier,
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/prefixes` with `mode=set`.
+    pub fn group_set_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_prefix_with_modifier_impl(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            true,
+            TempModifier::Replace,
         )
     }
 
     /// Mirrors `DELETE /v1/groups/{name}/prefixes/{priority}`.
-    ///
-    /// Returns a `404 prefix_not_found` API error when no prefix had that priority.
     pub fn group_remove_prefix(
         &self,
         name: &str,
         priority: i32,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_remove_affix(name, priority, actor, AffixKind::Prefix)
+        self.group_remove_affix_match_impl(
+            name,
+            priority,
+            None,
+            false,
+            &BTreeMap::new(),
+            actor,
+            AffixKind::Prefix,
+            true,
+        )
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/prefixes/{priority}` with filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_remove_prefix_match(
+        &self,
+        name: &str,
+        priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        self.group_remove_affix_match_impl(
+            name,
+            priority,
+            value,
+            temp_only,
+            contexts,
+            actor,
+            AffixKind::Prefix,
+            false,
+        )
     }
 
     /// Mirrors `POST /v1/groups/{name}/suffixes`.
@@ -1722,7 +2285,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_add_affix(
+        self.group_add_prefix_with_modifier_impl(
             name,
             value,
             priority,
@@ -1730,19 +2293,100 @@ impl<S: LocalStorage> LocalBackend<S> {
             contexts,
             actor,
             AffixKind::Suffix,
+            false,
+            TempModifier::Replace,
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/suffixes` with a collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_add_suffix_with_modifier(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_prefix_with_modifier_impl(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            false,
+            modifier,
+        )
+    }
+
+    /// Mirrors `POST /v1/groups/{name}/suffixes` with `mode=set`.
+    pub fn group_set_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        self.group_add_prefix_with_modifier_impl(
+            name,
+            value,
+            priority,
+            duration_seconds,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            true,
+            TempModifier::Replace,
         )
     }
 
     /// Mirrors `DELETE /v1/groups/{name}/suffixes/{priority}`.
-    ///
-    /// Returns a `404 suffix_not_found` API error when no suffix had that priority.
     pub fn group_remove_suffix(
         &self,
         name: &str,
         priority: i32,
         actor: Option<&str>,
     ) -> Result<MutationResponse> {
-        self.group_remove_affix(name, priority, actor, AffixKind::Suffix)
+        self.group_remove_affix_match_impl(
+            name,
+            priority,
+            None,
+            false,
+            &BTreeMap::new(),
+            actor,
+            AffixKind::Suffix,
+            true,
+        )
+    }
+
+    /// Mirrors `DELETE /v1/groups/{name}/suffixes/{priority}` with filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn group_remove_suffix_match(
+        &self,
+        name: &str,
+        priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        validate_api_contexts(contexts)?;
+        self.group_remove_affix_match_impl(
+            name,
+            priority,
+            value,
+            temp_only,
+            contexts,
+            actor,
+            AffixKind::Suffix,
+            false,
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1805,6 +2449,47 @@ impl<S: LocalStorage> LocalBackend<S> {
         }
         self.storage.delete_track(&name)?;
         self.append_entry(&actor, "track", &name, &format!("Deleted track {name}"))?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
+    /// Renames a track, persisting the new record and rolling it back if deleting the
+    /// old name fails. Mirrors Gate's `RenameTrack`.
+    pub fn rename_track(
+        &self,
+        old_name: &str,
+        new_name: &str,
+        actor: Option<&str>,
+    ) -> Result<MutationResponse> {
+        let actor = self.resolve_actor(actor);
+        let old_name = old_name.trim().to_ascii_lowercase();
+        let new_name = entity_name(new_name).ok_or_else(invalid_track)?;
+        if old_name.is_empty() {
+            return Err(invalid_track());
+        }
+        let _gate = self.write_gate();
+        let Some(old_track) = self.track_by_name(&old_name) else {
+            return Err(track_not_found());
+        };
+        if old_name == new_name {
+            return Ok(self.idle_response());
+        }
+        if self.track_by_name(&new_name).is_some() {
+            return Err(Error::api(409, "track_exists", "track already exists"));
+        }
+        let mut renamed = old_track;
+        renamed.name.clone_from(&new_name);
+        self.storage.save_track(&renamed)?;
+        if let Err(error) = self.storage.delete_track(&old_name) {
+            let _ = self.storage.delete_track(&new_name);
+            return Err(error);
+        }
+        self.append_entry(
+            &actor,
+            "track",
+            &new_name,
+            &format!("Renamed track '{old_name}' to '{new_name}'"),
+        )?;
         self.reload_engine()?;
         Ok(self.mutation_response())
     }
@@ -2068,7 +2753,7 @@ impl<S: LocalStorage> LocalBackend<S> {
             if has_permanent {
                 preserved_expiry = 0;
             }
-            remove_parent(&mut user.parents, &current, &BTreeMap::new());
+            remove_parent_if(&mut user.parents, &current, &BTreeMap::new(), false);
         }
         push_parent(
             &mut user.parents,
@@ -2079,7 +2764,7 @@ impl<S: LocalStorage> LocalBackend<S> {
             },
             ParentMode::Add,
             now_unix(),
-        );
+        )?;
         user.primary_group = next.clone();
 
         let verb = if promote { "Promoted" } else { "Demoted" };
@@ -2091,9 +2776,9 @@ impl<S: LocalStorage> LocalBackend<S> {
         Ok(self.mutation_response())
     }
 
-    /// Adds a prefix or suffix to a user.
+    /// Adds or sets a prefix or suffix on a user.
     #[allow(clippy::too_many_arguments)]
-    fn add_affix(
+    fn add_prefix_with_modifier_impl(
         &self,
         id: &str,
         value: &str,
@@ -2102,9 +2787,12 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
+        set_in_context: bool,
+        modifier: TempModifier,
     ) -> Result<MutationResponse> {
         validate_affix(value, contexts)?;
-        let expiry = resolve_expiry(now_unix(), duration_seconds);
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_user(id, actor, |user| {
             push_affix(
                 user_affixes_mut(user, kind),
@@ -2114,21 +2802,40 @@ impl<S: LocalStorage> LocalBackend<S> {
                     expiry,
                     contexts: contexts.clone(),
                 },
-            );
+                set_in_context,
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set {} (priority {priority})", kind.noun())))
         })
     }
 
-    /// Removes every prefix or suffix with `priority` from a user.
-    fn remove_affix(
+    /// Removes matching prefixes or suffixes from a user.
+    #[allow(clippy::too_many_arguments)]
+    fn remove_affix_match_impl(
         &self,
         id: &str,
         priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
+        legacy_priority_only: bool,
     ) -> Result<MutationResponse> {
         self.mutate_user(id, actor, |user| {
-            if !remove_affix(user_affixes_mut(user, kind), priority) {
+            let removed = if legacy_priority_only {
+                remove_affix(user_affixes_mut(user, kind), priority)
+            } else {
+                remove_affix_match(
+                    user_affixes_mut(user, kind),
+                    priority,
+                    value.unwrap_or_default(),
+                    contexts,
+                    temp_only,
+                )
+            };
+            if !removed {
                 return Err(Error::api(
                     404,
                     kind.not_found_code(),
@@ -2142,9 +2849,9 @@ impl<S: LocalStorage> LocalBackend<S> {
         })
     }
 
-    /// Adds a prefix or suffix to a group.
+    /// Adds or sets a prefix or suffix on a group.
     #[allow(clippy::too_many_arguments)]
-    fn group_add_affix(
+    fn group_add_prefix_with_modifier_impl(
         &self,
         name: &str,
         value: &str,
@@ -2153,9 +2860,12 @@ impl<S: LocalStorage> LocalBackend<S> {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
+        set_in_context: bool,
+        modifier: TempModifier,
     ) -> Result<MutationResponse> {
         validate_affix(value, contexts)?;
-        let expiry = resolve_expiry(now_unix(), duration_seconds);
+        let now = now_unix();
+        let expiry = resolve_expiry(now, duration_seconds);
         self.mutate_group(name, actor, |group| {
             push_affix(
                 group_affixes_mut(group, kind),
@@ -2165,21 +2875,40 @@ impl<S: LocalStorage> LocalBackend<S> {
                     expiry,
                     contexts: contexts.clone(),
                 },
-            );
+                set_in_context,
+                modifier,
+                now,
+            )?;
             Ok(Some(format!("Set {} (priority {priority})", kind.noun())))
         })
     }
 
-    /// Removes every prefix or suffix with `priority` from a group.
-    fn group_remove_affix(
+    /// Removes matching prefixes or suffixes from a group.
+    #[allow(clippy::too_many_arguments)]
+    fn group_remove_affix_match_impl(
         &self,
         name: &str,
         priority: i32,
+        value: Option<&str>,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
         kind: AffixKind,
+        legacy_priority_only: bool,
     ) -> Result<MutationResponse> {
         self.mutate_group(name, actor, |group| {
-            if !remove_affix(group_affixes_mut(group, kind), priority) {
+            let removed = if legacy_priority_only {
+                remove_affix(group_affixes_mut(group, kind), priority)
+            } else {
+                remove_affix_match(
+                    group_affixes_mut(group, kind),
+                    priority,
+                    value.unwrap_or_default(),
+                    contexts,
+                    temp_only,
+                )
+            };
+            if !removed {
                 return Err(Error::api(
                     404,
                     kind.not_found_code(),
@@ -2191,6 +2920,33 @@ impl<S: LocalStorage> LocalBackend<S> {
                 kind.noun()
             )))
         })
+    }
+
+    /// Returns true when adding `name -> parent` would make the inheritance graph cyclic.
+    fn would_create_cycle(&self, name: &str, parent: &str) -> bool {
+        let engine = self.engine();
+        let data = engine.data();
+        let target = name.trim().to_ascii_lowercase();
+        let mut stack = vec![parent.trim().to_ascii_lowercase()];
+        let mut visited = BTreeSet::new();
+        while let Some(current) = stack.pop() {
+            if current == target {
+                return true;
+            }
+            if !visited.insert(current.clone()) {
+                continue;
+            }
+            if let Some(group) = data.groups.get(&current) {
+                for inherited in &group.parents {
+                    let next = inherited.group.trim().to_ascii_lowercase();
+                    if next == target {
+                        return true;
+                    }
+                    stack.push(next);
+                }
+            }
+        }
+        false
     }
 
     /// Validates a track progression and returns it lowercased.
@@ -2491,7 +3247,10 @@ fn entity_name(raw: &str) -> Option<String> {
     valid.then_some(name)
 }
 
-/// Validates and lowercases a permission key: 1-256 non-whitespace printable ASCII bytes.
+/// Validates and canonicalizes a permission key: 1-256 non-whitespace printable ASCII bytes.
+///
+/// Regex keys preserve the exact case of the pattern after `r=` so classes such as `\D`
+/// are not inverted; every other key is lowercased.
 fn permission_key(raw: &str) -> Result<String> {
     if raw.is_empty() || raw.len() > MAX_PERMISSION_KEY_LEN || !printable_ascii(raw) {
         return Err(Error::api(
@@ -2499,6 +3258,12 @@ fn permission_key(raw: &str) -> Result<String> {
             "invalid_permission",
             "permission key must be 1-256 non-whitespace printable ASCII characters",
         ));
+    }
+    if raw
+        .get(..2)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("r="))
+    {
+        return Ok(format!("r={}", raw[2..].trim()));
     }
     Ok(raw.to_ascii_lowercase())
 }
@@ -2562,14 +3327,35 @@ fn same_contexts(left: &BTreeMap<String, String>, right: &BTreeMap<String, Strin
 }
 
 /// Inserts a node, replacing a matching key and context set in place.
-fn push_node(nodes: &mut Vec<Node>, node: Node) {
-    let matching = nodes.iter_mut().find(|existing| {
-        existing.key == node.key && same_contexts(&existing.contexts, &node.contexts)
-    });
-    match matching {
-        Some(existing) => *existing = node,
-        None => nodes.push(node),
+///
+/// Incoming permanent nodes overwrite unconditionally. Temporary writes resolve their
+/// collision against an existing entry through [`resolve_expiry_with_modifier`], which
+/// keeps an active permanent entry permanent and honours `deny`.
+fn push_node(nodes: &mut Vec<Node>, node: Node, modifier: TempModifier, now: i64) -> Result<()> {
+    if node.expiry <= 0 {
+        let matching = nodes.iter_mut().find(|existing| {
+            existing.key == node.key && same_contexts(&existing.contexts, &node.contexts)
+        });
+        match matching {
+            Some(existing) => *existing = node,
+            None => nodes.push(node),
+        }
+        return Ok(());
     }
+    if let Some(existing) = nodes.iter_mut().find(|existing| {
+        existing.key == node.key && same_contexts(&existing.contexts, &node.contexts)
+    }) {
+        let expired = existing.is_expired(now);
+        if existing.expiry <= 0 && !expired && modifier == TempModifier::Deny {
+            return Err(temp_entry_exists());
+        }
+        let expiry =
+            resolve_expiry_with_modifier(existing.expiry, node.expiry, expired, modifier, now)?;
+        *existing = Node { expiry, ..node };
+        return Ok(());
+    }
+    nodes.push(node);
+    Ok(())
 }
 
 /// Removes the node with `key` and `contexts`, reporting whether one was removed.
@@ -2816,9 +3602,15 @@ impl BulkPlan {
         let (field, value) = match action.as_str() {
             "update" => {
                 let field = BulkField::parse(&request.field)?;
+                let trimmed = request.value.trim();
                 let value = match field {
-                    BulkField::Permission => request.value.trim().to_ascii_lowercase(),
-                    BulkField::Server | BulkField::World => request.value.trim().to_owned(),
+                    BulkField::Permission => permission_key(trimmed).map_err(|_| {
+                        invalid_bulk(
+                            "bulkupdate permission value must be 1-256 non-whitespace printable ASCII characters"
+                                .to_owned(),
+                        )
+                    })?,
+                    BulkField::Server | BulkField::World => trimmed.to_owned(),
                 };
                 if value.is_empty() {
                     return Err(invalid_bulk(
@@ -3067,31 +3859,100 @@ fn glob_match(tokens: &[GlobToken], name: &[char]) -> bool {
 
 /// Inserts a parent link, applying `mode` to a link with the same group and contexts.
 ///
-/// [`ParentMode::Add`] and [`ParentMode::Set`] give the stored link the requested expiry,
-/// so a rewrite always wins. [`ParentMode::Accumulate`] mirrors Gate's `accumulate`
-/// modifier through [`accumulate_expiry`].
-fn push_parent(parents: &mut Vec<Inheritance>, parent: Inheritance, mode: ParentMode, now: i64) {
-    let matching = parents.iter_mut().find(|existing| {
-        existing.group == parent.group && same_contexts(&existing.contexts, &parent.contexts)
-    });
-    match matching {
-        Some(existing) => {
-            existing.expiry = match mode {
-                ParentMode::Add | ParentMode::Set => parent.expiry,
-                ParentMode::Accumulate => accumulate_expiry(existing.expiry, parent.expiry, now),
-            };
-            existing.contexts = parent.contexts;
+/// [`ParentMode::Set`] clears every other parent sharing the requested contexts before
+/// installing the link. The remaining modes map onto Gate's temporary collision modifiers
+/// through [`resolve_expiry_with_modifier`], so an active permanent link stays permanent.
+fn push_parent(
+    parents: &mut Vec<Inheritance>,
+    parent: Inheritance,
+    mode: ParentMode,
+    now: i64,
+) -> Result<()> {
+    if mode == ParentMode::Set {
+        parents.retain(|existing| !same_contexts(&existing.contexts, &parent.contexts));
+        parents.push(parent);
+        return Ok(());
+    }
+    let modifier = match mode {
+        ParentMode::Accumulate => TempModifier::Accumulate,
+        ParentMode::Deny => TempModifier::Deny,
+        ParentMode::Add | ParentMode::Replace | ParentMode::Set => TempModifier::Replace,
+    };
+    if parent.expiry <= 0 {
+        let matching = parents.iter_mut().find(|existing| {
+            existing.group == parent.group && same_contexts(&existing.contexts, &parent.contexts)
+        });
+        match matching {
+            Some(existing) => *existing = parent,
+            None => parents.push(parent),
         }
-        None => parents.push(parent),
+        return Ok(());
+    }
+    if let Some(existing) = parents.iter_mut().find(|existing| {
+        existing.group == parent.group && same_contexts(&existing.contexts, &parent.contexts)
+    }) {
+        let expired = existing.is_expired(now);
+        if existing.expiry <= 0 && !expired && modifier == TempModifier::Deny {
+            return Err(temp_entry_exists());
+        }
+        existing.expiry =
+            resolve_expiry_with_modifier(existing.expiry, parent.expiry, expired, modifier, now)?;
+        existing.contexts = parent.contexts;
+        return Ok(());
+    }
+    parents.push(parent);
+    Ok(())
+}
+
+/// Resolves the expiry of a temporary write against an existing entry, mirroring Gate's
+/// `resolveExpiryWithModifier`.
+///
+/// A permanent existing entry stays permanent under `replace`/`accumulate` and errors under
+/// `deny`. `accumulate` adds the requested duration to an active timer, restarts an expired
+/// one, and leaves an active timer alone when the request is permanent. `replace` keeps the
+/// longer of two active expiries. `requested` is the already resolved expiry, so a permanent
+/// request arrives here as `0`.
+fn resolve_expiry_with_modifier(
+    existing: i64,
+    requested: i64,
+    expired: bool,
+    modifier: TempModifier,
+    now: i64,
+) -> Result<i64> {
+    if existing <= 0 {
+        if modifier == TempModifier::Deny {
+            return Err(temp_entry_exists());
+        }
+        return Ok(0);
+    }
+    match modifier {
+        TempModifier::Deny => {
+            if !expired {
+                return Err(temp_entry_exists());
+            }
+            Ok(requested)
+        }
+        TempModifier::Accumulate => {
+            if expired || existing <= now {
+                return Ok(requested);
+            }
+            if requested <= now {
+                return Ok(existing);
+            }
+            Ok(existing.saturating_add(requested - now))
+        }
+        TempModifier::Replace => {
+            if !expired && existing > 0 && requested > 0 && existing > requested {
+                Ok(existing)
+            } else {
+                Ok(requested)
+            }
+        }
     }
 }
 
-/// Stacks `requested` onto `existing`, matching `resolveExpiryWithModifier`.
-///
-/// A permanent link stays permanent, an expired one restarts at `requested`, a permanent
-/// rewrite leaves a running timer alone, and otherwise the requested duration is added to
-/// the stored expiry. `requested` is the already resolved expiry, so a permanent write
-/// arrives here as `0`.
+/// Kept for compatibility with callers that accumulated expiries directly.
+#[allow(dead_code)]
 fn accumulate_expiry(existing: i64, requested: i64, now: i64) -> i64 {
     if existing <= 0 {
         return 0;
@@ -3105,16 +3966,18 @@ fn accumulate_expiry(existing: i64, requested: i64, now: i64) -> i64 {
     existing.saturating_add(requested - now)
 }
 
-/// Removes the parent link with `group` and `contexts`, reporting whether one was removed.
-fn remove_parent(
+/// Removes the parent link with `group` and `contexts`, honouring `tempOnly`.
+fn remove_parent_if(
     parents: &mut Vec<Inheritance>,
     group: &str,
     contexts: &BTreeMap<String, String>,
+    temp_only: bool,
 ) -> bool {
-    match parents
-        .iter()
-        .position(|parent| parent.group == group && same_contexts(&parent.contexts, contexts))
-    {
+    match parents.iter().position(|parent| {
+        parent.group.eq_ignore_ascii_case(group)
+            && same_contexts(&parent.contexts, contexts)
+            && (!temp_only || parent.expiry > 0)
+    }) {
         Some(index) => {
             parents.remove(index);
             true
@@ -3123,15 +3986,48 @@ fn remove_parent(
     }
 }
 
-/// Inserts an affix, replacing a matching priority and context set in place.
-fn push_affix(affixes: &mut Vec<Affix>, affix: Affix) {
-    let matching = affixes.iter_mut().find(|existing| {
-        existing.priority == affix.priority && same_contexts(&existing.contexts, &affix.contexts)
-    });
-    match matching {
-        Some(existing) => *existing = affix,
-        None => affixes.push(affix),
+/// Adds or sets an affix, mirroring Gate's `addAffixWithModifier` and `setAffixInContext`.
+///
+/// With `set_in_context`, every affix sharing the requested contexts is removed regardless of
+/// priority before the new entry is appended. Otherwise a matching priority and contexts is
+/// replaced, preserving an active permanent entry and applying `modifier`.
+fn push_affix(
+    affixes: &mut Vec<Affix>,
+    affix: Affix,
+    set_in_context: bool,
+    modifier: TempModifier,
+    now: i64,
+) -> Result<()> {
+    if set_in_context {
+        affixes.retain(|existing| !same_contexts(&existing.contexts, &affix.contexts));
+        affixes.push(affix);
+        return Ok(());
     }
+    if affix.expiry <= 0 {
+        let matching = affixes.iter_mut().find(|existing| {
+            existing.priority == affix.priority
+                && same_contexts(&existing.contexts, &affix.contexts)
+        });
+        match matching {
+            Some(existing) => *existing = affix,
+            None => affixes.push(affix),
+        }
+        return Ok(());
+    }
+    if let Some(existing) = affixes.iter_mut().find(|existing| {
+        existing.priority == affix.priority && same_contexts(&existing.contexts, &affix.contexts)
+    }) {
+        let expired = existing.is_expired(now);
+        if existing.expiry <= 0 && !expired && modifier == TempModifier::Deny {
+            return Err(temp_entry_exists());
+        }
+        let expiry =
+            resolve_expiry_with_modifier(existing.expiry, affix.expiry, expired, modifier, now)?;
+        *existing = Affix { expiry, ..affix };
+        return Ok(());
+    }
+    affixes.push(affix);
+    Ok(())
 }
 
 /// Removes every affix with `priority`, reporting whether any matched.
@@ -3141,16 +4037,36 @@ fn remove_affix(affixes: &mut Vec<Affix>, priority: i32) -> bool {
     affixes.len() != before
 }
 
+/// Removes affixes matching priority and optional value/contexts/tempOnly filters.
+fn remove_affix_match(
+    affixes: &mut Vec<Affix>,
+    priority: i32,
+    value: &str,
+    contexts: &BTreeMap<String, String>,
+    temp_only: bool,
+) -> bool {
+    let before = affixes.len();
+    affixes.retain(|existing| {
+        !(existing.priority == priority
+            && (!temp_only || existing.expiry > 0)
+            && (value.is_empty() || existing.value == value)
+            && (contexts.is_empty() || same_contexts(&existing.contexts, contexts)))
+    });
+    affixes.len() != before
+}
+
 /// Sets a metadata entry and keeps the static map aligned like the Go manager does.
 ///
 /// A permanent, non-contextual entry lands in `meta` and replaces the aligned global entry;
 /// a contextual or temporary one is stored as an entry only, so its contexts, priority, and
-/// expiry survive the round trip.
+/// expiry survive the round trip. Temporary collisions mirror [`resolve_expiry_with_modifier`].
 fn set_meta_entry(
     meta: &mut BTreeMap<String, String>,
     entries: &mut Vec<MetaEntry>,
     entry: &MetaEntry,
-) {
+    modifier: TempModifier,
+    now: i64,
+) -> Result<()> {
     if entry.expiry <= 0 && entry.contexts.is_empty() {
         meta.insert(entry.key.clone(), entry.value.clone());
         let global = entries.iter_mut().find(|existing| {
@@ -3162,24 +4078,43 @@ fn set_meta_entry(
             Some(existing) => *existing = entry.clone(),
             None => entries.push(entry.clone()),
         }
-        return;
+        return Ok(());
     }
 
-    let matching = entries.iter_mut().find(|existing| {
+    if let Some(existing) = entries.iter_mut().find(|existing| {
         existing.key.eq_ignore_ascii_case(&entry.key)
             && same_contexts(&existing.contexts, &entry.contexts)
-    });
-    match matching {
-        Some(existing) => *existing = entry.clone(),
-        None => entries.push(entry.clone()),
+    }) {
+        let mut stored = entry.clone();
+        if stored.expiry > 0 {
+            let expired = existing.is_expired(now);
+            if existing.expiry <= 0 && !expired && modifier == TempModifier::Deny {
+                return Err(temp_entry_exists());
+            }
+            stored.expiry = resolve_expiry_with_modifier(
+                existing.expiry,
+                stored.expiry,
+                expired,
+                modifier,
+                now,
+            )?;
+        }
+        let keeps_permanent_global = stored.expiry <= 0 && stored.contexts.is_empty();
+        *existing = stored.clone();
+        if keeps_permanent_global {
+            meta.insert(stored.key.clone(), stored.value.clone());
+        }
+        return Ok(());
     }
+    entries.push(entry.clone());
+    Ok(())
 }
 
-/// Removes metadata matching `key` and `contexts`, reporting whether anything matched.
-/// Removes matching metadata, honouring `tempOnly`.
+/// Removes metadata matching `key` and `contexts`, honouring `tempOnly`.
 ///
 /// A temp-only delete skips the static map, which only ever holds permanent values, and keeps
-/// entries that carry no expiry.
+/// entries that carry no expiry. With empty contexts a non-temp delete removes every entry
+/// for the key, while a temp-only delete only removes the global temporary entry.
 fn unset_meta_entry_if(
     meta: &mut BTreeMap<String, String>,
     entries: &mut Vec<MetaEntry>,
@@ -3187,26 +4122,8 @@ fn unset_meta_entry_if(
     contexts: &BTreeMap<String, String>,
     temp_only: bool,
 ) -> bool {
-    if !temp_only {
-        return unset_meta_entry(meta, entries, key, contexts);
-    }
-    let before = entries.len();
-    entries.retain(|entry| {
-        !(entry.key.eq_ignore_ascii_case(key)
-            && (contexts.is_empty() || same_contexts(&entry.contexts, contexts))
-            && entry.expiry > 0)
-    });
-    entries.len() != before
-}
-
-fn unset_meta_entry(
-    meta: &mut BTreeMap<String, String>,
-    entries: &mut Vec<MetaEntry>,
-    key: &str,
-    contexts: &BTreeMap<String, String>,
-) -> bool {
     let mut removed = false;
-    if contexts.is_empty() {
+    if !temp_only && contexts.is_empty() {
         if meta.remove(key).is_some() {
             removed = true;
         } else if let Some(found) = meta
@@ -3221,13 +4138,42 @@ fn unset_meta_entry(
 
     entries.retain(|entry| {
         let matching = entry.key.eq_ignore_ascii_case(key)
-            && (contexts.is_empty() || same_contexts(&entry.contexts, contexts));
+            && (!temp_only || entry.expiry > 0)
+            && ((contexts.is_empty() && !temp_only) || same_contexts(&entry.contexts, contexts));
         if matching {
             removed = true;
         }
         !matching
     });
     removed
+}
+
+/// Removes metadata matching `key` and `contexts`, reporting whether anything matched.
+fn unset_meta_entry(
+    meta: &mut BTreeMap<String, String>,
+    entries: &mut Vec<MetaEntry>,
+    key: &str,
+    contexts: &BTreeMap<String, String>,
+) -> bool {
+    unset_meta_entry_if(meta, entries, key, contexts, false)
+}
+
+/// Returns Gate's `400 inheritance_cycle` API error.
+fn inheritance_cycle() -> Error {
+    Error::api(
+        400,
+        "inheritance_cycle",
+        "adding this parent would create an inheritance cycle",
+    )
+}
+
+/// Rewrites every inheritance reference from `old_name` to `new_name`.
+fn rewrite_inheritance_refs(parents: &mut [Inheritance], old_name: &str, new_name: &str) {
+    for parent in parents {
+        if parent.group.eq_ignore_ascii_case(old_name) {
+            parent.group = new_name.to_owned();
+        }
+    }
 }
 
 /// Returns true when the user lists `group` as primary or as an unexpired parent.
@@ -3264,6 +4210,15 @@ fn user_not_found() -> Error {
 /// Returns Gate's `404 group_not_found` API error.
 fn group_not_found() -> Error {
     Error::api(404, "group_not_found", "group does not exist")
+}
+
+/// Returns Gate's `409 temp_entry_exists` API error for a `deny` collision.
+fn temp_entry_exists() -> Error {
+    Error::api(
+        409,
+        "temp_entry_exists",
+        "matching temporary entry already exists",
+    )
 }
 
 /// Returns Gate's `404 track_not_found` API error.
@@ -3452,11 +4407,9 @@ impl<S: LocalStorage> LocalBackend<S> {
                     .values()
                     .find(|user| user.username.eq_ignore_ascii_case(&player))
             };
-            Some(
-                found
-                    .cloned()
-                    .ok_or_else(|| Error::api(404, "user_not_found", format!("user '{player}' not found")))?,
-            )
+            Some(found.cloned().ok_or_else(|| {
+                Error::api(404, "user_not_found", format!("user '{player}' not found"))
+            })?)
         };
 
         let mut permissions: BTreeSet<String> = editor::DEFAULT_KNOWN_PERMISSIONS
@@ -3563,9 +4516,8 @@ impl<S: LocalStorage> LocalBackend<S> {
             .unwrap_or_else(|| "web-editor".to_owned());
         let summary = self.apply_editor_payload(&actor, payload)?;
         let revision = summary.revision;
-        let body = serde_json::to_value(&summary).map_err(|error| {
-            Error::Storage(format!("failed to encode editor summary: {error}"))
-        })?;
+        let body = serde_json::to_value(&summary)
+            .map_err(|error| Error::Storage(format!("failed to encode editor summary: {error}")))?;
         Ok(WriteResponse {
             body,
             revision,
@@ -3896,16 +4848,9 @@ fn search_hit(target_type: &str, target: &str, uuid: Option<Uuid>, node: &Node) 
     }
 }
 
-/// Offline identifier for a username, matching Gate's `createOffline` derivation.
-///
-/// Gate hashes `"OfflinePlayer:" + lowercase(username)` with MD5 into a v3 UUID in the DNS
-/// namespace, and `stonyperms-java` builds the identical value, so a record created here is
-/// the same record either implementation would have created.
+/// Offline identifier for a username, matching vanilla Minecraft's `UUID.nameUUIDFromBytes`.
 fn offline_player_uuid(username: &str) -> Uuid {
-    Uuid::new_v3(
-        &Uuid::NAMESPACE_DNS,
-        format!("OfflinePlayer:{}", username.trim().to_lowercase()).as_bytes(),
-    )
+    crate::local::offline_player_uuid(username)
 }
 
 #[cfg(test)]

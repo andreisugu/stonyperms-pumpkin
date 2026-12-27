@@ -21,7 +21,9 @@ pub mod model;
 pub mod resolver;
 pub mod sse;
 
-pub use api::{HttpRequest, HttpResponse, ParentMode, SnapshotFetch, StonyPermsClient, Transport};
+pub use api::{
+    HttpRequest, HttpResponse, ParentMode, SnapshotFetch, StonyPermsClient, TempModifier, Transport,
+};
 pub use cache::{CachedSnapshot, Lookup, SnapshotCache};
 pub use config::Config;
 pub use error::{Error, Result};

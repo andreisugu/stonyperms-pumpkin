@@ -1,6 +1,6 @@
 //! `/stonyperms group ...` routing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use serde_json::Value;
@@ -287,8 +287,38 @@ async fn copy_group_into(
                 .await?;
         }
     }
+    let mut cloned_global_meta_keys = BTreeSet::new();
+    for entry in records::array(src, "metaEntries") {
+        let key = records::text(entry, "key");
+        if key.is_empty() {
+            continue;
+        }
+        let value = records::text(entry, "value");
+        let raw_priority = i32::try_from(records::number(entry, "priority")).unwrap_or(0);
+        let priority = (raw_priority != 0).then_some(raw_priority);
+        let contexts = json_contexts(entry);
+        let duration = remaining_duration(entry);
+        if contexts.is_empty() && duration == 0 {
+            cloned_global_meta_keys.insert(key.to_ascii_lowercase());
+        }
+        last = context
+            .runtime
+            .group_set_meta(
+                dest,
+                &key,
+                &value,
+                priority,
+                duration,
+                &contexts,
+                Some(actor),
+            )
+            .await?;
+    }
     if let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
         for (k, v) in meta_obj {
+            if cloned_global_meta_keys.contains(&k.to_ascii_lowercase()) {
+                continue;
+            }
             if let Some(val) = v.as_str() {
                 last = context
                     .runtime
@@ -359,21 +389,10 @@ async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
     }
     let dest = new_name.to_ascii_lowercase();
     let actor = context.actor();
-    let src = match context.runtime.group(name).await {
-        Ok(resp) => resp.group,
-        Err(error) => {
-            context.send(format_args!(
-                "{}Group lookup failed: {error}",
-                format::ERROR
-            ));
-            return;
-        }
-    };
-    if let Err(error) = copy_group_into(context, &src, &dest, &actor).await {
-        context.send(format_args!("{}Rename failed: {error}", format::ERROR));
-        return;
-    }
-    let result = context.runtime.delete_group(name, Some(&actor)).await;
+    let result = context
+        .runtime
+        .rename_group(name, &dest, Some(&actor))
+        .await;
     let summary = format!("Renamed group '{name}' to '{dest}'");
     if report(context, &summary, result) {
         entities::after_global_write(context).await;
@@ -443,11 +462,34 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
             }
         }
     }
-    if clear_meta && let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
-        for key in meta_obj.keys() {
+    if clear_meta {
+        let mut cleared_keys = BTreeSet::new();
+        if let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
+            for key in meta_obj.keys() {
+                if !cleared_keys.insert(key.to_ascii_lowercase()) {
+                    continue;
+                }
+                match context
+                    .runtime
+                    .group_unset_meta(name, key, false, &BTreeMap::new(), Some(&actor))
+                    .await
+                {
+                    Ok(resp) => last = Some(resp),
+                    Err(error) => {
+                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        return;
+                    }
+                }
+            }
+        }
+        for entry in records::array(&src, "metaEntries") {
+            let key = records::text(entry, "key");
+            if key.is_empty() || !cleared_keys.insert(key.to_ascii_lowercase()) {
+                continue;
+            }
             match context
                 .runtime
-                .group_unset_meta(name, key, false, &BTreeMap::new(), Some(&actor))
+                .group_unset_meta(name, &key, false, &BTreeMap::new(), Some(&actor))
                 .await
             {
                 Ok(resp) => last = Some(resp),
@@ -459,8 +501,12 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
         }
     }
     if clear_prefixes {
+        let mut seen = BTreeSet::new();
         for prefix in records::array(&src, "prefixes") {
             let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
+            if !seen.insert(priority) {
+                continue;
+            }
             match context
                 .runtime
                 .group_remove_prefix(name, priority, Some(&actor))
@@ -475,8 +521,12 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
         }
     }
     if clear_suffixes {
+        let mut seen = BTreeSet::new();
         for suffix in records::array(&src, "suffixes") {
             let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
+            if !seen.insert(priority) {
+                continue;
+            }
             match context
                 .runtime
                 .group_remove_suffix(name, priority, Some(&actor))

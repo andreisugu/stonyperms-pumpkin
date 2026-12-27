@@ -101,11 +101,11 @@ impl Default for StackConfig {
         Self {
             prefix_enabled: false,
             prefix_start_spacer: String::new(),
-            prefix_mid_spacer: String::new(),
+            prefix_mid_spacer: " ".to_owned(),
             prefix_end_spacer: String::new(),
             suffix_enabled: false,
             suffix_start_spacer: String::new(),
-            suffix_mid_spacer: String::new(),
+            suffix_mid_spacer: " ".to_owned(),
             suffix_end_spacer: String::new(),
             deduplicate: true,
         }
@@ -351,6 +351,10 @@ impl LocalEngine {
             }
         }
 
+        if let Some(result) = self.synthetic_user_group_check(user, &target, contexts, now) {
+            return result;
+        }
+
         CheckResult::undefined()
     }
 
@@ -384,7 +388,92 @@ impl LocalEngine {
                 };
             }
         }
+        if let Some(result) = self.synthetic_group_check(group, &target, contexts, now) {
+            return result;
+        }
         CheckResult::undefined()
+    }
+
+    fn synthetic_user_group_check(
+        &self,
+        user: &User,
+        target: &str,
+        contexts: &BTreeMap<String, String>,
+        now: i64,
+    ) -> Option<CheckResult> {
+        let synthetic = |name: &str| CheckResult {
+            value: Tri::True,
+            source: format!("synthetic:{name}"),
+            node: None,
+        };
+        if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
+            let name = name.trim();
+            if !name.is_empty()
+                && self
+                    .resolve_primary_group_at(Some(user), contexts, now)
+                    .eq_ignore_ascii_case(name)
+            {
+                return Some(synthetic(target));
+            }
+            return None;
+        }
+        let name = target
+            .strip_prefix("stonyperms.group.")
+            .or_else(|| target.strip_prefix("group."))?
+            .trim();
+        if name.is_empty() {
+            return None;
+        }
+        if self
+            .resolve_primary_group_at(Some(user), contexts, now)
+            .eq_ignore_ascii_case(name)
+        {
+            return Some(synthetic(target));
+        }
+        if self
+            .resolve_inherited_groups(user, contexts, now)
+            .iter()
+            .any(|group| group.name.eq_ignore_ascii_case(name))
+        {
+            return Some(synthetic(target));
+        }
+        None
+    }
+
+    fn synthetic_group_check(
+        &self,
+        group: &Group,
+        target: &str,
+        contexts: &BTreeMap<String, String>,
+        now: i64,
+    ) -> Option<CheckResult> {
+        let synthetic = |name: &str| CheckResult {
+            value: Tri::True,
+            source: format!("synthetic:{name}"),
+            node: None,
+        };
+        if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
+            let name = name.trim();
+            if !name.is_empty() && group.name.eq_ignore_ascii_case(name) {
+                return Some(synthetic(target));
+            }
+            return None;
+        }
+        let name = target
+            .strip_prefix("stonyperms.group.")
+            .or_else(|| target.strip_prefix("group."))?
+            .trim();
+        if name.is_empty() {
+            return None;
+        }
+        if self
+            .resolve_group_hierarchy(group, contexts, now)
+            .iter()
+            .any(|candidate| candidate.name.eq_ignore_ascii_case(name))
+        {
+            return Some(synthetic(target));
+        }
+        None
     }
 
     /// Resolves the effective primary group following SPEC section 6.3.

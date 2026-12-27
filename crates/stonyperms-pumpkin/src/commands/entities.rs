@@ -65,6 +65,24 @@ fn report_group(context: &Ctx<'_>, summary: &str, result: Result<MutationRespons
     }
 }
 
+/// Formats an error for a token left over after the route's positional arguments.
+fn leftover_token_error(token: &str) -> String {
+    if token.contains('=') {
+        format!("Invalid context '{token}': expected key=value")
+    } else {
+        format!("Unexpected argument '{token}': expected trailing key=value contexts")
+    }
+}
+
+/// Parses a tail that may contain only trailing contexts, rejecting any other token.
+fn contexts_only(rest: &str) -> Result<BTreeMap<String, String>, String> {
+    let (positional, contexts) = args::split_contexts(rest);
+    if let Some(token) = positional.first() {
+        return Err(leftover_token_error(token));
+    }
+    Ok(contexts)
+}
+
 /// Drops or refreshes the cache entries a user write affected.
 ///
 /// An online target is refreshed immediately, which also updates `{prefix}`/`{suffix}` derived
@@ -166,7 +184,7 @@ struct PermissionArgs {
     duration: i64,
 }
 
-fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String>) {
+fn parse_permission_args(rest: &str) -> Result<(PermissionArgs, BTreeMap<String, String>), String> {
     let (positional, contexts) = args::split_contexts(rest);
     let mut parsed = PermissionArgs {
         value: true,
@@ -185,16 +203,29 @@ fn parse_permission_args(rest: &str) -> (PermissionArgs, BTreeMap<String, String
             _ => {}
         }
     }
-    if let Some(token) = positional.get(index) {
-        let modifier = matches!(
+    let is_modifier = |token: &str| {
+        matches!(
             token.to_ascii_lowercase().as_str(),
-            "accumulate" | "replace" | "deny"
-        );
-        if !modifier && let Ok(duration) = parse_duration_seconds(token) {
+            "accumulate" | "accum" | "replace" | "deny"
+        )
+    };
+    if let Some(token) = positional.get(index) {
+        if is_modifier(token) {
+            index += 1;
+        } else {
+            let duration =
+                parse_duration_seconds(token).map_err(|_| leftover_token_error(token))?;
             parsed.duration = duration;
+            index += 1;
+            if positional.get(index).is_some_and(|next| is_modifier(next)) {
+                index += 1;
+            }
         }
     }
-    (parsed, contexts)
+    if let Some(token) = positional.get(index) {
+        return Err(leftover_token_error(token));
+    }
+    Ok((parsed, contexts))
 }
 
 /// `/stonyperms <user|group> <target> permission set|settemp <node> [true|false] [duration]
@@ -222,7 +253,13 @@ pub(crate) async fn permission_set(
     if !context.allow_write() {
         return;
     }
-    let (parsed, contexts) = parse_permission_args(rest);
+    let (parsed, contexts) = match parse_permission_args(rest) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     if temporary && parsed.duration <= 0 {
         context.send(format_args!(
             "{}A positive duration is required (e.g. 30d, 1h)",
@@ -282,7 +319,13 @@ pub(crate) async fn permission_unset(
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
@@ -346,31 +389,50 @@ struct ParentArgs {
     duration: i64,
 }
 
-fn parse_parent_args(action: &str, rest: &str) -> (ParentArgs, BTreeMap<String, String>) {
+fn parse_parent_args(
+    action: &str,
+    rest: &str,
+) -> Result<(ParentArgs, BTreeMap<String, String>), String> {
     let (positional, contexts) = args::split_contexts(rest);
     let mut parsed = ParentArgs {
         mode: match action {
             "accumulate" => ParentMode::Accumulate,
             "set" => ParentMode::Set,
+            "replace" => ParentMode::Replace,
+            "deny" => ParentMode::Deny,
             _ => ParentMode::Add,
         },
         duration: 0,
     };
+    let parse_mode = |token: &str| match token.to_ascii_lowercase().as_str() {
+        "accumulate" | "accum" => Some(ParentMode::Accumulate),
+        "set" => Some(ParentMode::Set),
+        "replace" => Some(ParentMode::Replace),
+        "deny" => Some(ParentMode::Deny),
+        _ => None,
+    };
     let mut index = 0;
-    if let Some(token) = positional.first()
-        && let Ok(duration) = parse_duration_seconds(token)
-    {
-        parsed.duration = duration;
-        index = 1;
-    }
-    if let Some(token) = positional.get(index) {
-        match token.to_ascii_lowercase().as_str() {
-            "accumulate" | "accum" => parsed.mode = ParentMode::Accumulate,
-            "set" => parsed.mode = ParentMode::Set,
-            _ => {}
+    if let Some(token) = positional.first() {
+        if let Some(mode) = parse_mode(token) {
+            parsed.mode = mode;
+            index = 1;
+        } else {
+            let duration =
+                parse_duration_seconds(token).map_err(|_| leftover_token_error(token))?;
+            parsed.duration = duration;
+            index = 1;
         }
     }
-    (parsed, contexts)
+    if let Some(token) = positional.get(index)
+        && let Some(mode) = parse_mode(token)
+    {
+        parsed.mode = mode;
+        index += 1;
+    }
+    if let Some(token) = positional.get(index) {
+        return Err(leftover_token_error(token));
+    }
+    Ok((parsed, contexts))
 }
 
 /// `/stonyperms user <target> parent add|addtemp|accumulate|set <group> [duration] [mode]
@@ -385,7 +447,13 @@ pub(crate) async fn user_parent_add(
     if !context.allow_write() {
         return;
     }
-    let (parsed, contexts) = parse_parent_args(action, rest);
+    let (parsed, contexts) = match parse_parent_args(action, rest) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     if action == "addtemp" && parsed.duration <= 0 {
         context.send(format_args!(
             "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
@@ -425,7 +493,13 @@ pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     let id = resolve_user_id(context, target).await;
     let result = context
@@ -460,7 +534,13 @@ pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     let result = context
         .runtime
@@ -477,7 +557,13 @@ pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     let result = context
         .runtime
@@ -551,7 +637,13 @@ pub(crate) async fn meta_unset(
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
@@ -579,6 +671,7 @@ pub(crate) async fn meta_unset(
 }
 
 /// `/stonyperms <user|group> <target> prefix|suffix set|add <priority> <value> [contexts...]`
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn affix_set(
     context: &Ctx<'_>,
     is_user: bool,
@@ -587,6 +680,7 @@ pub(crate) async fn affix_set(
     priority: &str,
     rest: &str,
     temporary: bool,
+    replace: bool,
 ) {
     if !context.allow_write() {
         return;
@@ -616,14 +710,27 @@ pub(crate) async fn affix_set(
     if is_user {
         let id = resolve_user_id(context, target).await;
         let runtime = context.runtime;
-        let result = if is_prefix {
-            runtime
-                .add_prefix(&id, &value, priority, duration, &contexts, Some(&actor))
-                .await
-        } else {
-            runtime
-                .add_suffix(&id, &value, priority, duration, &contexts, Some(&actor))
-                .await
+        let result = match (is_prefix, replace) {
+            (true, true) => {
+                runtime
+                    .set_prefix(&id, &value, priority, duration, &contexts, Some(&actor))
+                    .await
+            }
+            (true, false) => {
+                runtime
+                    .add_prefix(&id, &value, priority, duration, &contexts, Some(&actor))
+                    .await
+            }
+            (false, true) => {
+                runtime
+                    .set_suffix(&id, &value, priority, duration, &contexts, Some(&actor))
+                    .await
+            }
+            (false, false) => {
+                runtime
+                    .add_suffix(&id, &value, priority, duration, &contexts, Some(&actor))
+                    .await
+            }
         };
         let summary = affix_summary(noun, priority, duration);
         if report_user(context, target, &summary, result) {
@@ -632,14 +739,27 @@ pub(crate) async fn affix_set(
         return;
     }
     let runtime = context.runtime;
-    let result = if is_prefix {
-        runtime
-            .group_add_prefix(target, &value, priority, duration, &contexts, Some(&actor))
-            .await
-    } else {
-        runtime
-            .group_add_suffix(target, &value, priority, duration, &contexts, Some(&actor))
-            .await
+    let result = match (is_prefix, replace) {
+        (true, true) => {
+            runtime
+                .group_set_prefix(target, &value, priority, duration, &contexts, Some(&actor))
+                .await
+        }
+        (true, false) => {
+            runtime
+                .group_add_prefix(target, &value, priority, duration, &contexts, Some(&actor))
+                .await
+        }
+        (false, true) => {
+            runtime
+                .group_set_suffix(target, &value, priority, duration, &contexts, Some(&actor))
+                .await
+        }
+        (false, false) => {
+            runtime
+                .group_add_suffix(target, &value, priority, duration, &contexts, Some(&actor))
+                .await
+        }
     };
     let summary = format!(
         "Set group '{target}' {}",
@@ -863,25 +983,13 @@ async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: 
         }
         return;
     }
-    match context.runtime.group(target).await {
-        Ok(resp) => {
-            let found = records::array(&resp.group, "nodes")
-                .iter()
-                .find(|entry| records::text(entry, "key").eq_ignore_ascii_case(node));
-            match found {
-                Some(entry) => context.send(format_args!(
-                    "&fGroup '{target}' has {node} = {}",
-                    records::flag(entry, "value")
-                )),
-                None => context.send(format_args!(
-                    "&7Group '{target}' has {node} = undefined (direct)"
-                )),
-            }
-        }
-        Err(error) => context.send(format_args!(
-            "{}Group lookup failed: {error}",
-            format::ERROR
+    let contexts = context.runtime.operator_contexts();
+    match context.runtime.group_check(target, node, &contexts).await {
+        Ok(result) => context.send(format_args!(
+            "&f{node} &7= &f{} &8({})",
+            result.value, result.source
         )),
+        Err(error) => context.send(format_args!("{}Group check failed: {error}", format::ERROR)),
     }
 }
 
@@ -1023,7 +1131,13 @@ async fn track_set(
     if !context.allow_write() {
         return;
     }
-    let (_, contexts) = args::split_contexts(rest);
+    let contexts = match contexts_only(rest) {
+        Ok(contexts) => contexts,
+        Err(message) => {
+            context.send(format_args!("{}{message}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     let summary = if is_user {
         format!("Moved to '{group}' on track '{track}'")
@@ -1083,20 +1197,9 @@ async fn route_meta(
 ) {
     match path {
         [] | ["info"] => meta_info(context, is_user, target).await,
-        ["clear"] => {
-            if is_user {
-                super::user::clear(context, target, "meta").await;
-            } else {
-                super::group::clear(context, target, "meta").await;
-            }
-        }
+        ["clear"] => meta_clear(context, is_user, target, "meta").await,
         ["clear", "scope"] => {
-            let scope = args::word(args, "scope");
-            if is_user {
-                super::user::clear(context, target, "meta").await;
-            } else {
-                super::group::clear(context, target, &scope).await;
-            }
+            meta_clear(context, is_user, target, &args::word(args, "scope")).await;
         }
         [action, "key"] => {
             let key = args::word(args, "key");
@@ -1158,6 +1261,69 @@ async fn route_meta(
     }
 }
 
+async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str) {
+    if !context.allow_write() {
+        return;
+    }
+    let normalized = match scope.trim().to_ascii_lowercase().as_str() {
+        "prefix" | "prefixes" => "prefixes",
+        "suffix" | "suffixes" => "suffixes",
+        _ => "meta",
+    };
+    if !is_user {
+        super::group::clear(context, target, normalized).await;
+        return;
+    }
+    if normalized == "meta" {
+        super::user::clear(context, target, "meta").await;
+        return;
+    }
+    let actor = context.actor();
+    let id = resolve_user_id(context, target).await;
+    let src = match context.runtime.user(&id).await {
+        Ok(response) => response.user,
+        Err(error) => {
+            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            return;
+        }
+    };
+    let is_prefix = normalized == "prefixes";
+    let field = if is_prefix { "prefixes" } else { "suffixes" };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut last = None;
+    for item in records::array(&src, field) {
+        let priority = i32::try_from(records::number(item, "priority")).unwrap_or(0);
+        if !seen.insert(priority) {
+            continue;
+        }
+        let result = if is_prefix {
+            context
+                .runtime
+                .remove_prefix(&id, priority, Some(&actor))
+                .await
+        } else {
+            context
+                .runtime
+                .remove_suffix(&id, priority, Some(&actor))
+                .await
+        };
+        match result {
+            Ok(response) => last = Some(response),
+            Err(error) => {
+                context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    }
+    let rev = last.map_or(0, |response| response.revision);
+    let noun = if is_prefix { "prefixes" } else { "suffixes" };
+    context.send(format_args!(
+        "{}Cleared user '{target}' {noun} (rev {rev})",
+        format::OK
+    ));
+    after_user_write(context, target).await;
+}
+
 async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
     let record = if is_user {
         match context.runtime.user(target).await {
@@ -1182,10 +1348,9 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
     let kind = if is_user { "User" } else { "Group" };
     let prefixes = records::array(&record, "prefixes");
     let suffixes = records::array(&record, "suffixes");
-    let meta = record
-        .get("meta")
-        .and_then(serde_json::Value::as_object)
-        .map_or(0, serde_json::Map::len);
+    let entries = records::array(&record, "metaEntries");
+    let meta_obj = record.get("meta").and_then(serde_json::Value::as_object);
+    let meta = meta_obj.map_or(0, serde_json::Map::len);
     let mut lines = vec![format!("&6{kind} '{target}' metadata:")];
     lines.push(format!(
         "  &7Prefixes ({}): &f{}",
@@ -1213,13 +1378,34 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    lines.push(format!("  &7Meta keys: &f{meta}"));
-    if let Some(map) = record.get("meta").and_then(serde_json::Value::as_object) {
-        for (k, v) in map {
+    if !entries.is_empty() {
+        lines.push(format!("  &7Meta entries ({}):", entries.len()));
+        let now = args::now_epoch_seconds();
+        for entry in entries {
+            let priority = records::number(entry, "priority");
+            let expiry = records::number(entry, "expiry");
+            let mut detail = String::new();
+            if priority != 0 {
+                detail.push_str(&format!(" &8(priority {priority})"));
+            }
+            detail.push_str(&format::expiry_suffix(expiry, now));
             lines.push(format!(
-                "    &7{k} &8= &f{}",
-                v.as_str().unwrap_or_default()
+                "    &7{} &8= &f{}{detail}{}",
+                records::text(entry, "key"),
+                records::text(entry, "value"),
+                records::contexts(entry)
             ));
+        }
+    }
+    if !meta_obj.is_some_and(serde_json::Map::is_empty) || entries.is_empty() {
+        lines.push(format!("  &7Meta keys: &f{meta}"));
+        if let Some(map) = meta_obj {
+            for (k, v) in map {
+                lines.push(format!(
+                    "    &7{k} &8= &f{}",
+                    v.as_str().unwrap_or_default()
+                ));
+            }
         }
     }
     context.send_record(&lines);
@@ -1336,8 +1522,9 @@ async fn affix_by_name(context: &Ctx<'_>, is_user: bool, target: &str, edit: Aff
             ));
             return;
         }
+        let replace = action.starts_with("set");
         affix_set(
-            context, is_user, target, is_prefix, priority, value, temporary,
+            context, is_user, target, is_prefix, priority, value, temporary, replace,
         )
         .await;
         return;

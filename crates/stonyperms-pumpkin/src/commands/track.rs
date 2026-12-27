@@ -298,26 +298,11 @@ async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
         return;
     }
     let dest = new_name.to_ascii_lowercase();
-    let groups = match context.runtime.track(name).await {
-        Ok(resp) => records::track_groups(&resp.track),
-        Err(error) => {
-            context.send(format_args!(
-                "{}Track lookup failed: {error}",
-                format::ERROR
-            ));
-            return;
-        }
-    };
     let actor = context.actor();
-    if let Err(error) = context
+    let result = context
         .runtime
-        .create_track(&dest, &groups, Some(&actor))
-        .await
-    {
-        context.send(format_args!("{}Rename failed: {error}", format::ERROR));
-        return;
-    }
-    let result = context.runtime.delete_track(name, Some(&actor)).await;
+        .rename_track(name, &dest, Some(&actor))
+        .await;
     let summary = format!("Renamed track '{name}' to '{dest}'");
     if report(context, &summary, result) {
         entities::after_global_write(context).await;

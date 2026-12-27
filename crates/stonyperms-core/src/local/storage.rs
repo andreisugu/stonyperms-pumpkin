@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -83,6 +84,12 @@ pub trait LocalStorage: std::fmt::Debug {
 
     /// Appends one audit entry.
     fn append_log(&self, entry: &LogEntry) -> Result<()>;
+}
+
+/// Serializes `.tmp` writes across every storage handle in this process.
+fn write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// Atomic JSON storage rooted at a directory.
@@ -198,13 +205,15 @@ impl JsonStorage {
         Ok(())
     }
 
-    /// Loads every record, tolerating missing or malformed files like the Go provider.
+    /// Loads every record, returning an error for corrupt JSON so it is never overwritten
+    /// with empty state.
     ///
-    /// Group and track map keys win over the embedded `name`, matching
-    /// `JSONStorage.LoadAll`, so a document keyed by `vip` always yields the `vip` group.
+    /// Missing files are treated as empty. Group and track map keys win over the embedded
+    /// `name`, matching `JSONStorage.LoadAll`, so a document keyed by `vip` always yields
+    /// the `vip` group.
     pub fn load_all(&self) -> Result<DataBundle> {
         Ok(DataBundle {
-            users: self.load_users(),
+            users: self.load_users()?,
             groups: self.load_groups()?,
             tracks: self.load_tracks()?,
             logs: self.load_logs()?,
@@ -214,7 +223,7 @@ impl JsonStorage {
     /// Loads `groups.json` keyed by lowercase name.
     pub fn load_groups(&self) -> Result<BTreeMap<String, Group>> {
         let mut groups = BTreeMap::new();
-        if let Some(stored) = read_json::<BTreeMap<String, Group>>(&self.groups_path()) {
+        if let Some(stored) = read_json::<BTreeMap<String, Group>>(&self.groups_path())? {
             for (key, mut group) in stored {
                 group.name = key.trim().to_ascii_lowercase();
                 groups.insert(group.name.clone(), group);
@@ -226,7 +235,7 @@ impl JsonStorage {
     /// Loads `tracks.json` keyed by lowercase name.
     pub fn load_tracks(&self) -> Result<BTreeMap<String, Track>> {
         let mut tracks = BTreeMap::new();
-        if let Some(stored) = read_json::<BTreeMap<String, Track>>(&self.tracks_path()) {
+        if let Some(stored) = read_json::<BTreeMap<String, Track>>(&self.tracks_path())? {
             for (key, mut track) in stored {
                 track.name = key.trim().to_ascii_lowercase();
                 tracks.insert(track.name.clone(), track);
@@ -237,32 +246,35 @@ impl JsonStorage {
 
     /// Loads `logs.json` in stored chronological order.
     pub fn load_logs(&self) -> Result<Vec<LogEntry>> {
-        Ok(read_json::<Vec<LogEntry>>(&self.logs_path()).unwrap_or_default())
+        Ok(read_json::<Vec<LogEntry>>(&self.logs_path())?.unwrap_or_default())
     }
 
-    /// Loads every `users/<uuid>.json` record, skipping unreadable or UUID-less files.
-    pub fn load_users(&self) -> BTreeMap<Uuid, User> {
+    /// Loads every `users/<uuid>.json` record, rejecting corrupt JSON files.
+    pub fn load_users(&self) -> Result<BTreeMap<Uuid, User>> {
         let mut users = BTreeMap::new();
-        let Ok(entries) = fs::read_dir(&self.users_dir) else {
-            return users;
+        let entries = match fs::read_dir(&self.users_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(users),
+            Err(error) => return Err(storage_error("read users directory", error)),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|error| storage_error("read users directory", error))?;
             let path = entry.path();
             if path.is_dir() || path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(user) = read_json::<User>(&path)
+            if let Some(user) = read_json::<User>(&path)?
                 && !user.uuid.is_nil()
             {
                 users.insert(user.uuid, user);
             }
         }
-        users
+        Ok(users)
     }
 
     /// Loads a single user record, if present.
     pub fn load_user(&self, uuid: Uuid) -> Result<Option<User>> {
-        Ok(read_json::<User>(&self.user_path(uuid)).filter(|user| !user.uuid.is_nil()))
+        Ok(read_json::<User>(&self.user_path(uuid))?.filter(|user| !user.uuid.is_nil()))
     }
 
     /// Loads at most `limit` of the newest log entries, or all of them when `limit` is 0.
@@ -340,6 +352,9 @@ impl JsonStorage {
     /// Serializes `value` with the canonical layout and writes it atomically.
     fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<()> {
         let json = to_canonical_json(value)?;
+        let _guard = write_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| storage_error("create directories", error))?;
@@ -558,9 +573,15 @@ fn tmp_path(path: &Path) -> PathBuf {
     PathBuf::from(tmp)
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let data = fs::read(path).ok()?;
-    serde_json::from_slice(&data).ok()
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(storage_error("read file", error)),
+    };
+    serde_json::from_slice(&data)
+        .map(Some)
+        .map_err(|error| Error::Storage(format!("failed to parse {}: {error}", path.display())))
 }
 
 fn remove_file(path: &Path) -> Result<()> {

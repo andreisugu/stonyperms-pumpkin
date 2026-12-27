@@ -42,3 +42,19 @@ pub use storage::{
 
 /// Standalone backend over whichever store `standalone.storage_type` selected.
 pub type StandaloneBackend = LocalBackend<StandaloneStore>;
+
+/// Canonical vanilla Minecraft offline UUID for a username.
+///
+/// Vanilla derives `UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(UTF_8))`:
+/// a raw MD5 digest of the exact-case name (no namespace prefix), with RFC 4122 version 3
+/// and IETF variant bits applied. Existing stored users must be looked up case-insensitively
+/// before deriving a new identifier.
+pub(crate) fn offline_player_uuid(username: &str) -> uuid::Uuid {
+    use md5::{Digest, Md5};
+    let digest = Md5::digest(format!("OfflinePlayer:{}", username.trim()).as_bytes());
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest);
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes)
+}

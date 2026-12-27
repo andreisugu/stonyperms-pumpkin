@@ -11,7 +11,8 @@ use serde::Deserialize;
 use stonyperms_core::local::engine::{EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig};
 use stonyperms_core::local::model::{Group, User};
 use stonyperms_core::local::storage::DataBundle;
-use stonyperms_core::model::Tri;
+use stonyperms_core::model::{GroupRef, Node, Snapshot, Tri, UserInfo};
+use stonyperms_core::resolver::resolve_at;
 
 #[derive(Debug, Deserialize)]
 struct EvalFile {
@@ -265,6 +266,115 @@ fn every_eval_case_matches_the_canonical_engine() {
     assert!(
         failures.is_empty(),
         "{} conformance assertion(s) failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_eval_case_matches_the_bridge_resolver() {
+    let path = conformance_dir().join("eval.json");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let spec: EvalFile = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    let groups: BTreeMap<String, Group> = spec
+        .groups
+        .iter()
+        .map(|group| (group.name.to_ascii_lowercase(), group.clone()))
+        .collect();
+
+    let mut failures = Vec::new();
+    let mut assertions = 0_usize;
+    let mut executed = 0_usize;
+
+    for case in &spec.cases {
+        executed += 1;
+        let mut config = EngineConfig::default();
+        if let Some(mode) = &case.primary_group_calculation {
+            config.primary_group_calculation = PrimaryGroupMode::parse(mode);
+        }
+        let engine = LocalEngine::new(
+            DataBundle {
+                groups: groups.clone(),
+                ..DataBundle::default()
+            },
+            config,
+        );
+        let snapshot = if let Some(user) = &case.user {
+            let resolved = engine.resolve_inherited_groups(user, &case.contexts, case.now);
+            let mut nodes = Vec::new();
+            for node in &user.nodes {
+                nodes.push(Node {
+                    key: node.key.clone(),
+                    value: node.value,
+                    contexts: node.contexts.clone(),
+                    expiry: node.expiry,
+                    source: "user".to_owned(),
+                    weight: 0,
+                    user: true,
+                });
+            }
+            let mut group_refs = Vec::new();
+            for group in &resolved {
+                group_refs.push(GroupRef {
+                    name: group.name.clone(),
+                    display_name: group.display_name().to_owned(),
+                    weight: group.weight,
+                });
+                let source = format!("group:{}", group.name);
+                for node in &group.nodes {
+                    nodes.push(Node {
+                        key: node.key.clone(),
+                        value: node.value,
+                        contexts: node.contexts.clone(),
+                        expiry: node.expiry,
+                        source: source.clone(),
+                        weight: group.weight,
+                        user: false,
+                    });
+                }
+            }
+            Snapshot {
+                schema_version: 1,
+                revision: 1,
+                user: UserInfo {
+                    uuid: Some(user.uuid),
+                    username: user.username.clone(),
+                    primary_group: engine.resolve_primary_group_at(
+                        Some(user),
+                        &case.contexts,
+                        case.now,
+                    ),
+                    ..UserInfo::default()
+                },
+                groups: group_refs,
+                nodes,
+                ..Snapshot::default()
+            }
+        } else {
+            Snapshot::default()
+        };
+
+        for check in &case.checks {
+            let result = resolve_at(&snapshot, &check.permission, &case.contexts, case.now);
+            expect_result(
+                &mut failures,
+                &mut assertions,
+                &format!("bridge case {:?} perm {:?}", case.name, check.permission),
+                &check.expected,
+                &check.source,
+                result.value,
+                &result.source,
+            );
+        }
+    }
+
+    assert_eq!(executed, spec.cases.len());
+    assert!(assertions >= 28);
+    assert!(
+        failures.is_empty(),
+        "{} bridge conformance assertion(s) failed:\n{}",
         failures.len(),
         failures.join("\n")
     );

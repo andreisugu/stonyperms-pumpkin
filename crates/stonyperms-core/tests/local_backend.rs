@@ -102,16 +102,16 @@ fn seeds_defaults_and_reports_a_writable_health() {
     let health = backend.health();
     assert_eq!(health.status, "ok");
     assert_eq!(health.schema_version, 1);
-    assert_eq!(health.revision, 1);
+    assert_eq!(health.revision, 2);
     assert!(health.write_enabled);
     assert!(!health.sse_enabled);
 
-    assert_eq!(backend.revision().revision, 1);
+    assert_eq!(backend.revision().revision, 2);
     assert_eq!(group_names(&backend), vec!["admin", "default"]);
     assert_eq!(group(&backend, "admin").parents[0].group, "default");
 
     let tracks = backend.tracks();
-    assert_eq!(tracks["revision"], 1);
+    assert_eq!(tracks["revision"], 2);
     let tracks = tracks["tracks"].as_array().unwrap();
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0]["name"], "ranks");
@@ -132,11 +132,11 @@ fn creates_a_user_and_reads_it_back_by_uuid_and_name() {
     let response = backend
         .ensure_user(Some(uuid), "Notch", None, false, None)
         .unwrap();
-    assert_eq!(response.revision, 2);
+    assert_eq!(response.revision, 3);
     assert!(!response.replayed);
 
     let by_uuid = backend.user_record(&uuid.to_string()).unwrap();
-    assert_eq!(by_uuid.revision, 2);
+    assert_eq!(by_uuid.revision, 3);
     assert_eq!(user(&backend, &uuid.to_string()).username, "Notch");
     assert_eq!(user(&backend, &uuid.to_string()).primary_group, "default");
     assert_eq!(user(&backend, "Notch").uuid, uuid);
@@ -153,7 +153,7 @@ fn creates_a_user_and_reads_it_back_by_uuid_and_name() {
     let renamed = backend
         .ensure_user(Some(uuid), "Notch2", None, false, Some("store"))
         .unwrap();
-    assert_eq!(renamed.revision, 3);
+    assert_eq!(renamed.revision, 4);
     assert_eq!(user(&backend, USER).username, "Notch2");
 
     let page = backend.users_page(0, 0, None);
@@ -185,7 +185,7 @@ fn set_and_unset_permission_round_trip() {
     let set = backend
         .set_permission(USER, "Kit.VIP", true, 0, &contexts(&[]), None)
         .unwrap();
-    assert_eq!(set.revision, 3);
+    assert_eq!(set.revision, 4);
 
     let record = user(&backend, USER);
     assert_eq!(record.nodes.len(), 1);
@@ -195,7 +195,7 @@ fn set_and_unset_permission_round_trip() {
     let checked = backend.check(uuid, "kit.vip", &contexts(&[]));
     assert_eq!(checked.value, "true");
     assert_eq!(checked.source, "user:direct");
-    assert_eq!(checked.revision, 3);
+    assert_eq!(checked.revision, 4);
 
     backend
         .unset_permission(USER, "kit.vip", &contexts(&[]), None)
@@ -1058,16 +1058,16 @@ fn unknown_subjects_fail_closed() {
         Some(400)
     );
 
-    // Username-only ensure derives the same offline identifier Gate and the Java bridge use:
-    // RFC 4122 v3 over "OfflinePlayer:<lowercase name>" in the DNS namespace.
+    // Username-only ensure derives the vanilla offline identifier: RFC 4122 v3 (variant 1)
+    // over MD5("OfflinePlayer:" + exact-case name), with no DNS namespace prefix.
     backend
         .ensure_user(None, "OfflineShopper", None, true, None)
         .unwrap();
     let offline = user(&backend, "OfflineShopper");
     assert_eq!(
         offline.uuid,
-        Uuid::parse_str("fdb60b7d-b293-3adf-91ff-71ed078e8e28").unwrap(),
-        "createOffline must reproduce Gate's MD5/DNS derivation"
+        Uuid::parse_str("e2fff211-1fb0-3dfb-ba73-041db91ce821").unwrap(),
+        "createOffline must reproduce the vanilla offline UUID derivation"
     );
 
     // A differently-cased name resolves the same record instead of creating a second one.
@@ -1655,7 +1655,7 @@ fn bulk_dry_run_reports_counts_without_mutating() {
     backend
         .group_set_permission("vip", "kit.old", true, 0, &contexts(&[]), None)
         .unwrap();
-    assert_eq!(backend.revision().revision, 6);
+    assert_eq!(backend.revision().revision, 7);
 
     let mut request = bulk("users", "update", "permission", "kit.new");
     request.constraints = vec![clause("permission", "==", "kit.old")];
@@ -1666,10 +1666,10 @@ fn bulk_dry_run_reports_counts_without_mutating() {
     assert_eq!(summary.groups_changed, 0, "the users scope skips groups");
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
-    assert_eq!(summary.revision, 6, "a preview keeps the current revision");
+    assert_eq!(summary.revision, 7, "a preview keeps the current revision");
     assert_eq!(
         backend.revision().revision,
-        6,
+        7,
         "a preview must not bump the revision"
     );
 
@@ -1685,8 +1685,8 @@ fn bulk_dry_run_reports_counts_without_mutating() {
     assert!(!applied.dry_run);
     assert_eq!(applied.users_changed, 1);
     assert_eq!(applied.nodes_affected, 1);
-    assert_eq!(applied.revision, 7);
-    assert_eq!(backend.revision().revision, 7);
+    assert_eq!(applied.revision, 8);
+    assert_eq!(backend.revision().revision, 8);
     assert_eq!(
         node_keys(&user(&backend, USER)),
         vec!["kit.new", "essentials.home"]
@@ -1720,7 +1720,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     let summary = backend.bulk_update(&rename, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
-    assert_eq!(summary.revision, 5);
+    assert_eq!(summary.revision, 6);
     assert_eq!(
         node_keys(&user(&backend, USER)),
         vec!["kit.new", "essentials.home"],
@@ -1738,7 +1738,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     let summary = backend.bulk_update(&rewrite, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
-    assert_eq!(summary.revision, 6);
+    assert_eq!(summary.revision, 7);
     let record = user(&backend, USER);
     let home = record
         .nodes
@@ -1762,7 +1762,7 @@ fn bulk_update_rewrites_keys_and_contexts() {
     let summary = backend.bulk_update(&idle, None).unwrap();
     assert_eq!(summary.users_changed, 0);
     assert_eq!(summary.nodes_affected, 0);
-    assert_eq!(summary.revision, 6, "an idle run keeps the revision");
+    assert_eq!(summary.revision, 7, "an idle run keeps the revision");
 }
 
 #[test]
@@ -1789,7 +1789,7 @@ fn bulk_delete_removes_the_targeted_nodes() {
     assert_eq!(summary.groups_changed, 1);
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 2);
-    assert_eq!(summary.revision, 7, "one revision bump covers every record");
+    assert_eq!(summary.revision, 8, "one revision bump covers every record");
 
     assert_eq!(
         node_keys(&user(&backend, USER)),
@@ -1858,7 +1858,7 @@ fn bulk_constraints_exclude_unmatched_records() {
     let summary = backend.bulk_update(&request, None).unwrap();
     assert_eq!(summary.users_changed, 1);
     assert_eq!(summary.nodes_affected, 1);
-    assert_eq!(summary.revision, 6);
+    assert_eq!(summary.revision, 7);
     assert_eq!(
         node_keys(&user(&backend, &lobby.to_string())),
         vec!["kit.pro"]
@@ -1875,7 +1875,7 @@ fn bulk_constraints_exclude_unmatched_records() {
     assert_eq!(summary.groups_changed, 0);
     assert_eq!(summary.users_changed, 0);
     assert_eq!(summary.nodes_affected, 0);
-    assert_eq!(summary.revision, 6);
+    assert_eq!(summary.revision, 7);
 
     // `value` compares the stored grant, so a true node is not a denial.
     let mut denied = bulk("users", "update", "permission", "kit.denied");
@@ -1885,7 +1885,7 @@ fn bulk_constraints_exclude_unmatched_records() {
     ];
     let summary = backend.bulk_update(&denied, None).unwrap();
     assert_eq!(summary.users_changed, 0);
-    assert_eq!(summary.revision, 6);
+    assert_eq!(summary.revision, 7);
 }
 
 #[test]
@@ -2009,10 +2009,10 @@ fn bulk_rejects_invalid_scope_action_field_and_operator() {
     blank.constraints = vec![clause("permission", "==", "missing")];
     let summary = backend.bulk_update(&blank, None).unwrap();
     assert_eq!(summary.nodes_affected, 0);
-    assert_eq!(summary.revision, 1);
+    assert_eq!(summary.revision, 2);
 
     // None of the rejections above wrote anything.
-    assert_eq!(backend.revision().revision, 1);
+    assert_eq!(backend.revision().revision, 2);
     assert_eq!(
         backend
             .check(Uuid::parse_str(USER).unwrap(), "kit.vip", &contexts(&[]))

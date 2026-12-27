@@ -50,6 +50,19 @@ pub enum Lookup {
     Missing,
 }
 
+/// Maximum number of snapshots retained before old entries are evicted.
+const MAX_SNAPSHOT_ENTRIES: usize = 4096;
+
+/// Adds `ttl` and `stale_grace` to `now`, saturating instead of panicking on overflow.
+fn safe_deadlines(now: Instant, ttl: Duration, stale_grace: Duration) -> (Instant, Instant) {
+    let cap = Duration::from_secs(60 * 60 * 24 * 365 * 100);
+    let ttl = ttl.min(cap);
+    let grace = stale_grace.min(cap);
+    let expires_at = now.checked_add(ttl).unwrap_or(now);
+    let stale_until = expires_at.checked_add(grace).unwrap_or(expires_at);
+    (expires_at, stale_until)
+}
+
 /// Thread-safe snapshot cache keyed by `(uuid, contexts)`.
 #[derive(Debug, Default)]
 pub struct SnapshotCache {
@@ -142,17 +155,38 @@ impl SnapshotCache {
         if snapshot.user.uuid.is_none() {
             snapshot.user.uuid = Some(uuid);
         }
+        let (expires_at, stale_until) = safe_deadlines(now, ttl, stale_grace);
         self.entries.insert(
             key,
             CachedSnapshot {
                 snapshot,
                 contexts: contexts.clone(),
                 fetched_at: now,
-                expires_at: now + ttl,
-                stale_until: now + ttl + stale_grace,
+                expires_at,
+                stale_until,
                 etag,
             },
         );
+        self.evict(now);
+    }
+
+    /// Bounds cache memory by dropping expired entries and then the oldest entries first.
+    fn evict(&mut self, now: Instant) {
+        if self.entries.len() <= MAX_SNAPSHOT_ENTRIES {
+            return;
+        }
+        self.entries.retain(|_, entry| entry.is_usable(now));
+        while self.entries.len() > MAX_SNAPSHOT_ENTRIES {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
     }
 
     /// Marks an existing entry fresh after a `304 Not Modified` response.
@@ -167,9 +201,10 @@ impl SnapshotCache {
         let key = (uuid, cache_key(contexts));
         if let Some(entry) = self.entries.get_mut(&key) {
             let now = Instant::now();
+            let (expires_at, stale_until) = safe_deadlines(now, ttl, stale_grace);
             entry.fetched_at = now;
-            entry.expires_at = now + ttl;
-            entry.stale_until = now + ttl + stale_grace;
+            entry.expires_at = expires_at;
+            entry.stale_until = stale_until;
             if etag.is_some() {
                 entry.etag = etag;
             }
@@ -205,7 +240,21 @@ impl SnapshotCache {
         self.entries.get(&key).and_then(|entry| entry.etag.clone())
     }
 
-    /// Drops every cached context set for one user.
+    /// Returns the newest entry cached for one user under any context set.
+    ///
+    /// Used as a last-known fallback when a player moves to a new world and the exact
+    /// context set has not been fetched yet.
+    #[must_use]
+    pub fn last_known(&self, uuid: Uuid) -> Option<CachedSnapshot> {
+        self.entries
+            .iter()
+            .filter(|((cached_uuid, _), _)| *cached_uuid == uuid)
+            .map(|(_, entry)| entry)
+            .max_by_key(|entry| entry.fetched_at)
+            .cloned()
+    }
+
+    /// Drops every cached context set for one user (for example on disconnect or after a write).
     pub fn invalidate_user(&mut self, uuid: Uuid) {
         self.entries
             .retain(|(cached_uuid, _), _| *cached_uuid != uuid);

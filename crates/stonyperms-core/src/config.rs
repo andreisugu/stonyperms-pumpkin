@@ -21,11 +21,11 @@ use crate::{Error, Result};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// Mirror Gate over the scoped HTTP + SSE API.
-    #[default]
-    Bridge,
     /// Evaluate a local JSON backend without Gate.
+    #[default]
     Standalone,
+    /// Mirror Gate over the scoped HTTP + SSE API.
+    Bridge,
 }
 
 /// API connection and credential settings.
@@ -332,7 +332,7 @@ impl Default for ChatConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            format: "{prefix}{name}{suffix}".to_owned(),
+            format: "{prefix}{name}{suffix}&r&7: &f{message}".to_owned(),
             display: false,
             contexts: BTreeMap::new(),
         }
@@ -429,12 +429,12 @@ deduplicate = true
 [bridge]
 # Hub API URL (Gate or Velocity). Prefer loopback or a private network + HTTPS.
 url = "http://127.0.0.1:8737"
-# Read token resolution order: STONYPERMS_TOKEN env var, bridge.token, bridge.token_file.
+# Read token resolution order: STONYPERMS_TOKEN env var, bridge.token_file, bridge.token.
 token = ""
 token_file = ""
 # Write-tier mutations (fail-closed by default in bridge mode; requires a distinct write token).
 write_enabled = false
-# Write token resolution order: STONYPERMS_WRITE_TOKEN env var, bridge.write_token, bridge.write_token_file.
+# Write token resolution order: STONYPERMS_WRITE_TOKEN env var, bridge.write_token_file, bridge.write_token.
 write_token = ""
 write_token_file = ""
 connect_timeout_ms = 1500
@@ -596,9 +596,8 @@ impl Config {
 
     /// Returns a configuration with the Pumpkin defaults populated.
     ///
-    /// Fresh installs default to `Mode::Standalone` so the plugin loads cleanly without
-    /// a proxy hub or API token; existing config files that omit `mode` still deserialize
-    /// `Mode::default()` (`Mode::Bridge`) for backwards compatibility.
+    /// Fresh installs and existing config files that omit `mode` both default to
+    /// `Mode::Standalone` so the plugin loads cleanly without a proxy hub or API token.
     #[must_use]
     pub fn with_defaults() -> Self {
         Self {
@@ -616,7 +615,10 @@ impl Config {
         }
     }
 
-    /// Resolves credentials in the canonical family precedence order: env -> inline -> file.
+    /// Resolves credentials in Gate's canonical precedence order: env -> token_file -> inline.
+    ///
+    /// An explicitly configured token file is authoritative and fails closed when it cannot be
+    /// read, even if an inline token is also present.
     pub fn resolve_tokens(&mut self, base_dir: &Path) -> Result<()> {
         let env_read = env_secret(&[
             "STONYPERMS_TOKEN",
@@ -625,7 +627,7 @@ impl Config {
         ]);
         if !env_read.is_empty() {
             self.api.token = env_read;
-        } else if self.api.token.trim().is_empty() && !self.api.token_file.trim().is_empty() {
+        } else if !self.api.token_file.trim().is_empty() {
             self.api.token = read_secret(base_dir, &self.api.token_file)?;
         }
 
@@ -637,9 +639,7 @@ impl Config {
             ]);
             if !env_write.is_empty() {
                 self.api.write_token = env_write;
-            } else if self.api.write_token.trim().is_empty()
-                && !self.api.write_token_file.trim().is_empty()
-            {
+            } else if !self.api.write_token_file.trim().is_empty() {
                 self.api.write_token = read_secret(base_dir, &self.api.write_token_file)?;
             }
         }
@@ -826,9 +826,7 @@ fn validate_base_url_named(url: &str, label: &str) -> Result<()> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
-        .ok_or_else(|| {
-            Error::Config(format!("{label} must start with http:// or https://"))
-        })?;
+        .ok_or_else(|| Error::Config(format!("{label} must start with http:// or https://")))?;
     if url.bytes().any(|b| b <= 0x20 || b == 0x7F) {
         return Err(Error::Config(format!(
             "{label} must not contain whitespace or control characters"
@@ -840,18 +838,14 @@ fn validate_base_url_named(url: &str, label: &str) -> Result<()> {
     }
     let (host, port_opt) = if let Some(after_bracket) = authority.strip_prefix('[') {
         let Some((h, tail)) = after_bracket.split_once(']') else {
-            return Err(Error::Config(format!(
-                "{label} has unclosed IPv6 bracket"
-            )));
+            return Err(Error::Config(format!("{label} has unclosed IPv6 bracket")));
         };
         let port = if tail.is_empty() {
             None
         } else if let Some(p) = tail.strip_prefix(':') {
             Some(p)
         } else {
-            return Err(Error::Config(format!(
-                "{label} has invalid IPv6 authority"
-            )));
+            return Err(Error::Config(format!("{label} has invalid IPv6 authority")));
         };
         (h, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
@@ -961,7 +955,7 @@ mod tests {
         .unwrap_or_default();
 
         assert!(config.validate().is_ok());
-        assert_eq!(config.mode, Mode::Bridge);
+        assert_eq!(config.mode, Mode::Standalone);
         assert!(!config.api.sse_enabled);
         assert_eq!(config.api.sse_poll_seconds, 5);
     }
@@ -1385,10 +1379,7 @@ enabled = true
         );
         config.standalone.web_base_url = "https://editor.example.com///".to_owned();
         assert!(config.validate().is_ok());
-        assert_eq!(
-            config.standalone.web_base_url,
-            "https://editor.example.com"
-        );
+        assert_eq!(config.standalone.web_base_url, "https://editor.example.com");
         config.standalone.web_base_url = "  ".to_owned();
         assert!(config.validate().is_ok());
         assert_eq!(

@@ -302,8 +302,45 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
             }
         }
     }
+    let mut cloned_global_meta_keys = BTreeSet::new();
+    for entry in records::array(&src, "metaEntries") {
+        let key = records::text(entry, "key");
+        if key.is_empty() {
+            continue;
+        }
+        let value = records::text(entry, "value");
+        let raw_priority = i32::try_from(records::number(entry, "priority")).unwrap_or(0);
+        let priority = (raw_priority != 0).then_some(raw_priority);
+        let contexts = group::json_contexts(entry);
+        let duration = remaining_duration(entry);
+        if contexts.is_empty() && duration == 0 {
+            cloned_global_meta_keys.insert(key.to_ascii_lowercase());
+        }
+        match context
+            .runtime
+            .set_meta(
+                &dest_id,
+                &key,
+                &value,
+                priority,
+                duration,
+                &contexts,
+                Some(&actor),
+            )
+            .await
+        {
+            Ok(resp) => last_rev = resp.revision,
+            Err(error) => {
+                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                return;
+            }
+        }
+    }
     if let Some(meta_obj) = src.get("meta").and_then(Value::as_object) {
         for (k, v) in meta_obj {
+            if cloned_global_meta_keys.contains(&k.to_ascii_lowercase()) {
+                continue;
+            }
             if let Some(val) = v.as_str() {
                 match context
                     .runtime

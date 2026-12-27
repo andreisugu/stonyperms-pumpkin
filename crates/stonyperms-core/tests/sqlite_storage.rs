@@ -536,7 +536,7 @@ fn an_idempotent_write_does_not_bump_the_revision() {
     // The counter is runtime state, like Gate's, not something derived from the file.
     drop(backend);
     let (reopened, _) = sqlite_backend(temp.path());
-    assert_eq!(reopened.revision().revision, 1);
+    assert_eq!(reopened.revision().revision, 2);
     let stored = user(&reopened, USER);
     assert_eq!(stored.username, "Notch");
     assert_eq!(stored.primary_group, "vip");

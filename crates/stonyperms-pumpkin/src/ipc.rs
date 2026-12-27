@@ -299,10 +299,11 @@ fn in_group(
 ) -> Result<Value, Failure> {
     let group = field(request.group.as_ref(), "group")?;
     let resolved = subject(runtime, request, contexts)?;
-    let member = resolved
-        .groups
-        .iter()
-        .any(|entry| entry.name.eq_ignore_ascii_case(group));
+    let member = resolved.user.primary_group.eq_ignore_ascii_case(group)
+        || resolved
+            .groups
+            .iter()
+            .any(|entry| entry.name.eq_ignore_ascii_case(group));
     Ok(json!({ "group": group, "inGroup": member }))
 }
 

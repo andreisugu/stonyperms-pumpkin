@@ -20,8 +20,8 @@ use pumpkin_plugin_api::{Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::{
-    ClearScope, EngineConfig, ExportBundle, ImportSummary, LocalBackend, LogFilters,
-    StandaloneBackend,
+    ClearScope, DataBundle, EngineConfig, ExportBundle, Group, ImportSummary, LocalBackend,
+    LocalEngine, LogFilters, StandaloneBackend, now_unix,
 };
 use stonyperms_core::model::{
     BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
@@ -300,12 +300,35 @@ impl Runtime {
     /// Builds the context map for an online player, including its world.
     #[must_use]
     pub fn contexts_for(&self, player: &Player) -> BTreeMap<String, String> {
+        self.contexts_with_world(&player.get_world().get_name())
+    }
+
+    /// Builds a player context map for an explicit world name.
+    ///
+    /// World-change events can fire before the player's world handle reflects the destination,
+    /// so the event's destination world name is passed in instead of re-reading the player.
+    #[must_use]
+    pub(crate) fn contexts_with_world(&self, world: &str) -> BTreeMap<String, String> {
         let mut contexts = self.operator_contexts();
-        let world = player.get_world().get_name();
         if !world.trim().is_empty() {
-            contexts.insert("world".to_owned(), world);
+            contexts.insert("world".to_owned(), world.to_owned());
         }
         contexts
+    }
+
+    /// Drops cached state for a player that disconnected.
+    pub fn player_left(&self, uuid: Uuid) {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.invalidate_user(uuid);
+    }
+
+    /// Refreshes a player's snapshot for a destination world.
+    pub async fn refresh_world(&self, uuid: Uuid, world: &str) -> stonyperms_core::Result<()> {
+        let contexts = self.contexts_with_world(world);
+        self.refresh_uuid(uuid, &contexts).await
     }
 
     /// Builds the context map used when no online player is involved, e.g. console writes.
@@ -379,10 +402,22 @@ impl Runtime {
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match cache.lookup(uuid, contexts, Instant::now()) {
+        let now = Instant::now();
+        match cache.lookup(uuid, contexts, now) {
             Lookup::Fresh(entry) => Some(entry),
             Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => Some(entry),
-            _ => None,
+            Lookup::Missing => {
+                // A world switch produces a new cache key before the destination snapshot has
+                // been fetched. Serving the user's newest known snapshot under the same freshness
+                // and stale-grace rules avoids a fail-closed deny storm for permissions that do
+                // not depend on the world context; the destination refresh then replaces it.
+                let fallback = cache.last_known(uuid)?;
+                let fresh = fallback.is_fresh(now);
+                let stale_allowed =
+                    self.config.bridge.use_stale_on_error && fallback.is_usable(now);
+                (fresh || stale_allowed).then_some(fallback)
+            }
+            Lookup::Stale(_) => None,
         }
     }
 
@@ -453,11 +488,7 @@ impl Runtime {
             let snapshot = local.snapshot(uuid, contexts);
             return Some((snapshot.user.prefix, snapshot.user.suffix));
         }
-        let cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = cache.lookup_any(uuid, contexts)?;
+        let entry = self.usable_entry(uuid, contexts)?;
         Some((entry.snapshot.user.prefix, entry.snapshot.user.suffix))
     }
 
@@ -1000,6 +1031,65 @@ impl Runtime {
         Ok(response)
     }
 
+    /// Fetches an authoritative check for a group through the full engine.
+    pub async fn group_check(
+        &self,
+        name: &str,
+        permission: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> stonyperms_core::Result<CheckResponse> {
+        match &self.backend {
+            Backend::Standalone(local) => local.group_check(name, permission, contexts),
+            Backend::Bridge(client) => {
+                let listing = client.groups().await?;
+                let revision = listing
+                    .get("revision")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let mut groups = BTreeMap::new();
+                for value in listing
+                    .get("groups")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let group: Group = serde_json::from_value(value.clone()).map_err(|error| {
+                        Error::Decode(format!("failed to decode group record: {error}"))
+                    })?;
+                    let key = group.name.trim().to_ascii_lowercase();
+                    if !key.is_empty() {
+                        groups.insert(key, group);
+                    }
+                }
+                let engine = LocalEngine::new(
+                    DataBundle {
+                        groups,
+                        ..DataBundle::default()
+                    },
+                    EngineConfig::from(&self.config.standalone),
+                );
+                let target = name.trim().to_ascii_lowercase();
+                let group = engine
+                    .data()
+                    .groups
+                    .get(&target)
+                    .ok_or_else(|| Error::api(404, "group_not_found", "group does not exist"))?
+                    .clone();
+                let result = engine.group_permission_value_at(
+                    Some(&group),
+                    permission,
+                    contexts,
+                    now_unix(),
+                );
+                Ok(CheckResponse {
+                    value: result.value.wire().to_owned(),
+                    source: result.source,
+                    revision,
+                })
+            }
+        }
+    }
+
     /// Reloads the backend. A local backend reloads storage; Gate reloads its own state.
     pub async fn reload(&self, actor: Option<&str>) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
@@ -1163,11 +1253,7 @@ impl Runtime {
                 if !self.config.standalone.write_enabled {
                     return Err(Error::WriteDisabled);
                 }
-                local.create_editor_session(
-                    &request,
-                    actor,
-                    &self.config.standalone.web_base_url,
-                )
+                local.create_editor_session(&request, actor, &self.config.standalone.web_base_url)
             }
         }
     }
@@ -1186,11 +1272,7 @@ impl Runtime {
                 if !self.config.standalone.write_enabled {
                     return Err(Error::WriteDisabled);
                 }
-                local.create_tree_session(
-                    &request,
-                    actor,
-                    &self.config.standalone.web_base_url,
-                )
+                local.create_tree_session(&request, actor, &self.config.standalone.web_base_url)
             }
         }
     }
@@ -1409,6 +1491,27 @@ impl Runtime {
         }
     }
 
+    /// Sets a user prefix in replace mode, replacing every prefix sharing its contexts.
+    pub async fn set_prefix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_prefix(id, value, priority, duration_seconds, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.set_prefix(id, value, priority, duration_seconds, contexts, actor)
+            }
+        }
+    }
+
     /// Removes a user prefix at the given priority.
     pub async fn remove_prefix(
         &self,
@@ -1442,6 +1545,27 @@ impl Runtime {
                 .map(mutation),
             Backend::Standalone(local) => {
                 local.add_suffix(id, value, priority, duration_seconds, contexts, actor)
+            }
+        }
+    }
+
+    /// Sets a user suffix in replace mode, replacing every suffix sharing its contexts.
+    pub async fn set_suffix(
+        &self,
+        id: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .set_suffix(id, value, priority, duration_seconds, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.set_suffix(id, value, priority, duration_seconds, contexts, actor)
             }
         }
     }
@@ -1547,6 +1671,22 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.delete_group(name, actor).await.map(mutation),
             Backend::Standalone(local) => local.delete_group(name, actor),
+        }
+    }
+
+    /// Renames a group, cascading parent, track, and user references in standalone mode.
+    pub async fn rename_group(
+        &self,
+        old_name: &str,
+        new_name: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(_) => Err(Error::Unsupported(
+                "renaming a group needs a local store; in bridge mode run /sp group <name> rename on Gate"
+                    .to_owned(),
+            )),
+            Backend::Standalone(local) => local.rename_group(old_name, new_name, actor),
         }
     }
 
@@ -1703,6 +1843,27 @@ impl Runtime {
         }
     }
 
+    /// Sets a group prefix in replace mode, replacing every prefix sharing its contexts.
+    pub async fn group_set_prefix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_set_prefix(name, value, priority, duration_seconds, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.group_set_prefix(name, value, priority, duration_seconds, contexts, actor)
+            }
+        }
+    }
+
     /// Removes a group prefix at the given priority.
     pub async fn group_remove_prefix(
         &self,
@@ -1736,6 +1897,27 @@ impl Runtime {
                 .map(mutation),
             Backend::Standalone(local) => {
                 local.group_add_suffix(name, value, priority, duration_seconds, contexts, actor)
+            }
+        }
+    }
+
+    /// Sets a group suffix in replace mode, replacing every suffix sharing its contexts.
+    pub async fn group_set_suffix(
+        &self,
+        name: &str,
+        value: &str,
+        priority: i32,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .group_set_suffix(name, value, priority, duration_seconds, contexts, actor)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => {
+                local.group_set_suffix(name, value, priority, duration_seconds, contexts, actor)
             }
         }
     }
@@ -1779,6 +1961,22 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.put_track(name, groups, actor).await.map(mutation),
             Backend::Standalone(local) => local.put_track(name, groups, actor),
+        }
+    }
+
+    /// Renames a track in standalone mode.
+    pub async fn rename_track(
+        &self,
+        old_name: &str,
+        new_name: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(_) => Err(Error::Unsupported(
+                "renaming a track needs a local store; in bridge mode run /sp track <name> rename on Gate"
+                    .to_owned(),
+            )),
+            Backend::Standalone(local) => local.rename_track(old_name, new_name, actor),
         }
     }
 
@@ -1964,7 +2162,7 @@ mod tests {
         );
         let decision = runtime.check_cached(uuid, NODE, &contexts);
         assert_eq!(decision.value, Tri::True);
-        assert_eq!(decision.source, "user");
+        assert_eq!(decision.source, "user:direct");
     }
 
     #[test]
@@ -2111,10 +2309,15 @@ mod tests {
             return;
         };
         assert!(!session.live_save);
-        assert!(session
+        assert!(
+            session
+                .url
+                .starts_with("https://editor.example.com/editor#data=sp1_")
+        );
+        let code = session
             .url
-            .starts_with("https://editor.example.com/editor#data=sp1_"));
-        let code = session.url.split_once("#data=").map(|(_, code)| code.to_owned());
+            .split_once("#data=")
+            .map(|(_, code)| code.to_owned());
         assert!(code.is_some(), "editor URL must carry a portable code");
         let Some(code) = code else {
             return;
@@ -2146,9 +2349,10 @@ mod tests {
         if let Ok(tree) = tree {
             assert!(!tree.live_save);
             assert!(tree.count > 0);
-            assert!(tree
-                .url
-                .starts_with("https://editor.example.com/tree#data=sp1_"));
+            assert!(
+                tree.url
+                    .starts_with("https://editor.example.com/tree#data=sp1_")
+            );
         }
 
         let mut readonly = config(false, true);
@@ -2171,10 +2375,12 @@ mod tests {
                 Err(Error::WriteDisabled)
             ));
             assert!(matches!(
-                block_on(readonly_runtime.create_tree_session(
-                    serde_json::json!({"actor": "Console"}),
-                    Some("Console")
-                )),
+                block_on(
+                    readonly_runtime.create_tree_session(
+                        serde_json::json!({"actor": "Console"}),
+                        Some("Console")
+                    )
+                ),
                 Err(Error::WriteDisabled)
             ));
         }

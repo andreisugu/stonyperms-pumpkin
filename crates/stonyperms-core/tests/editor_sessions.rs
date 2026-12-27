@@ -51,8 +51,7 @@ fn api_code(error: Error) -> String {
 }
 
 fn base64url_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
@@ -64,7 +63,8 @@ fn base64url_encode(bytes: &[u8]) -> String {
         ));
         if b1.is_some() {
             out.push(char::from(
-                ALPHABET[((((b1.unwrap_or(0) & 0x0f) << 2) | (b2.unwrap_or(0) >> 6)) & 0x3f) as usize],
+                ALPHABET
+                    [((((b1.unwrap_or(0) & 0x0f) << 2) | (b2.unwrap_or(0) >> 6)) & 0x3f) as usize],
             ));
         }
         if b2.is_some() {
@@ -132,9 +132,7 @@ fn canonical_portable_code_applies_to_the_standalone_store() {
     assert_eq!(response.body["revision"], response.revision);
     assert!(response.body["groupsUpdated"].as_u64().unwrap() > 0);
 
-    let expected_group = expected["portableApply"]["expectedGroup"]
-        .as_str()
-        .unwrap();
+    let expected_group = expected["portableApply"]["expectedGroup"].as_str().unwrap();
     let builder = group(&backend, expected_group);
     assert_eq!(
         i64::from(builder.weight),
@@ -159,10 +157,12 @@ fn canonical_portable_code_applies_to_the_standalone_store() {
 
     let logs = backend.logs(&LogFilters::default());
     let entries = logs["logs"].as_array().unwrap();
-    assert!(entries[0]["action"]
-        .as_str()
-        .unwrap()
-        .starts_with("Applied web edits"));
+    assert!(
+        entries[0]["action"]
+            .as_str()
+            .unwrap()
+            .starts_with("Applied web edits")
+    );
     assert_eq!(entries[0]["target"], "web-editor");
     assert_eq!(entries[0]["actor"], "conformance");
 
@@ -213,18 +213,22 @@ fn editor_session_url_round_trips_a_standalone_snapshot() {
     assert!(!session.live_save);
     assert_eq!(session.count, 0);
     assert!(!session.token.is_empty());
-    assert!(session.url.starts_with(
-        "https://web.example.com/editor?target=group%3Abuilder#data=sp1_"
-    ));
+    assert!(
+        session
+            .url
+            .starts_with("https://web.example.com/editor?target=group%3Abuilder#data=sp1_")
+    );
     let code = session.url.split_once("#data=").unwrap().1;
     let payload = decode_portable(code);
     assert_eq!(payload["baseRevision"], source.revision().revision);
     assert_eq!(payload["actor"], "Console");
-    assert!(payload["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|entry| entry["name"] == "builder"));
+    assert!(
+        payload["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "builder")
+    );
 
     let (_temp_b, target) = backend();
     let applied = target.apply_editor_code(code, Some("Console")).unwrap();
@@ -266,7 +270,11 @@ fn portable_delta_deletes_records_and_refuses_the_default_group() {
         }),
     );
     assert_eq!(
-        api_code(backend.apply_editor_code(&delete_default, None).unwrap_err()),
+        api_code(
+            backend
+                .apply_editor_code(&delete_default, None)
+                .unwrap_err()
+        ),
         "cannot_delete_default"
     );
 }
@@ -274,9 +282,7 @@ fn portable_delta_deletes_records_and_refuses_the_default_group() {
 #[test]
 fn portable_tree_session_evaluates_for_a_player_and_filters_by_root() {
     let (_temp, backend) = backend();
-    backend
-        .create_group("vip", 50, "", Some("tester"))
-        .unwrap();
+    backend.create_group("vip", 50, "", Some("tester")).unwrap();
     backend
         .group_set_permission("vip", "kit.vip", true, 0, &BTreeMap::new(), Some("tester"))
         .unwrap();
@@ -299,7 +305,11 @@ fn portable_tree_session_evaluates_for_a_player_and_filters_by_root() {
         )
         .unwrap();
     assert!(!session.live_save);
-    assert!(session.url.starts_with("https://web.example.com/tree#data=sp1_"));
+    assert!(
+        session
+            .url
+            .starts_with("https://web.example.com/tree#data=sp1_")
+    );
     assert_eq!(session.count, 1);
     let payload = decode_portable(session.url.split_once("#data=").unwrap().1);
     assert_eq!(payload["metadata"]["targetUsername"], "Alice");

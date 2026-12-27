@@ -246,19 +246,17 @@ Worth knowing before enabling it:
 
 ## Credential resolution order
 
-Read token, first non-empty value wins:
+Read token, canonical family precedence (`ENV -> token_file -> inline`):
 
-1. `api.token` (inline)
-2. `api.token_file` (relative to the config file's directory; empty file is an error)
-3. Environment `STONYPERMS_PUMPKIN_TOKEN`
-4. Environment `STONYPERMS_BRIDGE_TOKEN`
+1. Environment `STONYPERMS_TOKEN`, `STONYPERMS_PUMPKIN_TOKEN`, or `STONYPERMS_BRIDGE_TOKEN`
+2. `bridge.token_file` / `api.token_file` (relative to the config file's directory; missing or empty explicit file fails closed)
+3. `bridge.token` / `api.token` (inline)
 
-Write token, only when `api.write_enabled = true`:
+Write token, only when `bridge.write_enabled = true` (`api.write_enabled = true`):
 
-1. `api.write_token` (inline)
-2. `api.write_token_file`
-3. Environment `STONYPERMS_PUMPKIN_WRITE_TOKEN`
-4. Environment `STONYPERMS_BRIDGE_WRITE_TOKEN`
+1. Environment `STONYPERMS_WRITE_TOKEN`, `STONYPERMS_PUMPKIN_WRITE_TOKEN`, or `STONYPERMS_BRIDGE_WRITE_TOKEN`
+2. `bridge.write_token_file` / `api.write_token_file` (missing or empty explicit file fails closed)
+3. `bridge.write_token` / `api.write_token` (inline)
 
 Validation after resolution:
 
