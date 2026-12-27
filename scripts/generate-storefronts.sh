@@ -81,14 +81,11 @@ trap 'rm -rf "$STAGE"' EXIT
 cat > "$STAGE/pumpkin.md" <<EOF
 ![StonyPerms Pumpkin](https://raw.githubusercontent.com/andreisugu/stonyperms-pumpkin/main/docs/assets/storefront-banner-pumpkin.png)
 
-[![Latest Release](https://img.shields.io/github/v/release/andreisugu/stonyperms-pumpkin?style=flat-square&label=Release)](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest)
 [![Pumpkin Host](https://img.shields.io/badge/Pumpkin-${PUMPKIN_HOST_BADGE}-f97316?style=flat-square)](https://pumpkinmc.org/)
 [![Pumpkin API](https://img.shields.io/badge/Plugin_API-${PUMPKIN_API_BADGE}-ea580c?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![Rust](https://img.shields.io/badge/Rust_${RUST_EDITION}-${RUST_CHANNEL}-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![WASM Target](https://img.shields.io/badge/Target-${WASM_TARGET//-/--}-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
-[![StonyPermsWeb](https://img.shields.io/badge/StonyPermsWeb-Live_Demo-94df03?style=flat-square&logoColor=181a1f)](https://stonyperms.192015145.xyz/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-Join_Support-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/hMpK3QpXKn)
 
 **StonyPerms Pumpkin** is a WebAssembly permissions plugin (\`${WASM_TARGET}\`, smoke-tested on Pumpkin \`${PUMPKIN_HOST_VER}\` using v0.2 WIT / \`pumpkin-plugin-api ${PUMPKIN_API_VER}\`) for **[PumpkinMC](https://pumpkinmc.org/)**. Run it **standalone** with canonical JSON or SQLite storage, or connect it in **bridge mode** to **StonyPerms Gate** or **StonyPerms Velocity** over HTTP.
 
@@ -117,19 +114,26 @@ Export from LuckPerms (\`/lp export lp-migration\`), copy \`lp-migration.json.gz
 
 - **Native Pumpkin WASM Component:** Built cleanly for \`${WASM_TARGET}\` against \`pumpkin-plugin-api ${PUMPKIN_API_VER}\` and verified on Pumpkin \`${PUMPKIN_HOST_VER}\` (Minecraft \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock). Requests only minimal host capabilities: \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`.
 - **Full Spec Conformance:** Evaluates exact nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, shorthand expansion, regex (\`r=...\`), per-server/world contexts, inheritance weights, expiry, and tracks — verified against the shared cross-language conformance spec in CI.
-- **Complete \`/stonyperms\` & \`/sp\` CLI:** Registers \`/stonyperms\` and \`/sp\` in both standalone and bridge modes (Gate uses \`/spg\`, Velocity uses \`/spv\`). Includes diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`bulkupdate\` with preview, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
-- **StonyPermsWeb Integration (Bridge & Standalone):** \`/stonyperms editor\`, \`/stonyperms tree\`, \`/stonyperms verbose paste\`, and \`/stonyperms applyedits\` open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with clickable chat buttons — using Live Save through your Gate or Velocity hub in bridge mode, or **SP1E zero-knowledge AES-256-GCM encrypted links** (short \`p1_\` apply codes, key kept strictly in the browser \`#fragment\`, self-hostable or opt-out via \`web_paste_url = ""\`) with automatic offline \`sp1_\`/\`sp2_\` + \`.spedit\` fallback in standalone mode.
-- **Two Ready-to-Drop Artifacts (Versioned & Nightly):**
-  - \`stonyperms-pumpkin-<version>.wasm\` (nightly: \`stonyperms_pumpkin.wasm\`) — pure Rust, supports \`bridge\` and \`standalone\` JSON.
-  - \`stonyperms-pumpkin-<version>-sqlite.wasm\` (nightly: \`stonyperms_pumpkin-sqlite.wasm\`) — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
+- **Complete \`/stonyperms\` & \`/sp\` CLI & Interactive Help:** Registers \`/stonyperms\` and \`/sp\` in both standalone and bridge modes (Gate uses \`/spg\`, Velocity uses \`/spv\`). Includes 4-page / 9-topic clickable help (\`/sp help <topic>\`), runnable error hints, inline clickable pagination & \`bulkupdate\` confirm buttons, token-aware tab-completion, diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
+- **StonyPermsWeb Integration (Bridge & Standalone):** \`/sp editor\`, \`/sp tree\`, \`/sp verbose paste\`, and \`/sp applyedits\` open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with clickable chat buttons — using Live Save through your Gate or Velocity hub in bridge mode, or **SP1E zero-knowledge AES-256-GCM encrypted links** (short \`p1_\` apply codes, key kept strictly in the browser \`#fragment\`, self-hostable or opt-out via \`web_paste_url = ""\`) with automatic offline \`sp1_\`/\`sp2_\` + \`.spedit\` fallback in standalone mode.
+- **Two Ready-to-Drop WASM Variants:**
+  - \`stonyperms-pumpkin-<version>.wasm\` — pure Rust, supports \`bridge\` and \`standalone\` JSON.
+  - \`stonyperms-pumpkin-<version>-sqlite.wasm\` — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
 
 ---
 
 ## Installation & Quick Start
 
-1. Download \`stonyperms-pumpkin-<version>.wasm\` (or \`stonyperms-pumpkin-<version>-sqlite.wasm\` if you want standalone SQLite) from [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) (or the [rolling nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly)).
+1. Download the latest \`stonyperms-pumpkin\` \`.wasm\` artifact (or the \`-sqlite.wasm\` variant for standalone SQLite) from the **Versions / Files** tab above.
 2. Copy the \`.wasm\` file into your Pumpkin server's \`plugins/\` directory.
-3. Start Pumpkin once to generate \`plugins/data/stonyperms-pumpkin/config.toml\`.
+3. On Pumpkin \`0.3.1+\` / headless servers, pre-approve the plugin's three minimal WASI capabilities in \`pumpkin.toml\` so startup does not pause on an interactive prompt:
+
+\`\`\`toml
+[plugins.overrides."stonyperms-pumpkin"]
+allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
+\`\`\`
+
+4. Start Pumpkin once to generate \`plugins/data/stonyperms-pumpkin/config.toml\`.
 
 ### Bridge Example (\`plugins/data/stonyperms-pumpkin/config.toml\`)
 
@@ -161,16 +165,25 @@ storage_dir = "data"
 
 ---
 
+## Privacy, Security & Network Access
+
+- **Open source, sandboxed & zero telemetry:** Licensed under Apache-2.0, compiled to sandboxed \`${WASM_TARGET}\` with only \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`. Zero analytics, zero background update checks, zero obfuscation, and zero dynamic binary downloads.
+- **Explicit, admin-controlled network access only:**
+  - Optional \`bridge\` mode connects solely to the server admin's own configured Gate or Velocity hub URL.
+  - In standalone mode, running \`/sp editor\`, \`/sp tree\`, or \`/sp verbose paste\` encrypts the session **locally** with AES-256-GCM (the 256-bit key stays strictly in the URL \`#fragment\`, never sent to any server; 1-hour expiry; deleted on apply) and uploads only ciphertext to the open-source relay \`https://stonyperms-paste.192015145.xyz\`. Set \`[standalone] web_paste_url = ""\` to opt out completely (offline \`#data=sp1_\` URLs) or point it at your own self-hosted relay.
+
+---
+
 ## StonyPerms Family
 
-| Variant | Platform | Downloads |
+| Variant | Platform | Source & Docs |
 | :--- | :--- | :--- |
-| **StonyPerms Pumpkin** *(this listing)* | PumpkinMC (\`${PUMPKIN_HOST_VER}\`, Rust WASM) | [Latest](https://github.com/andreisugu/stonyperms-pumpkin/releases/latest) · [Nightly](https://github.com/andreisugu/stonyperms-pumpkin/releases/tag/nightly) |
-| **StonyPerms Gate** | Minekube Gate Proxy Hub (Go) | [Latest](https://github.com/andreisugu/stonyperms-gate/releases/latest) |
-| **StonyPerms Velocity** | Velocity Proxy Hub & Bridge (Java) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
-| **StonyPerms Paper** | Paper / Folia Server (Vault + PlaceholderAPI) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
-| **StonyPerms Fabric** | Fabric / Quilt Server (\`fabric-permissions-api\`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
-| **StonyPerms NeoForge** | NeoForge Server (\`PermissionAPI\`) | [Latest](https://github.com/andreisugu/stonyperms-java/releases/latest) |
+| **StonyPerms Pumpkin** *(this listing)* | PumpkinMC (\`${PUMPKIN_HOST_VER}\`, Rust WASM) | [GitHub](https://github.com/andreisugu/stonyperms-pumpkin) |
+| **StonyPerms Gate** | Minekube Gate Proxy Hub (Go) | [GitHub](https://github.com/andreisugu/stonyperms-gate) |
+| **StonyPerms Velocity** | Velocity Proxy Hub & Bridge (Java) | [GitHub](https://github.com/andreisugu/stonyperms-java) |
+| **StonyPerms Paper** | Paper / Folia Server (Vault + PlaceholderAPI) | [GitHub](https://github.com/andreisugu/stonyperms-java) |
+| **StonyPerms Fabric** | Fabric / Quilt Server (\`fabric-permissions-api\`) | [GitHub](https://github.com/andreisugu/stonyperms-java) |
+| **StonyPerms NeoForge** | NeoForge Server (\`PermissionAPI\`) | [GitHub](https://github.com/andreisugu/stonyperms-java) |
 
 ---
 
