@@ -114,10 +114,42 @@ impl Ctx<'_> {
         true
     }
 
+    /// Returns false after telling a non-admin, non-operator sender that admin access is required.
+    ///
+    /// Unlike [`Self::allow_write`], this does not consult `write_enabled`, so read-only admin
+    /// commands (`log`, `export`) and `reload` remain available on a read-only standalone store.
+    pub(crate) fn allow_admin(&self) -> bool {
+        let name = self.sender.get_name();
+        if let Some(player) = self.online_player(&name) {
+            if crate::runtime::is_operator(&player) {
+                return true;
+            }
+            let contexts = self.runtime.contexts_for(&player);
+            let uuid = crate::runtime::uuid_of(&player);
+            let admin = self
+                .runtime
+                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
+            if !admin_allowed(admin.value) {
+                self.send(format_args!(
+                    "{}You do not have permission (requires {}).",
+                    format::ERROR,
+                    crate::ADMIN_PERMISSION
+                ));
+                return false;
+            }
+        }
+        true
+    }
+
     /// Looks up an online player by name.
     pub(crate) fn online_player(&self, name: &str) -> Option<pumpkin_plugin_api::Player> {
         self.server.get_player_by_name(name)
     }
+}
+
+/// Decides whether a non-operator player has admin access from the resolved admin node.
+fn admin_allowed(admin: Tri) -> bool {
+    admin == Tri::True
 }
 
 /// Decides whether a player has write access from the resolved write/admin nodes.
@@ -292,8 +324,12 @@ fn track_verb(name: &'static str) -> Spec {
 fn group_parent_actions() -> Vec<Spec> {
     vec![
         lit("info"),
-        verb("add", word("group")),
-        verb("remove", word("group")),
+        parent_verb("add"),
+        parent_verb("addtemp"),
+        parent_verb("accumulate"),
+        parent_verb("set"),
+        parent_verb("remove"),
+        parent_verb("removetemp"),
         track_verb("settrack"),
         lit_with("cleartrack", vec![word("track")]),
         lit("clear"),
@@ -853,5 +889,37 @@ mod tests {
     fn standalone_claims_sp_alias_but_bridge_does_not() {
         assert_eq!(command_names(true), vec!["stonyperms", "sp"]);
         assert_eq!(command_names(false), vec!["stonyperms"]);
+    }
+
+    #[test]
+    fn admin_gate_requires_explicit_admin_node() {
+        assert!(admin_allowed(Tri::True));
+        assert!(!admin_allowed(Tri::False));
+        assert!(!admin_allowed(Tri::Undefined));
+    }
+
+    #[test]
+    fn group_parent_actions_include_set_and_temp_verbs() {
+        let names: Vec<&str> = group_parent_actions()
+            .iter()
+            .map(|spec| spec.name)
+            .collect();
+        for expected in [
+            "info",
+            "add",
+            "addtemp",
+            "accumulate",
+            "set",
+            "remove",
+            "removetemp",
+            "settrack",
+            "cleartrack",
+            "clear",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing group parent action {expected}"
+            );
+        }
     }
 }

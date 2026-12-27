@@ -137,6 +137,8 @@ pub struct EngineConfig {
     pub stack: StackConfig,
     /// Fallback group for synthetic users and empty `primaryGroup` values.
     pub default_group: String,
+    /// Whether administrative mutations append entries to the audit log.
+    pub audit_log_enabled: bool,
 }
 
 impl Default for EngineConfig {
@@ -145,6 +147,7 @@ impl Default for EngineConfig {
             primary_group_calculation: PrimaryGroupMode::Stored,
             stack: StackConfig::default(),
             default_group: DEFAULT_GROUP.to_owned(),
+            audit_log_enabled: true,
         }
     }
 }
@@ -160,6 +163,7 @@ impl From<&crate::config::StandaloneConfig> for EngineConfig {
             } else {
                 default_group
             },
+            audit_log_enabled: config.audit_log_enabled,
         }
     }
 }

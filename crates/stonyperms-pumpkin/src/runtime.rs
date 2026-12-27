@@ -32,7 +32,7 @@ use stonyperms_core::resolver::Decision;
 use stonyperms_core::sse::BoundedSseReader;
 use stonyperms_core::{
     CachedSnapshot, Config, Error, Lookup, ParentMode, SnapshotCache, SnapshotFetch,
-    StonyPermsClient, Transport, Tri,
+    StonyPermsClient, TempModifier, Transport, Tri,
 };
 use tracing::debug;
 use uuid::Uuid;
@@ -1381,7 +1381,8 @@ impl Runtime {
 
     /// Opens a permission-tree viewer session.
     ///
-    /// Standalone mode encodes the tree into a portable `sp1_` link just like the editor.
+    /// Standalone mode encodes the tree into a portable `sp1_` link without mutating storage, so
+    /// it remains available when `standalone.write_enabled = false`.
     pub async fn create_tree_session(
         &self,
         request: serde_json::Value,
@@ -1390,9 +1391,6 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.create_tree_session(request, actor).await,
             Backend::Standalone(local) => {
-                if !self.config.standalone.write_enabled {
-                    return Err(Error::WriteDisabled);
-                }
                 local.create_tree_session(&request, actor, &self.config.standalone.web_base_url)
             }
         }
@@ -1434,7 +1432,32 @@ impl Runtime {
         }
     }
 
+    /// Creates or renames an online player record without appending an audit-log entry.
+    pub async fn ensure_online_user(
+        &self,
+        uuid: Uuid,
+        username: &str,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client
+                .ensure_user(Some(uuid), username, false, None)
+                .await
+                .map(mutation),
+            Backend::Standalone(local) => local.ensure_online_user(uuid, username),
+        }
+    }
+
+    /// Removes expired temporary entries in standalone mode, returning how many entities changed.
+    #[allow(dead_code)]
+    pub fn cleanup_expired(&self) -> stonyperms_core::Result<usize> {
+        match &self.backend {
+            Backend::Bridge(_) => Ok(0),
+            Backend::Standalone(local) => local.cleanup_expired(),
+        }
+    }
+
     /// Sets or clears one user permission node.
+    #[allow(dead_code)]
     pub async fn set_permission(
         &self,
         id: &str,
@@ -1444,14 +1467,52 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.set_permission_with_modifier(
+            id,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+        .await
+    }
+
+    /// Sets or clears one user permission node with an explicit temporary collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_permission_with_modifier(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .set_permission(id, key, value, duration_seconds, contexts, actor)
+                .set_permission_with_modifier(
+                    id,
+                    key,
+                    value,
+                    duration_seconds,
+                    modifier,
+                    contexts,
+                    actor,
+                )
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => {
-                local.set_permission(id, key, value, duration_seconds, contexts, actor)
-            }
+            Backend::Standalone(local) => local.set_permission_with_modifier(
+                id,
+                key,
+                value,
+                duration_seconds,
+                modifier,
+                contexts,
+                actor,
+            ),
         }
     }
 
@@ -1518,6 +1579,7 @@ impl Runtime {
     }
 
     /// Removes a parent group from a user.
+    #[allow(dead_code)]
     pub async fn remove_parent(
         &self,
         id: &str,
@@ -1525,12 +1587,27 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.remove_parent_if(id, group, false, contexts, actor)
+            .await
+    }
+
+    /// Removes a parent group from a user with optional `tempOnly` filtering.
+    pub async fn remove_parent_if(
+        &self,
+        id: &str,
+        group: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .remove_parent(id, group, contexts, actor)
+                .remove_parent_if(id, group, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.remove_parent(id, group, contexts, actor),
+            Backend::Standalone(local) => {
+                local.remove_parent_if(id, group, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -1812,6 +1889,7 @@ impl Runtime {
     }
 
     /// Sets or clears one group permission node.
+    #[allow(dead_code)]
     pub async fn group_set_permission(
         &self,
         name: &str,
@@ -1821,14 +1899,52 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.group_set_permission_with_modifier(
+            name,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+        .await
+    }
+
+    /// Sets or clears one group permission node with an explicit temporary collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn group_set_permission_with_modifier(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_set_permission(name, key, value, duration_seconds, contexts, actor)
+                .group_set_permission_with_modifier(
+                    name,
+                    key,
+                    value,
+                    duration_seconds,
+                    modifier,
+                    contexts,
+                    actor,
+                )
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => {
-                local.group_set_permission(name, key, value, duration_seconds, contexts, actor)
-            }
+            Backend::Standalone(local) => local.group_set_permission_with_modifier(
+                name,
+                key,
+                value,
+                duration_seconds,
+                modifier,
+                contexts,
+                actor,
+            ),
         }
     }
 
@@ -1853,6 +1969,7 @@ impl Runtime {
     }
 
     /// Adds an inheritance link between two groups.
+    #[allow(dead_code)]
     pub async fn group_add_parent(
         &self,
         name: &str,
@@ -1860,16 +1977,39 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.group_add_parent_with_mode(name, parent, ParentMode::Add, 0, contexts, actor)
+            .await
+    }
+
+    /// Adds an inheritance link between two groups with mode and optional duration.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn group_add_parent_with_mode(
+        &self,
+        name: &str,
+        parent: &str,
+        mode: ParentMode,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_add_parent(name, parent, contexts, actor)
+                .group_add_parent_with_mode(name, parent, mode, duration_seconds, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_add_parent(name, parent, contexts, actor),
+            Backend::Standalone(local) => local.group_add_parent_with_mode(
+                name,
+                parent,
+                mode,
+                duration_seconds,
+                contexts,
+                actor,
+            ),
         }
     }
 
     /// Removes an inheritance link between two groups.
+    #[allow(dead_code)]
     pub async fn group_remove_parent(
         &self,
         name: &str,
@@ -1877,12 +2017,27 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.group_remove_parent_if(name, parent, false, contexts, actor)
+            .await
+    }
+
+    /// Removes an inheritance link between two groups with optional `tempOnly` filtering.
+    pub async fn group_remove_parent_if(
+        &self,
+        name: &str,
+        parent: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_remove_parent(name, parent, contexts, actor)
+                .group_remove_parent_if(name, parent, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_remove_parent(name, parent, contexts, actor),
+            Backend::Standalone(local) => {
+                local.group_remove_parent_if(name, parent, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -2495,15 +2650,15 @@ mod tests {
                 block_on(readonly_runtime.apply_edits("sp1_abc", Some("Console"))),
                 Err(Error::WriteDisabled)
             ));
-            assert!(matches!(
-                block_on(
-                    readonly_runtime.create_tree_session(
-                        serde_json::json!({"actor": "Console"}),
-                        Some("Console")
-                    )
-                ),
-                Err(Error::WriteDisabled)
-            ));
+            let readonly_tree = block_on(
+                readonly_runtime
+                    .create_tree_session(serde_json::json!({"actor": "Console"}), Some("Console")),
+            );
+            assert!(
+                readonly_tree.is_ok(),
+                "read-only standalone tree session should succeed: {:?}",
+                readonly_tree.as_ref().err()
+            );
         }
 
         std::fs::remove_dir_all(&directory).ok();

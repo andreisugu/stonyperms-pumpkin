@@ -282,6 +282,8 @@ pub struct StandaloneConfig {
     pub primary_group_calculation: String,
     /// Whether standalone writes are accepted. Set false for read-only standalone.
     pub write_enabled: bool,
+    /// Whether standalone administrative mutations append entries to the audit log.
+    pub audit_log_enabled: bool,
     /// Fallback StonyPermsWeb origin for portable editor/tree links.
     pub web_base_url: String,
     /// Prefix/suffix stacking.
@@ -299,6 +301,7 @@ impl Default for StandaloneConfig {
             default_group: "default".to_owned(),
             primary_group_calculation: "stored".to_owned(),
             write_enabled: true,
+            audit_log_enabled: true,
             web_base_url: "https://stonyperms.192015145.xyz".to_owned(),
             stack: StackConfig::default(),
         }
@@ -405,6 +408,8 @@ default_group = "default"
 primary_group_calculation = "stored"
 # Set write_enabled = false to make standalone mode read-only.
 write_enabled = true
+# Record administrative mutations in the standalone audit log.
+audit_log_enabled = true
 # Static StonyPermsWeb origin used for portable editor/tree links.
 web_base_url = "https://stonyperms.192015145.xyz"
 

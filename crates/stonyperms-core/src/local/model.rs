@@ -240,6 +240,18 @@ impl Group {
             &self.display_name
         }
     }
+
+    /// Removes expired temporary nodes, parents, prefixes, suffixes, and metadata entries.
+    pub fn clean_expired(&mut self, now: i64) -> usize {
+        clean_expired_common(
+            &mut self.nodes,
+            &mut self.parents,
+            &mut self.prefixes,
+            &mut self.suffixes,
+            &mut self.meta_entries,
+            now,
+        )
+    }
 }
 
 /// A stored user record (`users/<uuid>.json`).
@@ -286,6 +298,37 @@ impl User {
             ..Self::default()
         }
     }
+
+    /// Removes expired temporary nodes, parents, prefixes, suffixes, and metadata entries.
+    pub fn clean_expired(&mut self, now: i64) -> usize {
+        clean_expired_common(
+            &mut self.nodes,
+            &mut self.parents,
+            &mut self.prefixes,
+            &mut self.suffixes,
+            &mut self.meta_entries,
+            now,
+        )
+    }
+}
+
+/// Drops expired records from every list owned by a user or group, returning how many went.
+fn clean_expired_common(
+    nodes: &mut Vec<Node>,
+    parents: &mut Vec<Inheritance>,
+    prefixes: &mut Vec<Affix>,
+    suffixes: &mut Vec<Affix>,
+    meta_entries: &mut Vec<MetaEntry>,
+    now: i64,
+) -> usize {
+    let before = nodes.len() + parents.len() + prefixes.len() + suffixes.len() + meta_entries.len();
+    nodes.retain(|node| !node.is_expired(now));
+    parents.retain(|parent| !parent.is_expired(now));
+    prefixes.retain(|affix| !affix.is_expired(now));
+    suffixes.retain(|affix| !affix.is_expired(now));
+    meta_entries.retain(|entry| !entry.is_expired(now));
+    let after = nodes.len() + parents.len() + prefixes.len() + suffixes.len() + meta_entries.len();
+    before - after
 }
 
 /// A rank progression list (`tracks.json`).

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pumpkin_plugin_api::command::ConsumedArgs;
 use serde_json::Value;
+use stonyperms_core::api::ParentMode;
 use stonyperms_core::model::MutationResponse;
 
 use super::admin;
@@ -241,15 +242,6 @@ pub(crate) fn json_contexts(record: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-fn remaining_duration(record: &Value) -> i64 {
-    let expiry = records::number(record, "expiry");
-    if expiry <= 0 {
-        return 0;
-    }
-    let now = args::now_epoch_seconds();
-    (expiry - now).max(1)
-}
-
 async fn copy_group_into(
     context: &Ctx<'_>,
     src: &Value,
@@ -264,15 +256,28 @@ async fn copy_group_into(
         .await?;
     for parent in records::array(src, "parents") {
         let p_group = records::text(parent, "group");
+        let Some(duration) = entities::remaining_duration(parent) else {
+            continue;
+        };
         if !p_group.is_empty() {
             last = context
                 .runtime
-                .group_add_parent(dest, &p_group, &json_contexts(parent), Some(actor))
+                .group_add_parent_with_mode(
+                    dest,
+                    &p_group,
+                    ParentMode::Add,
+                    duration,
+                    &json_contexts(parent),
+                    Some(actor),
+                )
                 .await?;
         }
     }
     for node in records::array(src, "nodes") {
         let key = records::text(node, "key");
+        let Some(duration) = entities::remaining_duration(node) else {
+            continue;
+        };
         if !key.is_empty() {
             last = context
                 .runtime
@@ -280,7 +285,7 @@ async fn copy_group_into(
                     dest,
                     &key,
                     records::flag(node, "value"),
-                    remaining_duration(node),
+                    duration,
                     &json_contexts(node),
                     Some(actor),
                 )
@@ -293,11 +298,13 @@ async fn copy_group_into(
         if key.is_empty() {
             continue;
         }
+        let Some(duration) = entities::remaining_duration(entry) else {
+            continue;
+        };
         let value = records::text(entry, "value");
         let raw_priority = i32::try_from(records::number(entry, "priority")).unwrap_or(0);
         let priority = (raw_priority != 0).then_some(raw_priority);
         let contexts = json_contexts(entry);
-        let duration = remaining_duration(entry);
         if contexts.is_empty() && duration == 0 {
             cloned_global_meta_keys.insert(key.to_ascii_lowercase());
         }
@@ -328,6 +335,9 @@ async fn copy_group_into(
         }
     }
     for prefix in records::array(src, "prefixes") {
+        let Some(duration) = entities::remaining_duration(prefix) else {
+            continue;
+        };
         let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
         let value = records::text(prefix, "value");
         last = context
@@ -336,13 +346,16 @@ async fn copy_group_into(
                 dest,
                 &value,
                 priority,
-                remaining_duration(prefix),
+                duration,
                 &json_contexts(prefix),
                 Some(actor),
             )
             .await?;
     }
     for suffix in records::array(src, "suffixes") {
+        let Some(duration) = entities::remaining_duration(suffix) else {
+            continue;
+        };
         let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
         let value = records::text(suffix, "value");
         last = context
@@ -351,7 +364,7 @@ async fn copy_group_into(
                 dest,
                 &value,
                 priority,
-                remaining_duration(suffix),
+                duration,
                 &json_contexts(suffix),
                 Some(actor),
             )

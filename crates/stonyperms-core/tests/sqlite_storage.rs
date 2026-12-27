@@ -1060,3 +1060,26 @@ fn a_rollback_journal_database_still_opens() {
     let storage = SqliteStorage::open(&path).unwrap();
     assert_eq!(storage.table_prefix(), "stonyperms_");
 }
+
+#[test]
+fn rejects_newer_schema_version_on_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("future.db");
+    let _ = SqliteStorage::open(&path).unwrap();
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO stonyperms_schema_meta (version, applied_at) VALUES (2, 1234567890)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let err = SqliteStorage::open(&path).unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("schema version 2"),
+        "expected clear schema version error, got: {message}"
+    );
+}

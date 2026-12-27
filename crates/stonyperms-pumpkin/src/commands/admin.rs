@@ -198,6 +198,9 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
 }
 
 pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
+    if !context.allow_admin() {
+        return;
+    }
     if context.runtime.is_standalone() {
         let actor = context.actor();
         match context.runtime.reload(Some(&actor)).await {
@@ -236,7 +239,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool) {
 }
 
 pub(crate) async fn sync(context: &Ctx<'_>) {
-    if !context.allow_write() {
+    if !context.allow_admin() || !context.allow_write() {
         return;
     }
     let actor = context.actor();
@@ -272,7 +275,7 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
-    if !context.allow_write() {
+    if !context.allow_admin() {
         return;
     }
     let mut limit = 20usize;
@@ -506,6 +509,9 @@ fn split_import_args(raw: &str) -> (String, bool, bool) {
 /// a bare file name, with `.json` appended unless it already ends in `.json` or `.gz` — and
 /// defaults to a timestamped name, which Gate requires explicitly instead.
 pub(crate) fn export(context: &Ctx<'_>, name: &str) {
+    if !context.allow_admin() {
+        return;
+    }
     if !context.runtime.is_standalone() {
         context.send("&cExport needs a local store; bridge mode keeps its data on Gate.");
         return;
@@ -540,7 +546,7 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
 
 /// `/stonyperms import <name> [--replace]` — loads a bundle into the local store.
 pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_write() {
+    if !context.allow_admin() || !context.allow_write() {
         return;
     }
     if !context.runtime.is_standalone() {
@@ -681,7 +687,102 @@ fn clock(at: i64) -> String {
     )
 }
 
-/// `/stonyperms bulkupdate <scope> <update <field> <value>|delete> [where ...] [--confirm]`
+const BULK_USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where] [<field> <==|!=|~~|!~> <pattern>...] [--confirm] | confirm <code>";
+
+/// Parses the non-confirm form of `/stonyperms bulkupdate`, accepting an optional `where` keyword.
+fn parse_bulk_args(raw: &str) -> Result<BulkUpdateRequest, String> {
+    let tokens = stonyperms_core::command_args::normalize_quoted_args(raw);
+    let confirm = tokens
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("--confirm"));
+    let positional: Vec<&str> = tokens
+        .iter()
+        .filter(|token| !token.starts_with("--"))
+        .map(String::as_str)
+        .collect();
+
+    let Some(scope) = positional.first().map(|token| token.to_ascii_lowercase()) else {
+        return Err(BULK_USAGE.to_owned());
+    };
+    if !matches!(scope.as_str(), "all" | "users" | "groups") {
+        return Err(format!(
+            "&cInvalid scope '{scope}'. Expected all|users|groups"
+        ));
+    }
+    let Some(action) = positional.get(1).map(|token| token.to_ascii_lowercase()) else {
+        return Err(BULK_USAGE.to_owned());
+    };
+    if !matches!(action.as_str(), "update" | "delete") {
+        return Err(format!(
+            "&cInvalid action '{action}'. Expected update|delete"
+        ));
+    }
+
+    let mut index = 2;
+    let (field, value) = if action == "update" {
+        let (Some(field), Some(value)) = (positional.get(index), positional.get(index + 1)) else {
+            return Err(BULK_USAGE.to_owned());
+        };
+        index += 2;
+        let field = field.to_ascii_lowercase();
+        if !matches!(field.as_str(), "permission" | "server" | "world") {
+            return Err(format!(
+                "&cInvalid field '{field}'. Expected permission|server|world"
+            ));
+        }
+        if value.is_empty() {
+            return Err("&cAn update needs a value (e.g. server=lobby)".to_owned());
+        }
+        (field, (*value).to_owned())
+    } else {
+        (String::new(), String::new())
+    };
+
+    let mut constraints = Vec::new();
+    if positional
+        .get(index)
+        .is_some_and(|token| token.eq_ignore_ascii_case("where"))
+    {
+        index += 1;
+    }
+    while index < positional.len() {
+        if index + 2 >= positional.len() {
+            return Err(
+                "&cEach `where` clause needs a field, an operator, and a pattern".to_owned(),
+            );
+        }
+        let field = positional[index].to_ascii_lowercase();
+        let operator = positional[index + 1];
+        let pattern = positional[index + 2];
+        if !matches!(field.as_str(), "permission" | "value" | "server" | "world") {
+            return Err(format!(
+                "&cInvalid constraint field '{field}'. Expected permission|value|server|world"
+            ));
+        }
+        if !matches!(operator, "==" | "!=" | "~~" | "!~") {
+            return Err(format!(
+                "&cInvalid operator '{operator}'. Expected ==, !=, ~~, or !~"
+            ));
+        }
+        constraints.push(BulkConstraint {
+            field,
+            operator: operator.to_owned(),
+            pattern: pattern.to_owned(),
+        });
+        index += 3;
+    }
+
+    Ok(BulkUpdateRequest {
+        scope,
+        action,
+        field,
+        value,
+        constraints,
+        dry_run: !confirm,
+    })
+}
+
+/// `/stonyperms bulkupdate <scope> <update <field> <value>|delete> [where] [...] [--confirm]`
 /// or `/stonyperms bulkupdate confirm <code>`.
 ///
 /// Without `--confirm` the run is a preview: Gate/local storage reports the affected counts and
@@ -690,7 +791,6 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
     }
-    const USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm] | confirm <code>";
 
     let tokens = stonyperms_core::command_args::normalize_quoted_args(raw);
     let actor = context.actor();
@@ -728,106 +828,14 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
         return;
     }
 
-    let confirm = tokens
-        .iter()
-        .any(|token| token.eq_ignore_ascii_case("--confirm"));
-    let positional: Vec<&str> = tokens
-        .iter()
-        .filter(|token| !token.starts_with("--"))
-        .map(String::as_str)
-        .collect();
-
-    let Some(scope) = positional.first().map(|token| token.to_ascii_lowercase()) else {
-        context.send(USAGE);
-        return;
-    };
-    if !matches!(scope.as_str(), "all" | "users" | "groups") {
-        context.send(format_args!(
-            "&cInvalid scope '{scope}'. Expected all|users|groups"
-        ));
-        return;
-    }
-    let Some(action) = positional.get(1).map(|token| token.to_ascii_lowercase()) else {
-        context.send(USAGE);
-        return;
-    };
-    if !matches!(action.as_str(), "update" | "delete") {
-        context.send(format_args!(
-            "&cInvalid action '{action}'. Expected update|delete"
-        ));
-        return;
-    }
-
-    let mut index = 2;
-    let (field, value) = if action == "update" {
-        let (Some(field), Some(value)) = (positional.get(index), positional.get(index + 1)) else {
-            context.send(USAGE);
-            return;
-        };
-        index += 2;
-        let field = field.to_ascii_lowercase();
-        if !matches!(field.as_str(), "permission" | "server" | "world") {
-            context.send(format_args!(
-                "&cInvalid field '{field}'. Expected permission|server|world"
-            ));
+    let request = match parse_bulk_args(raw) {
+        Ok(request) => request,
+        Err(message) => {
+            context.send(message);
             return;
         }
-        if value.is_empty() {
-            context.send("&cAn update needs a value (e.g. server=lobby)");
-            return;
-        }
-        (field, (*value).to_owned())
-    } else {
-        (String::new(), String::new())
     };
-
-    let mut constraints = Vec::new();
-    if positional
-        .get(index)
-        .is_some_and(|token| token.eq_ignore_ascii_case("where"))
-    {
-        index += 1;
-        while index < positional.len() {
-            if index + 2 >= positional.len() {
-                context.send("&cEach `where` clause needs a field, an operator, and a pattern");
-                return;
-            }
-            let field = positional[index].to_ascii_lowercase();
-            let operator = positional[index + 1];
-            let pattern = positional[index + 2];
-            if !matches!(field.as_str(), "permission" | "value" | "server" | "world") {
-                context.send(format_args!(
-                    "&cInvalid constraint field '{field}'. Expected permission|value|server|world"
-                ));
-                return;
-            }
-            if !matches!(operator, "==" | "!=" | "~~" | "!~") {
-                context.send(format_args!(
-                    "&cInvalid operator '{operator}'. Expected ==, !=, ~~, or !~"
-                ));
-                return;
-            }
-            constraints.push(BulkConstraint {
-                field,
-                operator: operator.to_owned(),
-                pattern: pattern.to_owned(),
-            });
-            index += 3;
-        }
-    }
-    if index != positional.len() {
-        context.send(USAGE);
-        return;
-    }
-
-    let request = BulkUpdateRequest {
-        scope,
-        action,
-        field,
-        value,
-        constraints,
-        dry_run: !confirm,
-    };
+    let confirm = !request.dry_run;
     match context.runtime.bulk_update(&request, Some(&actor)).await {
         Ok(response) => {
             let body = &response.body;
@@ -962,9 +970,6 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
 
 /// `/stonyperms tree [root] [player]`, opening the permission tree viewer.
 pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_write() {
-        return;
-    }
     let actor = context.actor();
     let mut parts = raw.split_whitespace();
     let root = parts.next().unwrap_or(".");
@@ -1181,5 +1186,33 @@ mod tests {
         assert!(read_spedit_file(&directory, "missing").is_err());
 
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn bulkupdate_accepts_optional_where_keyword() {
+        let with_where = parse_bulk_args("groups update server survival where permission == foo")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        let without_where = parse_bulk_args("groups update server survival permission == foo")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(with_where.scope, "groups");
+        assert_eq!(with_where.action, "update");
+        assert_eq!(with_where.field, "server");
+        assert_eq!(with_where.value, "survival");
+        assert_eq!(with_where.constraints.len(), 1);
+        assert_eq!(with_where.constraints[0].field, "permission");
+        assert_eq!(with_where.constraints[0].operator, "==");
+        assert_eq!(with_where.constraints[0].pattern, "foo");
+        assert_eq!(without_where.constraints.len(), 1);
+        assert_eq!(without_where.constraints[0].field, "permission");
+        assert_eq!(without_where.constraints[0].operator, "==");
+        assert_eq!(without_where.constraints[0].pattern, "foo");
+        assert!(with_where.dry_run);
+
+        let no_constraints =
+            parse_bulk_args("users delete --confirm").unwrap_or_else(|err| unreachable!("{err}"));
+        assert!(no_constraints.constraints.is_empty());
+        assert!(!no_constraints.dry_run);
+
+        assert!(parse_bulk_args("groups delete permission ==").is_err());
     }
 }

@@ -37,11 +37,19 @@ pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &Consu
                 .await;
         }
         ["remove", "group"] => {
-            entities::user_parent_remove(context, &target, &args::word(args, "group"), "").await;
+            entities::user_parent_remove(context, &target, &args::word(args, "group"), "", false)
+                .await;
         }
         ["remove", "group", "rest"] => {
             let tail = args::greedy(args, "rest");
-            entities::user_parent_remove(context, &target, &args::word(args, "group"), &tail).await;
+            entities::user_parent_remove(
+                context,
+                &target,
+                &args::word(args, "group"),
+                &tail,
+                false,
+            )
+            .await;
         }
         ["setprimary", "group"] | ["primarygroup", "group"] => {
             entities::user_set_primary(context, &target, &args::word(args, "group")).await;
@@ -208,15 +216,6 @@ async fn show_tracks(context: &Ctx<'_>, target: &str) {
     context.send_record(&lines);
 }
 
-fn remaining_duration(record: &Value) -> i64 {
-    let expiry = records::number(record, "expiry");
-    if expiry <= 0 {
-        return 0;
-    }
-    let now = args::now_epoch_seconds();
-    (expiry - now).max(1)
-}
-
 async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     if !context.allow_write() {
         return;
@@ -243,6 +242,9 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     };
     for parent in records::array(&src, "parents") {
         let g = records::text(parent, "group");
+        let Some(duration) = entities::remaining_duration(parent) else {
+            continue;
+        };
         if !g.is_empty() {
             match context
                 .runtime
@@ -250,7 +252,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
                     &dest_id,
                     &g,
                     ParentMode::Add,
-                    remaining_duration(parent),
+                    duration,
                     &group::json_contexts(parent),
                     false,
                     Some(&actor),
@@ -281,6 +283,9 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     }
     for node in records::array(&src, "nodes") {
         let key = records::text(node, "key");
+        let Some(duration) = entities::remaining_duration(node) else {
+            continue;
+        };
         if !key.is_empty() {
             match context
                 .runtime
@@ -288,7 +293,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
                     &dest_id,
                     &key,
                     records::flag(node, "value"),
-                    remaining_duration(node),
+                    duration,
                     &group::json_contexts(node),
                     Some(&actor),
                 )
@@ -308,11 +313,13 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         if key.is_empty() {
             continue;
         }
+        let Some(duration) = entities::remaining_duration(entry) else {
+            continue;
+        };
         let value = records::text(entry, "value");
         let raw_priority = i32::try_from(records::number(entry, "priority")).unwrap_or(0);
         let priority = (raw_priority != 0).then_some(raw_priority);
         let contexts = group::json_contexts(entry);
-        let duration = remaining_duration(entry);
         if contexts.is_empty() && duration == 0 {
             cloned_global_meta_keys.insert(key.to_ascii_lowercase());
         }
@@ -357,6 +364,9 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         }
     }
     for prefix in records::array(&src, "prefixes") {
+        let Some(duration) = entities::remaining_duration(prefix) else {
+            continue;
+        };
         let priority = i32::try_from(records::number(prefix, "priority")).unwrap_or(0);
         let value = records::text(prefix, "value");
         match context
@@ -365,7 +375,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
                 &dest_id,
                 &value,
                 priority,
-                remaining_duration(prefix),
+                duration,
                 &group::json_contexts(prefix),
                 Some(&actor),
             )
@@ -379,6 +389,9 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         }
     }
     for suffix in records::array(&src, "suffixes") {
+        let Some(duration) = entities::remaining_duration(suffix) else {
+            continue;
+        };
         let priority = i32::try_from(records::number(suffix, "priority")).unwrap_or(0);
         let value = records::text(suffix, "value");
         match context
@@ -387,7 +400,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
                 &dest_id,
                 &value,
                 priority,
-                remaining_duration(suffix),
+                duration,
                 &group::json_contexts(suffix),
                 Some(&actor),
             )

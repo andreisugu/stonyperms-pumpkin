@@ -13,8 +13,9 @@
 use std::collections::BTreeMap;
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use serde_json::Value;
 use stonyperms_core::Error;
-use stonyperms_core::api::ParentMode;
+use stonyperms_core::api::{ParentMode, TempModifier};
 use stonyperms_core::model::MutationResponse;
 
 use super::args::{self, parse_duration_seconds};
@@ -123,17 +124,43 @@ pub(crate) async fn after_global_write(context: &Ctx<'_>) {
 /// because the player has no Gate record yet; the bridge reaches the same state by retrying after
 /// `user_not_found`. Otherwise the target is passed through, because Gate accepts a UUID or a
 /// username in the same position.
+/// Remaining seconds for a cloned record's expiry as of `now`.
+///
+/// Returns `Some(0)` for permanent entries (`expiry <= 0`), `Some(remaining)` for future
+/// expiries, and `None` for entries that have already expired so callers skip them instead of
+/// clamping them to `1s`.
+pub(crate) fn remaining_duration_at(record: &Value, now: i64) -> Option<i64> {
+    let expiry = records::number(record, "expiry");
+    if expiry <= 0 {
+        return Some(0);
+    }
+    let remaining = expiry - now;
+    (remaining > 0).then_some(remaining)
+}
+
+/// Remaining seconds for a cloned record's expiry against the current clock.
+pub(crate) fn remaining_duration(record: &Value) -> Option<i64> {
+    remaining_duration_at(record, args::now_epoch_seconds())
+}
+
 pub(crate) async fn resolve_user_id(context: &Ctx<'_>, target: &str) -> String {
     let Some(player) = context.online_player(target) else {
         return target.to_owned();
     };
     let uuid = crate::runtime::uuid_of(&player);
     let actor = context.actor();
-    if let Err(error) = context
-        .runtime
-        .ensure_user(Some(uuid), &player.get_name(), false, Some(&actor))
-        .await
-    {
+    let result = if context.runtime.is_standalone() {
+        context
+            .runtime
+            .ensure_online_user(uuid, &player.get_name())
+            .await
+    } else {
+        context
+            .runtime
+            .ensure_user(Some(uuid), &player.get_name(), false, Some(&actor))
+            .await
+    };
+    if let Err(error) = result {
         // Not fatal: the write still succeeds when the record already exists.
         tracing::debug!(%error, "stonyperms ensure_user failed");
     }
@@ -176,12 +203,15 @@ pub(crate) async fn permission_info(
     }
 }
 
-/// Parsed `[true|false] [duration]` tail of a `permission set` route.
+/// Parsed `[true|false] [duration] [modifier]` tail of a `permission set` route.
+#[derive(Debug, Eq, PartialEq)]
 struct PermissionArgs {
     /// Node value.
     value: bool,
     /// Expiry in seconds, `0` for permanent.
     duration: i64,
+    /// Temporary collision modifier (`replace`, `accumulate`, or `deny`).
+    modifier: TempModifier,
 }
 
 fn parse_permission_args(rest: &str) -> Result<(PermissionArgs, BTreeMap<String, String>), String> {
@@ -189,6 +219,7 @@ fn parse_permission_args(rest: &str) -> Result<(PermissionArgs, BTreeMap<String,
     let mut parsed = PermissionArgs {
         value: true,
         duration: 0,
+        modifier: TempModifier::Replace,
     };
     let mut index = 0;
     if let Some(token) = positional.first() {
@@ -203,21 +234,25 @@ fn parse_permission_args(rest: &str) -> Result<(PermissionArgs, BTreeMap<String,
             _ => {}
         }
     }
-    let is_modifier = |token: &str| {
-        matches!(
-            token.to_ascii_lowercase().as_str(),
-            "accumulate" | "accum" | "replace" | "deny"
-        )
+    let parse_modifier = |token: &str| match token.to_ascii_lowercase().as_str() {
+        "accumulate" | "accum" => Some(TempModifier::Accumulate),
+        "replace" => Some(TempModifier::Replace),
+        "deny" => Some(TempModifier::Deny),
+        _ => None,
     };
     if let Some(token) = positional.get(index) {
-        if is_modifier(token) {
+        if let Some(modifier) = parse_modifier(token) {
+            parsed.modifier = modifier;
             index += 1;
         } else {
             let duration =
                 parse_duration_seconds(token).map_err(|_| leftover_token_error(token))?;
             parsed.duration = duration;
             index += 1;
-            if positional.get(index).is_some_and(|next| is_modifier(next)) {
+            if let Some(next) = positional.get(index)
+                && let Some(modifier) = parse_modifier(next)
+            {
+                parsed.modifier = modifier;
                 index += 1;
             }
         }
@@ -272,11 +307,12 @@ pub(crate) async fn permission_set(
         let id = resolve_user_id(context, target).await;
         let result = context
             .runtime
-            .set_permission(
+            .set_permission_with_modifier(
                 &id,
                 node,
                 parsed.value,
                 parsed.duration,
+                parsed.modifier,
                 &contexts,
                 Some(&actor),
             )
@@ -289,11 +325,12 @@ pub(crate) async fn permission_set(
     }
     let result = context
         .runtime
-        .group_set_permission(
+        .group_set_permission_with_modifier(
             target,
             node,
             parsed.value,
             parsed.duration,
+            parsed.modifier,
             &contexts,
             Some(&actor),
         )
@@ -435,6 +472,14 @@ fn parse_parent_args(
     Ok((parsed, contexts))
 }
 
+/// Decides whether `parent set` should also update the global `primary_group`.
+///
+/// Contextual `parent set` only replaces parents inside that context set and must not clobber
+/// the user's global primary group.
+fn should_set_primary(mode: ParentMode, contexts: &BTreeMap<String, String>) -> bool {
+    mode == ParentMode::Set && contexts.is_empty()
+}
+
 /// `/stonyperms user <target> parent add|addtemp|accumulate|set <group> [duration] [mode]
 /// [contexts...]`
 pub(crate) async fn user_parent_add(
@@ -471,7 +516,7 @@ pub(crate) async fn user_parent_add(
             parsed.mode,
             parsed.duration,
             &contexts,
-            parsed.mode == ParentMode::Set,
+            should_set_primary(parsed.mode, &contexts),
             Some(&actor),
         )
         .await;
@@ -489,7 +534,13 @@ pub(crate) async fn user_parent_add(
 }
 
 /// `/stonyperms user <target> parent remove|removetemp <group> [contexts...]`
-pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &str, rest: &str) {
+pub(crate) async fn user_parent_remove(
+    context: &Ctx<'_>,
+    target: &str,
+    group: &str,
+    rest: &str,
+    temp_only: bool,
+) {
     if !context.allow_write() {
         return;
     }
@@ -504,9 +555,13 @@ pub(crate) async fn user_parent_remove(context: &Ctx<'_>, target: &str, group: &
     let id = resolve_user_id(context, target).await;
     let result = context
         .runtime
-        .remove_parent(&id, group, &contexts, Some(&actor))
+        .remove_parent_if(&id, group, temp_only, &contexts, Some(&actor))
         .await;
-    let summary = format!("Removed parent '{group}'");
+    let summary = if temp_only {
+        format!("Removed temporary parent '{group}'")
+    } else {
+        format!("Removed parent '{group}'")
+    };
     if report_user(context, target, &summary, result) {
         after_user_write(context, target).await;
     }
@@ -529,31 +584,67 @@ pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &st
     }
 }
 
-/// `/stonyperms group <name> parent add <group> [contexts...]`
-pub(crate) async fn group_parent_add(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
+/// `/stonyperms group <name> parent add|addtemp|accumulate|set <group> [duration] [mode]
+/// [contexts...]`
+pub(crate) async fn group_parent_add(
+    context: &Ctx<'_>,
+    name: &str,
+    action: &str,
+    parent: &str,
+    rest: &str,
+) {
     if !context.allow_write() {
         return;
     }
-    let contexts = match contexts_only(rest) {
-        Ok(contexts) => contexts,
+    let (parsed, contexts) = match parse_parent_args(action, rest) {
+        Ok(parsed) => parsed,
         Err(message) => {
             context.send(format_args!("{}{message}", format::ERROR));
             return;
         }
     };
+    if action == "addtemp" && parsed.duration <= 0 {
+        context.send(format_args!(
+            "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
+            format::ERROR
+        ));
+        return;
+    }
     let actor = context.actor();
     let result = context
         .runtime
-        .group_add_parent(name, parent, &contexts, Some(&actor))
+        .group_add_parent_with_mode(
+            name,
+            parent,
+            parsed.mode,
+            parsed.duration,
+            &contexts,
+            Some(&actor),
+        )
         .await;
-    let summary = format!("Added parent '{parent}' to group '{name}'");
+    let summary = if parsed.duration > 0 {
+        format!(
+            "Set parent '{parent}' on group '{name}' for {}",
+            args::format_duration(parsed.duration)
+        )
+    } else if parsed.mode == ParentMode::Set {
+        format!("Set parent '{parent}' on group '{name}'")
+    } else {
+        format!("Added parent '{parent}' to group '{name}'")
+    };
     if report_group(context, &summary, result) {
         after_global_write(context).await;
     }
 }
 
-/// `/stonyperms group <name> parent remove <group> [contexts...]`
-pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &str, rest: &str) {
+/// `/stonyperms group <name> parent remove|removetemp <group> [contexts...]`
+pub(crate) async fn group_parent_remove(
+    context: &Ctx<'_>,
+    name: &str,
+    parent: &str,
+    rest: &str,
+    temp_only: bool,
+) {
     if !context.allow_write() {
         return;
     }
@@ -567,9 +658,13 @@ pub(crate) async fn group_parent_remove(context: &Ctx<'_>, name: &str, parent: &
     let actor = context.actor();
     let result = context
         .runtime
-        .group_remove_parent(name, parent, &contexts, Some(&actor))
+        .group_remove_parent_if(name, parent, temp_only, &contexts, Some(&actor))
         .await;
-    let summary = format!("Removed parent '{parent}' from group '{name}'");
+    let summary = if temp_only {
+        format!("Removed temporary parent '{parent}' from group '{name}'")
+    } else {
+        format!("Removed parent '{parent}' from group '{name}'")
+    };
     if report_group(context, &summary, result) {
         after_global_write(context).await;
     }
@@ -1097,7 +1192,7 @@ async fn parent_verb(
                 user_parent_add(context, target, action, &group, rest).await;
             }
             "remove" | "removetemp" => {
-                user_parent_remove(context, target, &group, rest).await;
+                user_parent_remove(context, target, &group, rest, action == "removetemp").await;
             }
             "setprimary" | "switchprimarygroup" => {
                 user_set_primary(context, target, &group).await;
@@ -1110,10 +1205,14 @@ async fn parent_verb(
         return;
     }
     match action {
-        "add" => group_parent_add(context, target, &group, rest).await,
-        "remove" => group_parent_remove(context, target, &group, rest).await,
+        "add" | "addtemp" | "accumulate" | "set" => {
+            group_parent_add(context, target, action, &group, rest).await;
+        }
+        "remove" | "removetemp" => {
+            group_parent_remove(context, target, &group, rest, action == "removetemp").await;
+        }
         other => context.send(format_args!(
-            "{}Unknown group parent action '{other}'. Expected add|remove",
+            "{}Unknown group parent action '{other}'. Expected add|addtemp|accumulate|set|remove|removetemp",
             format::ERROR
         )),
     }
@@ -1538,4 +1637,80 @@ async fn affix_by_name(context: &Ctx<'_>, is_user: bool, target: &str, edit: Aff
         return;
     }
     affix_remove(context, is_user, target, is_prefix, priority, "").await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_permission_args_preserves_temp_modifiers() {
+        let (parsed, ctx) = parse_permission_args("true 1h accumulate server=lobby")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert!(parsed.value);
+        assert_eq!(parsed.duration, 3600);
+        assert_eq!(parsed.modifier, TempModifier::Accumulate);
+        assert_eq!(ctx.get("server").map(String::as_str), Some("lobby"));
+
+        let (parsed, _) =
+            parse_permission_args("false 30m deny").unwrap_or_else(|err| unreachable!("{err}"));
+        assert!(!parsed.value);
+        assert_eq!(parsed.duration, 1800);
+        assert_eq!(parsed.modifier, TempModifier::Deny);
+
+        let (parsed, _) =
+            parse_permission_args("replace").unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(parsed.modifier, TempModifier::Replace);
+        assert_eq!(parsed.duration, 0);
+    }
+
+    #[test]
+    fn parse_parent_args_honors_mode_and_duration() {
+        let (parsed, ctx) = parse_parent_args("addtemp", "2h accumulate server=skyblock")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(parsed.duration, 7200);
+        assert_eq!(parsed.mode, ParentMode::Accumulate);
+        assert_eq!(ctx.get("server").map(String::as_str), Some("skyblock"));
+
+        let (parsed, _) =
+            parse_parent_args("addtemp", "1h deny").unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(parsed.duration, 3600);
+        assert_eq!(parsed.mode, ParentMode::Deny);
+    }
+
+    #[test]
+    fn parent_set_only_updates_primary_group_without_contexts() {
+        let empty = BTreeMap::new();
+        let mut scoped = BTreeMap::new();
+        scoped.insert("server".to_owned(), "survival".to_owned());
+
+        assert!(should_set_primary(ParentMode::Set, &empty));
+        assert!(!should_set_primary(ParentMode::Set, &scoped));
+        assert!(!should_set_primary(ParentMode::Add, &empty));
+    }
+
+    #[test]
+    fn remaining_duration_skips_already_expired_records() {
+        assert_eq!(remaining_duration_at(&json!({"expiry": 0}), 1000), Some(0));
+        assert_eq!(remaining_duration_at(&json!({}), 1000), Some(0));
+        assert_eq!(remaining_duration_at(&json!({"expiry": 999}), 1000), None);
+        assert_eq!(remaining_duration_at(&json!({"expiry": 1000}), 1000), None);
+        assert_eq!(
+            remaining_duration_at(&json!({"expiry": 1060}), 1000),
+            Some(60)
+        );
+    }
+
+    #[test]
+    fn meta_noun_distinguishes_replace_and_add_affixes() {
+        assert_eq!(meta_noun("setprefix"), Some((true, "set")));
+        assert_eq!(meta_noun("setsuffix"), Some((false, "set")));
+        assert_eq!(meta_noun("settempprefix"), Some((true, "settemp")));
+        assert_eq!(meta_noun("settempsuffix"), Some((false, "settemp")));
+        assert_eq!(meta_noun("addprefix"), Some((true, "add")));
+        assert_eq!(meta_noun("addsuffix"), Some((false, "add")));
+        assert_eq!(meta_noun("addtempprefix"), Some((true, "addtemp")));
+        assert_eq!(meta_noun("addtempsuffix"), Some((false, "addtemp")));
+    }
 }

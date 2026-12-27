@@ -2020,3 +2020,257 @@ fn bulk_rejects_invalid_scope_action_field_and_operator() {
         "undefined"
     );
 }
+
+#[test]
+fn contextual_parent_set_preserves_global_primary_and_other_contexts() {
+    let (_temp, backend) = backend();
+    backend.create_group("vip", 10, "", None).unwrap();
+    backend.create_group("builder", 20, "", None).unwrap();
+    backend.create_group("event", 30, "", None).unwrap();
+    let uid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uid), "Notch", Some("vip"), false, None)
+        .unwrap();
+
+    let survival = contexts(&[("server", "survival")]);
+    let lobby = contexts(&[("server", "lobby")]);
+    backend
+        .add_parent(
+            &uid.to_string(),
+            "builder",
+            ParentMode::Add,
+            0,
+            &survival,
+            false,
+            None,
+        )
+        .unwrap();
+    backend
+        .add_parent(
+            &uid.to_string(),
+            "event",
+            ParentMode::Add,
+            0,
+            &lobby,
+            false,
+            None,
+        )
+        .unwrap();
+
+    backend
+        .add_parent(
+            &uid.to_string(),
+            "event",
+            ParentMode::Set,
+            0,
+            &survival,
+            false,
+            None,
+        )
+        .unwrap();
+
+    let record = user(&backend, &uid.to_string());
+    assert_eq!(
+        record.primary_group, "vip",
+        "contextual parent set must not overwrite global primary_group"
+    );
+    assert!(
+        record
+            .parents
+            .iter()
+            .any(|p| p.group == "event" && p.contexts == survival)
+    );
+    assert!(
+        !record
+            .parents
+            .iter()
+            .any(|p| p.group == "builder" && p.contexts == survival)
+    );
+    assert!(
+        record
+            .parents
+            .iter()
+            .any(|p| p.group == "event" && p.contexts == lobby),
+        "parents in other contexts must survive contextual parent set"
+    );
+}
+
+#[test]
+fn ensure_online_user_skips_audit_log_on_join_and_rename() {
+    let (_temp, backend) = backend();
+    let uid = Uuid::parse_str(USER).unwrap();
+
+    let before = backend.logs(&LogFilters::default())["logs"]
+        .as_array()
+        .unwrap()
+        .len();
+    backend.ensure_online_user(uid, "Notch").unwrap();
+    backend.ensure_online_user(uid, "NotchRenamed").unwrap();
+    let after = backend.logs(&LogFilters::default())["logs"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    assert_eq!(
+        after, before,
+        "routine join/rename must not append audit entries"
+    );
+    assert_eq!(user(&backend, &uid.to_string()).username, "NotchRenamed");
+}
+
+#[test]
+fn audit_log_toggle_suppresses_new_entries_when_disabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let storage = JsonStorage::open(temp.path()).unwrap();
+    let cfg = EngineConfig {
+        audit_log_enabled: false,
+        ..EngineConfig::default()
+    };
+    let backend = LocalBackend::new(storage, cfg, "tester").unwrap();
+
+    assert!(!backend.is_audit_log_enabled());
+    backend.create_group("vip", 10, "", None).unwrap();
+    let logs = backend.logs(&LogFilters::default());
+    let entries = logs["logs"].as_array().unwrap();
+    assert!(
+        !entries.iter().any(|e| e["target"] == "vip"),
+        "disabled audit log must not record mutations"
+    );
+
+    backend.set_audit_log_enabled(true);
+    backend.create_group("mvp", 20, "", None).unwrap();
+    let logs = backend.logs(&LogFilters::default());
+    let entries = logs["logs"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|e| e["target"] == "mvp"),
+        "re-enabled audit log must record mutations"
+    );
+}
+
+#[test]
+fn cleanup_expired_removes_expired_entries_and_bumps_revision() {
+    let (_temp, backend) = backend();
+    let uid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uid), "Notch", None, false, None)
+        .unwrap();
+    backend
+        .set_permission(
+            &uid.to_string(),
+            "temp.node",
+            true,
+            10,
+            &contexts(&[]),
+            None,
+        )
+        .unwrap();
+    backend
+        .set_permission(&uid.to_string(), "perm.node", true, 0, &contexts(&[]), None)
+        .unwrap();
+    backend.create_group("vip", 10, "", None).unwrap();
+    backend
+        .group_set_permission("vip", "vip.temp", true, 10, &contexts(&[]), None)
+        .unwrap();
+
+    let rev_before = backend.revision().revision;
+    let future = now_unix() + 60;
+    let cleaned = backend.cleanup_expired_at(future).unwrap();
+    assert_eq!(cleaned, 2, "both the user and vip group had expired nodes");
+    assert!(backend.revision().revision > rev_before);
+
+    let u = user(&backend, &uid.to_string());
+    assert_eq!(u.nodes.len(), 1);
+    assert_eq!(u.nodes[0].key, "perm.node");
+    assert!(group(&backend, "vip").nodes.is_empty());
+
+    let rev_after = backend.revision().revision;
+    assert_eq!(backend.cleanup_expired_at(future).unwrap(), 0);
+    assert_eq!(backend.revision().revision, rev_after);
+}
+
+#[test]
+fn set_prefix_and_suffix_replace_existing_entries_in_same_context() {
+    let (_temp, backend) = backend();
+    let uid = Uuid::parse_str(USER).unwrap();
+    backend
+        .ensure_user(Some(uid), "Notch", None, false, None)
+        .unwrap();
+    let survival = contexts(&[("server", "survival")]);
+
+    backend
+        .add_prefix(&uid.to_string(), "[A] ", 10, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_prefix(&uid.to_string(), "[B] ", 20, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .add_prefix(&uid.to_string(), "[S] ", 15, 0, &survival, None)
+        .unwrap();
+    backend
+        .set_prefix(&uid.to_string(), "[New] ", 5, 3600, &contexts(&[]), None)
+        .unwrap();
+
+    let u = user(&backend, &uid.to_string());
+    let global_prefixes: Vec<&str> = u
+        .prefixes
+        .iter()
+        .filter(|p| p.contexts.is_empty())
+        .map(|p| p.value.as_str())
+        .collect();
+    assert_eq!(global_prefixes, vec!["[New] "]);
+    assert!(
+        u.prefixes
+            .iter()
+            .any(|p| p.value == "[S] " && p.contexts == survival)
+    );
+
+    backend
+        .add_suffix(&uid.to_string(), " (1)", 10, 0, &contexts(&[]), None)
+        .unwrap();
+    backend
+        .set_suffix(&uid.to_string(), " (2)", 20, 3600, &contexts(&[]), None)
+        .unwrap();
+    let u = user(&backend, &uid.to_string());
+    assert_eq!(u.suffixes.len(), 1);
+    assert_eq!(u.suffixes[0].value, " (2)");
+}
+
+#[test]
+fn import_bundle_replace_preserves_configured_default_group() {
+    let temp = tempfile::tempdir().unwrap();
+    let storage = JsonStorage::open(temp.path()).unwrap();
+    let cfg = EngineConfig {
+        default_group: "member".to_owned(),
+        ..EngineConfig::default()
+    };
+    let backend = LocalBackend::new(storage, cfg, "tester").unwrap();
+
+    backend.create_group("member", 5, "Member", None).unwrap();
+    backend.create_group("legacy", 1, "", None).unwrap();
+
+    let mut bundle = stonyperms_core::local::ExportBundle::new(now_unix(), "tester");
+    bundle.groups.push(Group::new("vip", 50));
+
+    let summary = backend.import_bundle(&bundle, true, Some("admin")).unwrap();
+    assert_eq!(summary.groups, 1);
+    assert!(
+        backend.group_record("member").is_ok(),
+        "configured default_group must survive replace"
+    );
+    assert!(backend.group_record("vip").is_ok());
+    assert!(
+        backend.group_record("legacy").is_err(),
+        "unlisted non-default group must be deleted"
+    );
+    assert!(
+        backend.logs(&LogFilters::default())["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Imported 1 groups")),
+        "import audit entry must be visible immediately after import_bundle"
+    );
+}

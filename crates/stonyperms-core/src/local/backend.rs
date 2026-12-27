@@ -247,6 +247,67 @@ impl<S: LocalStorage> LocalBackend<S> {
         &self.actor
     }
 
+    /// Reports whether audit logging is currently enabled for this backend.
+    #[must_use]
+    pub fn is_audit_log_enabled(&self) -> bool {
+        self.engine().config().audit_log_enabled
+    }
+
+    /// Enables or disables recording administrative audit log entries, matching Gate's
+    /// `SetAuditLogEnabled`.
+    pub fn set_audit_log_enabled(&self, enabled: bool) {
+        self.engine
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .config_mut()
+            .audit_log_enabled = enabled;
+    }
+
+    /// Removes expired temporary nodes, parents, affixes, and metadata across all users and
+    /// groups at the current Unix time, returning how many entities changed.
+    pub fn cleanup_expired(&self) -> Result<usize> {
+        self.cleanup_expired_at(now_unix())
+    }
+
+    /// Removes expired temporary records across all users and groups as of `now` (Unix seconds).
+    ///
+    /// Persists only modified records, reloads the engine, and bumps the revision when at least
+    /// one entity had expired entries removed (matching Gate's `cleanupExpired`).
+    pub fn cleanup_expired_at(&self, now: i64) -> Result<usize> {
+        let _gate = self.write_gate();
+        let mut changed_users = Vec::new();
+        let mut changed_groups = Vec::new();
+        {
+            let engine = self.engine();
+            let data = engine.data();
+            for user in data.users.values() {
+                let mut copy = user.clone();
+                if copy.clean_expired(now) > 0 {
+                    changed_users.push(copy);
+                }
+            }
+            for group in data.groups.values() {
+                let mut copy = group.clone();
+                if copy.clean_expired(now) > 0 {
+                    changed_groups.push(copy);
+                }
+            }
+        }
+        let changed = changed_users.len() + changed_groups.len();
+        if changed == 0 {
+            return Ok(0);
+        }
+        for user in &changed_users {
+            self.storage.save_user(user)?;
+        }
+        for group in &changed_groups {
+            self.storage.save_group(group)?;
+        }
+        self.reload_engine()?;
+        self.bump_revision();
+        Ok(changed)
+    }
+
     // -------------------------------------------------------------------------
     // Reads
     // -------------------------------------------------------------------------
@@ -636,6 +697,46 @@ impl<S: LocalStorage> LocalBackend<S> {
         self.finish_user(user, &actor, audit)
     }
 
+    /// Creates or renames an online player record on join without appending an audit-log entry.
+    ///
+    /// Routine player joins and username updates must not evict real administrative audit entries
+    /// from the 1000-entry cap (matching Gate's `EnsureOnlineUser`).
+    pub fn ensure_online_user(&self, uuid: Uuid, username: &str) -> Result<MutationResponse> {
+        if uuid.is_nil() {
+            return Err(Error::api(400, "invalid_uuid", "uuid cannot be nil"));
+        }
+        let username = username.trim().to_owned();
+        if username.len() > MAX_USERNAME_LEN || !safe_text(&username) {
+            return Err(Error::api(
+                400,
+                "invalid_username",
+                "username must be 1-64 printable characters",
+            ));
+        }
+        let _gate = self.write_gate();
+        let mut user = match self.user_by_uuid(uuid) {
+            Some(existing) => {
+                if username.is_empty() || existing.username == username {
+                    return Ok(self.idle_response());
+                }
+                let mut updated = existing;
+                updated.username = username;
+                updated
+            }
+            None => {
+                let mut created = User::new(uuid, username);
+                created.primary_group = self.default_group();
+                created
+            }
+        };
+        if user.primary_group.trim().is_empty() {
+            user.primary_group = self.default_group();
+        }
+        self.storage.save_user(&user)?;
+        self.reload_engine()?;
+        Ok(self.mutation_response())
+    }
+
     /// Mirrors `DELETE /v1/users/{id}`.
     ///
     /// Returns a `404 user_not_found` API error when the record is absent.
@@ -769,7 +870,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                 mode,
                 now,
             )?;
-            if set_primary || mode == ParentMode::Set {
+            if set_primary || (mode == ParentMode::Set && contexts.is_empty()) {
                 user.primary_group = group.clone();
             }
             Ok(Some(match mode {
@@ -3089,7 +3190,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         self.engine().default_group().to_owned()
     }
 
-    /// Appends one audit entry to `logs.json`.
+    /// Appends one audit entry to storage unless audit logging is disabled.
     fn append_entry(
         &self,
         actor: &str,
@@ -3097,6 +3198,9 @@ impl<S: LocalStorage> LocalBackend<S> {
         target: &str,
         action: &str,
     ) -> Result<()> {
+        if !self.is_audit_log_enabled() {
+            return Ok(());
+        }
         self.storage.append_log(&LogEntry::new(
             now_unix(),
             actor,

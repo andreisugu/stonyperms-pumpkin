@@ -13,8 +13,8 @@ use pumpkin_plugin_api::events::{
 use pumpkin_plugin_api::{Server, scheduler};
 use tracing::warn;
 
-use crate::ADMIN_PERMISSION;
 use crate::runtime::{Runtime, is_operator, uuid_of};
+use crate::{ADMIN_PERMISSION, WRITE_PERMISSION};
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
 pub struct PermissionCheck {
@@ -29,11 +29,12 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         };
         let config = self.runtime.config();
 
-        // Break-glass: operators always pass the admin node so a misconfigured snapshot can never
-        // lock them out of `/stonyperms`. The Paper/Fabric bridge keeps this independent of
-        // `applyToOps`
-        // for the same reason.
-        if check.permission == ADMIN_PERMISSION && is_operator(&check.player) {
+        // Break-glass: operators always pass the admin and write nodes so a misconfigured snapshot
+        // can never lock them out of `/stonyperms`. The Paper/Fabric bridge keeps this independent
+        // of `applyToOps` for the same reason.
+        if (check.permission == ADMIN_PERMISSION || check.permission == WRITE_PERMISSION)
+            && is_operator(&check.player)
+        {
             check.permission_result = true;
             let _ = event.set(check);
             return;
@@ -47,6 +48,20 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
+        // `admin` implies `write`, matching `commands::write_allowed` and the Java siblings so
+        // an admin without an explicit write node can always reach `/stonyperms`.
+        if check.permission == WRITE_PERMISSION
+            && self
+                .runtime
+                .check_cached(uuid, ADMIN_PERMISSION, &contexts)
+                .value
+                .as_bool()
+                == Some(true)
+        {
+            check.permission_result = true;
+            let _ = event.set(check);
+            return;
+        }
         let decision = self
             .runtime
             .check_cached(uuid, &check.permission, &contexts);
@@ -75,13 +90,11 @@ impl EventHandler<PlayerJoinEvent> for PlayerJoin {
         let contexts = self.runtime.contexts_for(&join.player);
         let runtime = self.runtime.clone();
         scheduler::schedule_delayed_task(1, move |server| async move {
-            // Standalone Java adapters persist a player record on join; keep the same
-            // behaviour here so user lookups and group listings include online players
-            // before their first administrative write.
+            // Standalone Java adapters persist a player record on join without appending an audit
+            // entry; keep the same behaviour here so user lookups and group listings include online
+            // players without evicting admin audit entries from the 1000-entry cap.
             if runtime.is_standalone()
-                && let Err(error) = runtime
-                    .ensure_user(Some(uuid), &username, false, None)
-                    .await
+                && let Err(error) = runtime.ensure_online_user(uuid, &username).await
             {
                 warn!(%error, %uuid, "stonyperms join ensure-user failed");
             }

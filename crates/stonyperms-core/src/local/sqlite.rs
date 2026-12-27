@@ -109,6 +109,7 @@ impl SqliteStorage {
             return Err(error);
         }
         storage.apply_schema()?;
+        storage.check_schema_version()?;
         storage.record_schema_version()?;
         Ok(storage)
     }
@@ -217,6 +218,27 @@ impl SqliteStorage {
             connection
                 .execute_batch(&statement)
                 .map_err(|error| storage_error("apply schema DDL", error))?;
+        }
+        Ok(())
+    }
+
+    /// Fails loudly when `<prefix>schema_meta` records a version newer than this build supports.
+    fn check_schema_version(&self) -> Result<()> {
+        let sql = format!(
+            "SELECT MAX(version) FROM {}",
+            self.table_name("schema_meta")
+        );
+        let connection = self.connection();
+        let version: Option<i64> = connection
+            .query_row(&sql, [], |row| row.get(0))
+            .map_err(|error| storage_error("read schema version", error))?;
+        if let Some(version) = version
+            && version > SCHEMA_VERSION
+        {
+            return Err(Error::Storage(format!(
+                "unsupported schema version {version} in {} (this build supports up to {SCHEMA_VERSION})",
+                self.path.display()
+            )));
         }
         Ok(())
     }

@@ -429,15 +429,35 @@ impl StonyPermsClient {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
+        self.remove_parent_if(id, group, false, contexts, actor)
+            .await
+    }
+
+    /// Removes a direct parent group with optional `tempOnly` filtering.
+    pub async fn remove_parent_if(
+        &self,
+        id: &str,
+        group: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
         validate_contexts(contexts)?;
         let mut path = format!(
             "/v1/users/{}/parents/{}",
             percent_encode(id.trim()),
             percent_encode(group.trim())
         );
+        let mut query = Vec::new();
+        if temp_only {
+            query.push("tempOnly=true".to_owned());
+        }
         if !contexts.is_empty() {
+            query.push(context::query_string(contexts));
+        }
+        if !query.is_empty() {
             path.push('?');
-            path.push_str(&context::query_string(contexts));
+            path.push_str(&query.join("&"));
         }
         self.write(Method::DELETE, &path, None, actor, None).await
     }
@@ -470,12 +490,39 @@ impl StonyPermsClient {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({
+        self.set_permission_with_modifier(
+            id,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+        .await
+    }
+
+    /// Sets a direct permission node with an explicit temporary collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_permission_with_modifier(
+        &self,
+        id: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = json!({
             "key": key,
             "value": value,
             "durationSeconds": duration_seconds,
             "contexts": contexts,
         });
+        if modifier != TempModifier::Replace {
+            body["modifier"] = json!(modifier.as_str());
+        }
         self.write(
             Method::POST,
             &format!("/v1/users/{}/permissions", percent_encode(id.trim())),
@@ -847,12 +894,39 @@ impl StonyPermsClient {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({
+        self.group_set_permission_with_modifier(
+            name,
+            key,
+            value,
+            duration_seconds,
+            TempModifier::Replace,
+            contexts,
+            actor,
+        )
+        .await
+    }
+
+    /// Adds a group permission node with an explicit temporary collision modifier.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn group_set_permission_with_modifier(
+        &self,
+        name: &str,
+        key: &str,
+        value: bool,
+        duration_seconds: i64,
+        modifier: TempModifier,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let mut body = json!({
             "key": key,
             "value": value,
             "durationSeconds": duration_seconds,
             "contexts": contexts,
         });
+        if modifier != TempModifier::Replace {
+            body["modifier"] = json!(modifier.as_str());
+        }
         self.write(
             Method::POST,
             &format!("/v1/groups/{}/permissions", percent_encode(name.trim())),
@@ -895,7 +969,30 @@ impl StonyPermsClient {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "group": parent, "contexts": contexts });
+        self.group_add_parent_with_mode(name, parent, ParentMode::Add, 0, contexts, actor)
+            .await
+    }
+
+    /// Adds a group parent with an explicit association mode and optional duration.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn group_add_parent_with_mode(
+        &self,
+        name: &str,
+        parent: &str,
+        mode: ParentMode,
+        duration_seconds: i64,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let mut body = json!({
+            "group": parent,
+            "mode": mode.as_str(),
+            "contexts": contexts,
+        });
+        if duration_seconds > 0 {
+            body["durationSeconds"] = json!(duration_seconds);
+        }
         self.write(
             Method::POST,
             &format!("/v1/groups/{}/parents", percent_encode(name.trim())),
@@ -914,7 +1011,25 @@ impl StonyPermsClient {
         contexts: &BTreeMap<String, String>,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        let body = json!({ "group": parent, "contexts": contexts });
+        self.group_remove_parent_if(name, parent, false, contexts, actor)
+            .await
+    }
+
+    /// Removes a group parent with optional `tempOnly` filtering.
+    pub async fn group_remove_parent_if(
+        &self,
+        name: &str,
+        parent: &str,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        validate_contexts(contexts)?;
+        let body = json!({
+            "group": parent,
+            "tempOnly": temp_only,
+            "contexts": contexts,
+        });
         self.write(
             Method::DELETE,
             &format!("/v1/groups/{}/parents", percent_encode(name.trim())),

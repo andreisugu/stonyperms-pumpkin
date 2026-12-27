@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use pumpkin_plugin_api::{
     Context, Plugin, PluginMetadata, Result,
-    permission::{Permission, PermissionDefault},
+    permission::{Permission, PermissionChild, PermissionDefault},
     register_plugin, scheduler,
 };
 use tracing::{error, info, warn};
@@ -99,11 +99,19 @@ impl Plugin for StonyPermsPlugin {
             return Err("stonyperms-pumpkin is already loaded".to_owned());
         }
 
-        for (node, description) in [
-            (ADMIN_PERMISSION, "Administrative access to /stonyperms"),
+        for (node, description, children) in [
+            (
+                ADMIN_PERMISSION,
+                "Administrative access to /stonyperms",
+                vec![PermissionChild {
+                    node: WRITE_PERMISSION.to_owned(),
+                    value: true,
+                }],
+            ),
             (
                 WRITE_PERMISSION,
                 "StonyPerms writes issued from /stonyperms",
+                Vec::new(),
             ),
         ] {
             context
@@ -113,14 +121,14 @@ impl Plugin for StonyPermsPlugin {
                     default: PermissionDefault::Op(
                         pumpkin_plugin_api::permission::PermissionLevel::Three,
                     ),
-                    children: Vec::new(),
+                    children,
                 })
                 .map_err(|error| error.to_string())?;
         }
 
         let command = commands::build(runtime.clone());
         context
-            .register_command(command, ADMIN_PERMISSION.to_owned())
+            .register_command(command, WRITE_PERMISSION.to_owned())
             .await;
 
         context
