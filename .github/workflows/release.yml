@@ -244,3 +244,27 @@ jobs:
 
           gh release view "$TAG" --json tagName,isPrerelease,targetCommitish,url,assets \
             --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
+
+      - name: Prepare Pumpkin Market metadata
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          description = Path("docs/storefront/pumpkin.md").read_text(encoding="utf-8").strip()
+          Path("market-metadata.json").write_text(
+              json.dumps({"translatedDescriptions": {"en-US": description}}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Publish to Pumpkin Market
+        uses: damienmillet/pumpkinmc-market-action@0b01dcc9def544800faa0cb864083f31b8b132a7 # v1.1.0
+        with:
+          plugin-id: XAR2n96d
+          version: ${{ env.VERSION }}
+          wasm-file: dist/stonyperms-pumpkin-${{ env.VERSION }}.wasm
+          track: stable
+          release-notes-file: body.md
+          metadata-file: market-metadata.json
+          api-token: ${{ secrets.PUMPKIN_MARKET_TOKEN }}
