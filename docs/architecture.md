@@ -163,7 +163,7 @@ refresh clears it.
 ```
 
 - The admin node gates the whole tree, so subcommands never re-check permissions.
-- `/sp` is registered only in standalone mode, where there is no Gate to own it.
+- Both `/stonyperms` and `/sp` are registered in standalone and bridge modes (Gate uses `/spg` and Velocity uses `/spv` so proxy commands never shadow backends).
 - `check` is the only command that talks to Gate on demand; a failure returns a
   command error and does not touch the cache.
 - In standalone mode `/stonyperms editor` and `/stonyperms tree` put a portable `sp1_`

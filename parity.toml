@@ -293,14 +293,14 @@ evidence = [
 [[claims]]
 id = "sp-command"
 capability = "`/sp` command"
-pumpkin = "Standalone: `/sp` alias; bridge: never claimed (Gate keeps `/sp`)"
-siblings = "Never claimed in bridge mode; standalone Gate/Java answer `/sp`"
+pumpkin = "Registers `/stonyperms` and `/sp` in both standalone and bridge modes"
+siblings = "Paper, Fabric, NeoForge, and Pumpkin register `/stonyperms` and `/sp` in both modes; Gate uses `/spg`/`/stonypermsgate` and Velocity uses `/spv`/`/stonypermsvelocity`"
 status = "parity"
 assessment = "Yes"
 evidence = [
     "file:crates/stonyperms-pumpkin/src/lib.rs",
     "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
-    "test:standalone_claims_sp_alias_but_bridge_does_not",
+    "test:both_modes_claim_stonyperms_and_sp_aliases",
 ]
 
 [[claims]]

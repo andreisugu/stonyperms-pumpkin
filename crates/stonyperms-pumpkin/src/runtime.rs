@@ -2130,7 +2130,7 @@ impl Runtime {
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(_) => Err(Error::Unsupported(
-                "renaming a group needs a local store; in bridge mode run /sp group <name> rename on Gate"
+                "renaming a group needs a local store; in bridge mode run /spg group <name> rename on Gate (or /spv on Velocity)"
                     .to_owned(),
             )),
             Backend::Standalone(local) => local.rename_group(old_name, new_name, actor),
@@ -2498,7 +2498,7 @@ impl Runtime {
     ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(_) => Err(Error::Unsupported(
-                "renaming a track needs a local store; in bridge mode run /sp track <name> rename on Gate"
+                "renaming a track needs a local store; in bridge mode run /spg track <name> rename on Gate (or /spv on Velocity)"
                     .to_owned(),
             )),
             Backend::Standalone(local) => local.rename_track(old_name, new_name, actor),

@@ -206,8 +206,9 @@ registers with a default of **operator level 3**.
 **Upgrading:** `stonyperms.bridge.admin` is no longer accepted. It was an alias for the
 admin node, it is gone, and nothing replaces it: an operator whose groups hold
 `stonyperms.bridge.admin` loses access to `/stonyperms` until `stonyperms-pumpkin:admin`
-is granted. In bridge mode the tree answers to `/stonyperms` only (so Gate keeps `/sp`);
-in standalone mode `/sp` is registered as an alias matching the other standalone adapters.
+is granted. Both standalone and bridge modes register `/stonyperms` and `/sp` (Gate uses
+`/spg` and Velocity uses `/spv`, matching LuckPerms' proxy alias separation so `/sp` always
+reaches Pumpkin cleanly).
 
 Players at permission level 3 or 4 pass the admin node and the write gate as a
 break-glass path even if StonyPerms data has no value for them; non-operator

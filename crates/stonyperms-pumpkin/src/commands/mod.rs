@@ -122,15 +122,12 @@ impl Ctx<'_> {
     /// write token below the API minimum, can never reach the API with an unchecked write.
     pub(crate) fn allow_write(&self) -> bool {
         if !self.runtime.write_enabled() {
-            let reason = if self.runtime.is_standalone() {
-                "standalone.write_enabled=false"
+            let msg = if self.runtime.is_standalone() {
+                "StonyPerms writes are disabled on this server (standalone.write_enabled=false)."
             } else {
-                "api.write_enabled=false or missing write token"
+                "StonyPerms writes are disabled on this server (api.write_enabled=false or missing write token). Run /spg (Gate) or /spv (Velocity) on your proxy, or enable bridge.write_enabled."
             };
-            self.send(format_args!(
-                "{}StonyPerms writes are disabled on this server ({reason}).",
-                format::ERROR
-            ));
+            self.send(format_args!("{}{msg}", format::ERROR));
             return false;
         }
         // Operators are break-glass writers, matching the admin-node fallback and both Java
@@ -766,20 +763,15 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     }
 }
 
-/// Builds the `/stonyperms` command tree.
 /// Returns the primary name and aliases for this mode.
 ///
-/// Bridge mode must not claim `/sp` because Gate owns it; standalone has no Gate
-/// and mirrors the Java standalone adapters by also answering `/sp`.
-fn command_names(standalone: bool) -> Vec<String> {
-    if standalone {
-        vec!["stonyperms".to_owned(), "sp".to_owned()]
-    } else {
-        crate::COMMAND_NAMES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect()
-    }
+/// Game servers answer both `/stonyperms` and `/sp` in standalone and bridge modes;
+/// proxies use `/spg` (Gate) and `/spv` (Velocity) so proxy commands never shadow backends.
+fn command_names(_standalone: bool) -> Vec<String> {
+    crate::COMMAND_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 #[must_use]
@@ -1047,9 +1039,9 @@ mod tests {
         assert!(write_allowed(Tri::False, Tri::True, false));
     }
     #[test]
-    fn standalone_claims_sp_alias_but_bridge_does_not() {
+    fn both_modes_claim_stonyperms_and_sp_aliases() {
         assert_eq!(command_names(true), vec!["stonyperms", "sp"]);
-        assert_eq!(command_names(false), vec!["stonyperms"]);
+        assert_eq!(command_names(false), vec!["stonyperms", "sp"]);
     }
 
     #[test]

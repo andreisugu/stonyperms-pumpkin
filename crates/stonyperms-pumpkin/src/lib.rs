@@ -37,8 +37,9 @@ use crate::runtime::Runtime;
 const ADMIN_PERMISSION: &str = "stonyperms-pumpkin:admin";
 /// Node that can veto one sender's writes while the write tier stays on.
 pub(crate) const WRITE_PERMISSION: &str = "stonyperms-pumpkin:write";
-/// Names the command tree answers to.
-const COMMAND_NAMES: [&str; 1] = ["stonyperms"];
+/// Names the command tree answers to in both standalone and bridge modes.
+/// Gate uses `/spg` and Velocity uses `/spv`, so game servers always own `/stonyperms` and `/sp`.
+const COMMAND_NAMES: [&str; 2] = ["stonyperms", "sp"];
 /// Server ticks per second, used to convert the configured interval.
 const TICKS_PER_SECOND: u64 = 20;
 
