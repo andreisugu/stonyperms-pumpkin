@@ -1,4 +1,4 @@
-debf5ba354bd453919c7f7ed8761c3cbf6eef5b875cb9bfa8de266b3839598c6  ./SPEC.md
+5aaff461bdcb3c6195f9c43ba1acf36a08e89de33fac954dc276be0528684b71  ./SPEC.md
 458961b735fc4821c3bb11564ee5ca8e0290b39bc75430108215b1577adbbbb7  ./conformance/eval.json
 606357ba0309fd7b9ac4c35751f39de1cdd3ea2474b7bc3ef2517698fb7c5e59  ./conformance/expected.json
 50e2b664d350e78b888e187ebca6916da79ddcba399322a57de3752dc4dda79f  ./conformance/interop_storage/groups.json

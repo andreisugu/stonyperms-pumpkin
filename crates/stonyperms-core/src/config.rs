@@ -424,7 +424,7 @@ web_base_url = "https://stonyperms.192015145.xyz"
 # short /sp applyedits p1_ codes. Plaintext never leaves the server or browser unencrypted;
 # the AES-256-GCM key stays in the URL #fragment. Set to "disabled" (or "") to opt out and
 # always emit inline #data=sp1_... links.
-web_paste_url = "https://paste.stonyperms.192015145.xyz"
+web_paste_url = "https://stonyperms-paste.192015145.xyz"
 
 [standalone.database]
 file = "stonyperms.db"
@@ -1494,7 +1494,7 @@ enabled = true
         let mut config = Config::with_defaults();
         assert_eq!(
             config.standalone.web_paste_url,
-            "https://paste.stonyperms.192015145.xyz"
+            "https://stonyperms-paste.192015145.xyz"
         );
         for off in ["", "disabled", "NONE", "off"] {
             config.standalone.web_paste_url = off.to_owned();

@@ -106,7 +106,7 @@ The family's web suite — permissions editor, wiki, and interactive demo — is
 `/stonyperms editor` opens a session there in both modes. In bridge mode it asks the Gate or
 Velocity hub at `bridge.url` for a live-save link. In standalone mode it uses zero-knowledge
 `SP1E` E2E-encrypted ephemeral paste links (`#p={id}.{key}`) via `standalone.web_paste_url`
-(default `https://paste.stonyperms.192015145.xyz`, self-hostable over `https://` or loopback
+(default `https://stonyperms-paste.192015145.xyz`, self-hostable over `https://` or loopback
 `http://`, or opted out with `""` / `"disabled"` / `"none"` / `"off"`): the AES-256-GCM key stays
 in the URL `#fragment` (or the `p1_` code), so plaintext never hits the relay. Saving in the
 browser yields a short `/stonyperms applyedits p1_{id}.{key}` code (or a portable `sp1_`/`sp2_`
@@ -189,7 +189,7 @@ expiring value and leaving a permanent one in place instead of
 being stored without the duration. Standalone web sessions use the zero-knowledge `SP1E` paste relay by default:
 `/stonyperms editor`, `/stonyperms tree`, and `/stonyperms verbose paste` upload an
 AES-256-GCM-encrypted blob to `standalone.web_paste_url` (default
-`https://paste.stonyperms.192015145.xyz`; opt out with `""` / `"disabled"` / `"none"` / `"off"`,
+`https://stonyperms-paste.192015145.xyz`; opt out with `""` / `"disabled"` / `"none"` / `"off"`,
 or point at a self-hosted relay) and keep the decryption key inside the URL `#fragment`
 (`#p={id}.{key}`). `/stonyperms applyedits <p1_...|sp1_...|sp2_...|file <name>>` fetches and
 decrypts short `p1_` codes locally, or applies portable `sp1_`/`sp2_` codes and

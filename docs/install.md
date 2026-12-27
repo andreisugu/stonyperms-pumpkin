@@ -176,7 +176,7 @@ without requiring an inbound HTTP server on the Pumpkin host:
 web_base_url = "https://stonyperms.192015145.xyz"
 # Default public SP1E ephemeral paste relay. Self-hostable (https:// or loopback http://),
 # or set to "" / "disabled" / "none" / "off" to disable external relay requests.
-web_paste_url = "https://paste.stonyperms.192015145.xyz"
+web_paste_url = "https://stonyperms-paste.192015145.xyz"
 ```
 
 - **Zero-knowledge `SP1E` links (`#p={id}.{key}`):** Payloads are gzip-compressed and

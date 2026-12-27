@@ -24,7 +24,7 @@ use crate::local::editor::DEFAULT_PUBLIC_WEB_URL;
 use crate::{Error, Result};
 
 /// Default public ephemeral paste relay origin.
-pub const DEFAULT_PUBLIC_PASTE_URL: &str = "https://paste.stonyperms.192015145.xyz";
+pub const DEFAULT_PUBLIC_PASTE_URL: &str = "https://stonyperms-paste.192015145.xyz";
 
 /// Command prefix for encrypted ephemeral apply codes (`p1_{id}.{key}`).
 pub const APPLY_CODE_PREFIX: &str = "p1_";
@@ -949,7 +949,7 @@ mod tests {
         }
 
         assert_eq!(
-            normalize_paste_url("https://paste.stonyperms.192015145.xyz///").ok(),
+            normalize_paste_url("https://stonyperms-paste.192015145.xyz///").ok(),
             Some(DEFAULT_PUBLIC_PASTE_URL.to_owned())
         );
         assert_eq!(
@@ -1043,7 +1043,7 @@ mod tests {
             "/editor",
             id,
             key,
-            "HTTPS://PASTE.STONYPERMS.192015145.XYZ/",
+            "HTTPS://STONYPERMS-PASTE.192015145.XYZ/",
         );
         assert_eq!(uppercase_default, default_url);
         assert!(!uppercase_default.contains("relay="));

@@ -300,7 +300,7 @@ Every paste blob MUST use this exact byte layout:
 
 ### 11.2 URL & Command Encoding
 - **Browser URLs (key MUST remain strictly in `#fragment`, never query string):**
-  - Default relay (`https://paste.stonyperms.192015145.xyz`):
+  - Default relay (`https://stonyperms-paste.192015145.xyz`):
     - `{webBaseUrl}/editor#p={id}.{key}`
     - `{webBaseUrl}/tree#p={id}.{key}`
     - `{webBaseUrl}/verbose#p={id}.{key}`
@@ -318,7 +318,7 @@ Every paste blob MUST use this exact byte layout:
 
 ### 11.4 Configuration & Automatic Fallback
 - Canonical config key: `standalone.web_paste_url` (TOML) / `standalone.web-paste-url` (Paper YAML) / `[standalone].web_paste_url` + legacy flat `web_paste_url` (Gate).
-- Default: `"https://paste.stonyperms.192015145.xyz"`.
+- Default: `"https://stonyperms-paste.192015145.xyz"`.
 - Opt-out: `""`, `"disabled"`, `"none"`, or `"off"` disables external paste requests completely.
 - Validation: non-empty values MUST be `https://` (or loopback `http://127.0.0.1` / `localhost` / `[::1]` for testing) with no userinfo, query, or fragment.
 - Graceful fallback: if `web_paste_url` is unreachable, times out, returns a non-2xx status, or is disabled, session creation MUST fall back to inline `#data=sp1_...` (when within portable bounds) rather than failing `/sp editor`.
