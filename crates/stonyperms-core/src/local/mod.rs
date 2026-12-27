@@ -24,11 +24,15 @@ pub mod model;
 pub mod sqlite;
 pub mod storage;
 
-pub use backend::{ClearScope, LocalBackend, LogFilters};
+pub use backend::{
+    ClearScope, LocalBackend, LogFilters, apply_temp_affix_modifier, apply_temp_meta_modifier,
+    apply_temp_node_modifier, apply_temp_parent_modifier,
+};
 pub use bundle::{
     EXPORT_SCHEMA_VERSION, ExportBundle, ImportSummary, decode, encode, read_export,
     resolve_export_path, write_export,
 };
+pub use editor::{PortableVerboseEntry, build_portable_verbose_url};
 pub use engine::{
     CheckResult, EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig, evaluate_node_match,
     now_unix, select_best_node,
@@ -49,7 +53,7 @@ pub type StandaloneBackend = LocalBackend<StandaloneStore>;
 /// a raw MD5 digest of the exact-case name (no namespace prefix), with RFC 4122 version 3
 /// and IETF variant bits applied. Existing stored users must be looked up case-insensitively
 /// before deriving a new identifier.
-pub(crate) fn offline_player_uuid(username: &str) -> uuid::Uuid {
+pub fn offline_player_uuid(username: &str) -> uuid::Uuid {
     use md5::{Digest, Md5};
     let digest = Md5::digest(format!("OfflinePlayer:{}", username.trim()).as_bytes());
     let mut bytes = [0_u8; 16];

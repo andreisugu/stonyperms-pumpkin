@@ -119,6 +119,105 @@ pub(crate) struct TreeSessionData {
     pub results: BTreeMap<String, String>,
 }
 
+/// One recorded permission check encoded into a portable StonyPermsWeb `/verbose#data=` link.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableVerboseEntry {
+    /// Subject identifier (player UUID or username).
+    pub subject: String,
+    /// Permission node evaluated.
+    pub permission: String,
+    /// Wire result (`true`, `false`, or `undefined`).
+    pub result: String,
+    /// Source label (e.g. `group:vip`, `user:direct`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// Context summary or origin label.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// Unix timestamp in milliseconds when the check occurred.
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerboseSessionMetadata {
+    uploaded_by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    command_alias: String,
+    start_time: i64,
+    end_time: i64,
+    duration_ms: i64,
+    total_count: usize,
+    shown_count: usize,
+    filter: String,
+    truncated: bool,
+    expires_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerboseSessionData {
+    token: String,
+    metadata: VerboseSessionMetadata,
+    entries: Vec<PortableVerboseEntry>,
+}
+
+/// Encodes recorded permission checks into a portable StonyPermsWeb `/verbose#data=sp1_...` link.
+pub fn build_portable_verbose_url(
+    base_url: &str,
+    actor: &str,
+    command_alias: &str,
+    entries: &[PortableVerboseEntry],
+) -> Result<String> {
+    let now_ms = now_unix().saturating_mul(1000);
+    let actor = actor.trim();
+    let uploaded_by = if actor.is_empty() { "Console" } else { actor }.to_owned();
+    let alias = command_alias.trim();
+    let command_alias = if alias.is_empty() {
+        "stonyperms"
+    } else {
+        alias
+    }
+    .to_owned();
+    let start_time = entries
+        .iter()
+        .map(|entry| entry.timestamp)
+        .filter(|ts| *ts > 0)
+        .min()
+        .unwrap_or(now_ms);
+    let end_time = entries
+        .iter()
+        .map(|entry| entry.timestamp)
+        .filter(|ts| *ts > 0)
+        .max()
+        .unwrap_or(start_time)
+        .max(start_time);
+    let payload = VerboseSessionData {
+        token: new_session_token(),
+        metadata: VerboseSessionMetadata {
+            uploaded_by,
+            command_alias,
+            start_time,
+            end_time,
+            duration_ms: end_time.saturating_sub(start_time),
+            total_count: entries.len(),
+            shown_count: entries.len(),
+            filter: "any".to_owned(),
+            truncated: false,
+            expires_at: session_expiry_millis(now_ms),
+        },
+        entries: entries.to_vec(),
+    };
+    let code = encode_portable(&payload)?;
+    let origin = if base_url.trim().is_empty() {
+        DEFAULT_PUBLIC_WEB_URL
+    } else {
+        base_url
+    };
+    Ok(join_web_path(origin, &format!("/verbose#data={code}")))
+}
+
 /// Builds a session token. Portable sessions are stateless, so uniqueness is all
 /// the token needs; there is no server-side session map to protect.
 pub(crate) fn new_session_token() -> String {

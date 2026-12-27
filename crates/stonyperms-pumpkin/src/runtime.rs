@@ -21,7 +21,8 @@ use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::{
     ClearScope, DataBundle, EngineConfig, ExportBundle, Group, ImportSummary, LocalBackend,
-    LocalEngine, LogFilters, StandaloneBackend, now_unix,
+    LocalEngine, LogFilters, PortableVerboseEntry, StandaloneBackend, build_portable_verbose_url,
+    now_unix,
 };
 use stonyperms_core::model::{
     BulkUpdateRequest, CheckResponse, CreatedSession, GroupRecordResponse, Health,
@@ -132,6 +133,20 @@ pub struct VerboseEntry {
 /// Most recent decisions kept for `/stonyperms verbose`.
 const VERBOSE_LIMIT: usize = 200;
 
+/// Maximum number of concurrent pending `bulkupdate confirm <code>` entries.
+const MAX_PENDING_BULK_UPDATES: usize = 256;
+
+/// Lifetime of a pending `bulkupdate confirm <code>` entry in seconds.
+const PENDING_BULK_TTL_SECONDS: u64 = 60;
+
+#[derive(Clone, Debug)]
+struct PendingBulkUpdate {
+    actor: String,
+    request: BulkUpdateRequest,
+    created_at: Instant,
+    expires_at: Instant,
+}
+
 /// A resolved subject snapshot plus how current the copy is.
 ///
 /// Only the IPC surface needs the age: a permission check either may answer from an entry or may
@@ -159,6 +174,7 @@ pub struct Runtime {
     status: Mutex<Status>,
     verbose_recording: AtomicBool,
     verbose: Mutex<VecDeque<VerboseEntry>>,
+    pending_bulk: Mutex<BTreeMap<String, PendingBulkUpdate>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -205,6 +221,7 @@ impl Runtime {
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
+            pending_bulk: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -228,6 +245,7 @@ impl Runtime {
             status: Mutex::new(Status::default()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
+            pending_bulk: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -796,6 +814,109 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let skip = log.len().saturating_sub(limit);
         log.iter().skip(skip).cloned().collect()
+    }
+
+    /// Stops active verbose recording and encodes buffered checks into a portable
+    /// StonyPermsWeb `/verbose#data=sp1_...` link. Returns `Ok(None)` when empty.
+    pub fn verbose_paste_url(
+        &self,
+        actor: &str,
+        command_alias: &str,
+    ) -> stonyperms_core::Result<Option<(String, usize)>> {
+        self.verbose_recording.store(false, Ordering::Relaxed);
+        let entries = self.verbose_entries(VERBOSE_LIMIT);
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let portable: Vec<PortableVerboseEntry> = entries
+            .iter()
+            .map(|entry| {
+                let origin = entry
+                    .contexts
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                PortableVerboseEntry {
+                    subject: entry.uuid.to_string(),
+                    permission: entry.permission.clone(),
+                    result: entry.value.wire().to_owned(),
+                    source: entry.source.clone(),
+                    origin,
+                    timestamp: entry.at.saturating_mul(1000),
+                }
+            })
+            .collect();
+        let url = build_portable_verbose_url(
+            &self.config.standalone.web_base_url,
+            actor,
+            command_alias,
+            &portable,
+        )?;
+        Ok(Some((url, portable.len())))
+    }
+
+    /// Stores a dry-run bulk update request behind a short-lived (60s), actor-bound,
+    /// one-time confirmation code, enforcing a bounded cap of [`MAX_PENDING_BULK_UPDATES`].
+    pub fn store_pending_bulk(&self, actor: &str, request: BulkUpdateRequest) -> String {
+        let now = Instant::now();
+        let expires_at = now
+            .checked_add(Duration::from_secs(PENDING_BULK_TTL_SECONDS))
+            .unwrap_or(now);
+        let mut pending = self
+            .pending_bulk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.retain(|_, entry| now < entry.expires_at);
+        while pending.len() >= MAX_PENDING_BULK_UPDATES {
+            let Some(oldest) = pending
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(code, _)| code.clone())
+            else {
+                break;
+            };
+            pending.remove(&oldest);
+        }
+        let mut code = Uuid::new_v4().simple().to_string();
+        code.truncate(8);
+        pending.insert(
+            code.clone(),
+            PendingBulkUpdate {
+                actor: actor.trim().to_ascii_lowercase(),
+                request,
+                created_at: now,
+                expires_at,
+            },
+        );
+        code
+    }
+
+    /// Consumes a pending bulk update confirmation code if it exists, is unexpired,
+    /// and belongs to `actor`.
+    pub fn take_pending_bulk(
+        &self,
+        actor: &str,
+        code: &str,
+    ) -> std::result::Result<BulkUpdateRequest, &'static str> {
+        let now = Instant::now();
+        let normalized_code = code.trim().to_ascii_lowercase();
+        let normalized_actor = actor.trim().to_ascii_lowercase();
+        let mut pending = self
+            .pending_bulk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.retain(|_, entry| now < entry.expires_at);
+        let Some(entry) = pending.get(&normalized_code) else {
+            return Err("confirmation code not found or expired");
+        };
+        if entry.actor != normalized_actor {
+            return Err("confirmation code belongs to another actor");
+        }
+        pending
+            .remove(&normalized_code)
+            .map(|entry| entry.request)
+            .ok_or("confirmation code not found or expired")
     }
 
     /// Records one decision when recording is on. The flag is checked before taking the lock, so
@@ -2620,6 +2741,95 @@ mod tests {
         assert!(summary.replaced);
         assert_eq!(summary.users, 1);
         assert_eq!(stored_user(&runtime, &id)["nodes"][0]["key"], "kit.keep");
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn pending_bulk_codes_are_actor_bound_one_time_and_capped() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-pending-{}", Uuid::new_v4()));
+        let mut settings = Config {
+            mode: Mode::Standalone,
+            ..Config::default()
+        };
+        settings.standalone.storage_dir = directory.join("data").display().to_string();
+        let runtime = Runtime::standalone(settings, directory.clone());
+        assert!(
+            runtime.is_ok(),
+            "standalone runtime failed: {:?}",
+            runtime.err()
+        );
+        let Ok(runtime) = runtime else {
+            return;
+        };
+
+        let req = BulkUpdateRequest {
+            scope: "groups".to_owned(),
+            action: "delete".to_owned(),
+            field: String::new(),
+            value: String::new(),
+            constraints: Vec::new(),
+            dry_run: true,
+        };
+        let code = runtime.store_pending_bulk("AdminA", req.clone());
+        assert!(runtime.take_pending_bulk("AdminB", &code).is_err());
+        assert!(runtime.take_pending_bulk("AdminA", &code).is_ok());
+        assert!(runtime.take_pending_bulk("AdminA", &code).is_err());
+
+        for i in 0..(MAX_PENDING_BULK_UPDATES + 20) {
+            runtime.store_pending_bulk(&format!("actor-{i}"), req.clone());
+        }
+        let held = runtime
+            .pending_bulk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        assert!(held <= MAX_PENDING_BULK_UPDATES);
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn verbose_paste_stops_recording_and_builds_portable_link() {
+        let directory = std::env::temp_dir().join(format!("stonyperms-verbose-{}", Uuid::new_v4()));
+        let mut settings = Config {
+            mode: Mode::Standalone,
+            ..Config::default()
+        };
+        settings.standalone.storage_dir = directory.join("data").display().to_string();
+        settings.standalone.web_base_url = "https://editor.example.com".to_owned();
+        let runtime = Runtime::standalone(settings, directory.clone());
+        assert!(
+            runtime.is_ok(),
+            "standalone runtime failed: {:?}",
+            runtime.err()
+        );
+        let Ok(runtime) = runtime else {
+            return;
+        };
+
+        runtime.start_verbose();
+        assert!(runtime.is_verbose());
+        let uid = Uuid::new_v4();
+        let _ = runtime.check_cached(uid, "demo.fly", &BTreeMap::new());
+        let pasted = runtime.verbose_paste_url("Console", "sp");
+        assert!(
+            pasted.as_ref().is_ok_and(Option::is_some),
+            "expected recorded verbose entries: {:?}",
+            pasted
+        );
+        let Ok(Some(pasted)) = pasted else {
+            return;
+        };
+        assert!(!runtime.is_verbose(), "paste must stop active recording");
+        assert_eq!(pasted.1, 1);
+        assert!(
+            pasted
+                .0
+                .starts_with("https://editor.example.com/verbose#data=sp1_"),
+            "unexpected verbose URL: {}",
+            pasted.0
+        );
 
         std::fs::remove_dir_all(&directory).ok();
     }

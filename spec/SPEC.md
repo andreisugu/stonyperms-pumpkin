@@ -15,8 +15,16 @@ this directory (`spec/`), regenerate `spec/SHA256SUMS`, mirror into `stonyperms-
 ## 1. Normalization & Identifiers
 
 - **Permission keys**: trimmed and compared lower-case (`strings.ToLower(strings.TrimSpace(k))`).
-  Wait exception: regex pattern text after `r=` preserves original case of `<pattern>` for
-  compilation with case-insensitive flag `(?i)`.
+  Exception: regex keys prefixed with `r=`. The pattern text after `r=` preserves the **exact original
+  case** for case-insensitive regex compilation (`(?i)`), so `\D`, `\S`, `\W`, and `\B` are never
+  lowercased into `\d`, `\s`, `\w`, and `\b`. An empty `r=` pattern never matches anything and is never
+  treated as a literal permission key.
+- **Offline player UUIDs**: vanilla Minecraft offline-mode UUIDs are derived as
+  `MD5("OfflinePlayer:" + exactCaseName)` over the raw UTF-8 bytes with **no namespace prefix**
+  (not a namespaced UUIDv3), then stamped with RFC 4122 UUIDv3 version bits
+  (`byte[6] = (byte[6] & 0x0f) | 0x30`) and variant bits (`byte[8] = (byte[8] & 0x3f) | 0x80`).
+  The name is hashed with its exact case (never lowercased or trimmed); for example `Steve` and
+  `steve` produce distinct UUIDs. Canonical vectors live in `conformance/offline_uuids.json`.
 - **Group & track names**: lowercase trimmed matching `^[a-z0-9_+-]{1,64}$` for creation/rename.
 - **Context keys & values**: keys trimmed & lowercased; values trimmed. Equality in `SameContexts`
   and query matching (`MatchesContext`) compares keys after lowercasing (stored normalized) and
@@ -50,9 +58,9 @@ Given entry contexts `E` and query contexts `Q`:
 Given `nodeKey` and `targetPerm` (trimmed & lowercased; empty -> `(false, false, 0)`):
 
 1. **Regex (`r=<pattern>`)** when lowercased `nodeKey` starts with `r=`:
-   - `pat = trim(nodeKey[2:])`; empty -> no match.
+   - `pat = trim(nodeKey[2:])`; empty -> no match (an empty `r=` never matches as a literal).
    - Compile with **linear-time RE2** (`regexp` in Go, `com.google.re2j` in Java) using
-     pattern `(?i)^(?:<pat>)$` (bounded compile cache size 1024).
+     pattern `(?i)^(?:<pat>)$` (bounded compile cache size 1024 with FIFO eviction when full).
    - Invalid regex fails closed: `(false, false, 0)`.
    - Match returns `(true, isExact=false, specificity=len(pat))`.
 2. **Literal / Wildcard (no `{` or `(` in lowercased `nodeKey`)**:
@@ -60,6 +68,8 @@ Given `nodeKey` and `targetPerm` (trimmed & lowercased; empty -> `(false, false,
    - Universal wildcard `lk == "*"` -> `(true, false, 1)`.
    - Prefix wildcard `lk.endsWith(".*")`: let `prefix = lk.substring(0, lk.length() - 1)`
      (includes the dot). If `t.startsWith(prefix)` -> `(true, false, prefix.length())`.
+   - A bare `*` without a preceding dot (for example `vip*`) is **not** a wildcard; it only matches
+     the literal key `vip*` via exact equality. Only `*` and `<prefix>.*` are wildcard patterns.
    - Otherwise `(false, false, 0)`.
 3. **Shorthand Expansion** when lowercased `nodeKey` contains `{` or `(` (not `r=`):
    - Iteratively expand first matching `{...}` or `(...)` up to 8 passes and at most 128
@@ -120,6 +130,20 @@ Modes: `"stored"` (default), `"parents-by-weight"`, `"all-parents-by-weight"`.
   `weight`, tie-breaking alphabetically by `name` ascending. Fallback to stored/default.
 - `"all-parents-by-weight"`: `resolvedGroups[0].name` if non-empty, else fallback.
 - `"stored"`: normalized `user.primaryGroup` or `defaultGroup` (`"default"`).
+
+### 6.4 Synthetic Group Checks
+When explicit user and inherited group node evaluation returns `Undefined`, the following synthetic
+permission checks are evaluated:
+- `stonyperms.primarygroup.<name>` -> `True` iff the user's resolved primary group equals `<name>`,
+  otherwise `Undefined`.
+- `group.<name>` and `stonyperms.group.<name>` -> `True` iff `<name>` is the resolved primary group
+  or appears in the user's `ResolveInheritedGroups` result for the active contexts/`now`, otherwise
+  `Undefined`.
+- An empty `<name>` or any other permission key remains `Undefined`.
+
+These synthetic checks only run after direct user and group node evaluation found no explicit match
+(a matched explicit node, even a denial, is authoritative). `bettertab.role.<name>` may be supported
+by Gate as a compatibility alias for `stonyperms.primarygroup.<name>`.
 
 ---
 
@@ -203,3 +227,50 @@ flat-file backend.
 - **Atomic writes:** `SaveUser`, `SaveGroup`, `SaveTrack`, `DeleteUser`, `DeleteGroup`, and `DeleteTrack` run inside a database transaction (`BEGIN` ... `COMMIT`), upserting the parent row and replacing child rows atomically.
 - **Default seeding:** Inside a transaction on startup, seed `default`, `admin`, `ranks`, and the initial log entry **only** when `{p}groups` contains `0` rows.
 - **Logs:** SQL retains full append-only audit history; `LoadAll` returns up to the latest `1000` logs in chronological ascending order, matching JSON storage.
+
+---
+
+## 10. Cross-Repository Configuration, Credential & HTTP Contracts
+
+### 10.1 Canonical Credential Precedence
+Hub HTTP API bearer tokens (both read and write tiers) resolve in strict order:
+
+`environment variable -> token_file -> inline token`
+
+- Read tier: `STONYPERMS_API_TOKEN` -> `http_api.token_file` -> `http_api.token`.
+- Write tier: `STONYPERMS_API_WRITE_TOKEN` -> `http_api.write_token_file` -> `http_api.write_token`.
+- Token files accept up to 4 newline-separated tokens (blank lines and `#` comments ignored,
+  duplicates removed); every token must be at least 16 characters with no whitespace or control
+  characters. Read and write tokens must never overlap.
+- SQL database passwords retain their order in §9.1: `STONYPERMS_DB_PASSWORD` -> inline `password`
+  -> `password_file`.
+
+### 10.2 Canonical Configuration Defaults
+- `standalone.stack.prefix_mid_spacer = " "` and `standalone.stack.suffix_mid_spacer = " "`
+  (a single space) when omitted.
+- Adapter `mode` defaults to `"standalone"` when omitted; bridge mode must be selected explicitly.
+- Gate's canonical TOML schema places HTTP API settings under `[http_api]` (`enabled`, `listen`,
+  `token`, `token_file`, `allow_remote`, `tls_cert`, `tls_key`, `snapshot_ttl_seconds`,
+  `write_enabled`, `write_token`, `write_token_file`, `rate_limit_per_sec`, `rate_limit_burst`,
+  `write_rate_limit_per_sec`, `write_rate_limit_burst`, `sse_enabled`, `sse_max_clients`,
+  `editor_public_url`). Legacy flat `api_*` keys migrate to this section.
+- `ssl_mode`: `require` and `true` request **verified TLS** (MySQL/MariaDB `tls=true`,
+  PostgreSQL `verify-full`); `verify-ca` and `verify-full` request the corresponding verified TLS
+  modes; `disable` / `false` / `none` disable TLS; `prefer` / `preferred` (and omitted) prefer TLS;
+  `skip-verify` encrypts without certificate verification. Any unknown `ssl_mode` value MUST be
+  rejected with a configuration error rather than silently downgraded.
+
+### 10.3 Canonical HTTP & Export Contracts
+- `DELETE /v1/groups/{name}` for the default group (or configured `default_group`) returns HTTP `400`
+  with error code `cannot_delete_default`.
+- Deleting a group cascades: it is removed from every user's `parents` (and any user whose
+  `primaryGroup` pointed to it falls back to the configured `default_group`), from every child
+  group's `parents`, and from every track's `groups` list, so recreating the group name never revives
+  stale memberships.
+- `POST /v1/users` without `uuid` for an unknown username returns HTTP `404` with error code
+  `user_not_found` unless `createOffline: true` is supplied (which derives the vanilla offline UUID
+  from §1).
+- `ExportBundle.schemaVersion` MUST equal `1` for native StonyPerms imports; missing or unsupported
+  versions (`0`, `2`, `99`, ...) are rejected cleanly. Auto-detected LuckPerms exports are converted
+  to schema version `1` and remain supported.
+- `GET /v1/search` returns `groupHits` and `userHits` as JSON arrays (empty array `[]`, never `null`).

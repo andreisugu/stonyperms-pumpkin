@@ -581,27 +581,52 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     }
 }
 
-/// `/stonyperms verbose [record|stop|show [n]|clear]`
+/// `/stonyperms verbose [record|stop|paste|show [n]|clear]`
 ///
-/// A local ring buffer of resolved decisions. Gate's own verbose viewer records inside the
-/// proxy and can only be started from its console, so this is the equivalent for one backend:
-/// turn recording on, exercise the server, then read the last decisions back.
+/// A local ring buffer of resolved decisions. Turn recording on, exercise the server,
+/// then either inspect recent checks inline (`show`) or stop recording and export a
+/// portable StonyPermsWeb `/verbose#data=sp1_...` viewer link (`paste`).
 pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
-    let usage = "&cUsage: /stonyperms verbose [record|stop|show [n]|clear]";
+    let usage = "&cUsage: /stonyperms verbose [record|stop|paste|show [n]|clear]";
     let mut tokens = raw.split_whitespace();
     let action = tokens.next().unwrap_or("show").to_ascii_lowercase();
     match action.as_str() {
         "record" | "on" | "start" => {
             context.runtime.start_verbose();
             context.send(
-                "&aRecording permission decisions. Run &f/stonyperms verbose stop &ato end it.",
+                "&aRecording permission decisions. Run &f/stonyperms verbose paste &aor &fstop &ato finish.",
             );
         }
         "stop" | "off" => {
             let held = context.runtime.stop_verbose();
             context.send(format_args!(
-                "&7Recording stopped; &f{held} &7decision(s) held. &f/stonyperms verbose show &7reads them."
+                "&7Recording stopped; &f{held} &7decision(s) held. Run &f/stonyperms verbose paste &7or &fshow&7."
             ));
+        }
+        "paste" | "upload" => {
+            let actor = context.actor();
+            let alias = if context.runtime.is_standalone() {
+                "sp"
+            } else {
+                "stonyperms"
+            };
+            match context.runtime.verbose_paste_url(&actor, alias) {
+                Ok(Some((url, count))) => {
+                    context.send(format_args!(
+                        "&6[StonyPerms] &fVerbose viewer link ({count} checks):"
+                    ));
+                    context.send(format_args!("&b{url}"));
+                }
+                Ok(None) => {
+                    context
+                        .send("&7Nothing recorded yet. Start with &f/stonyperms verbose record&7.");
+                }
+                Err(error) => {
+                    context.send(format_args!(
+                        "&cFailed to build verbose viewer link: {error}"
+                    ));
+                }
+            }
         }
         "clear" => {
             context.runtime.clear_verbose();
@@ -657,18 +682,52 @@ fn clock(at: i64) -> String {
 }
 
 /// `/stonyperms bulkupdate <scope> <update <field> <value>|delete> [where ...] [--confirm]`
+/// or `/stonyperms bulkupdate confirm <code>`.
 ///
-/// Without `--confirm` the run is a preview: Gate reports the affected counts and nothing is
-/// written. The Paper/Fabric bridge hands out a short-lived code instead of a flag; this console
-/// asks for the same command again with `--confirm`, which keeps the safety property without
-/// server-side pending state.
+/// Without `--confirm` the run is a preview: Gate/local storage reports the affected counts and
+/// caches a short-lived (60s), actor-bound, one-time confirmation code for `bulkupdate confirm <code>`.
 pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
     if !context.allow_write() {
         return;
     }
-    const USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm]";
+    const USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where <field> <==|!=|~~|!~> <pattern>...] [--confirm] | confirm <code>";
 
-    let tokens: Vec<String> = raw.split_whitespace().map(str::to_owned).collect();
+    let tokens = stonyperms_core::command_args::normalize_quoted_args(raw);
+    let actor = context.actor();
+    if tokens
+        .first()
+        .is_some_and(|token| token.eq_ignore_ascii_case("confirm"))
+    {
+        let Some(code) = tokens.get(1) else {
+            context.send("&cUsage: /stonyperms bulkupdate confirm <code>");
+            return;
+        };
+        let request = match context.runtime.take_pending_bulk(&actor, code) {
+            Ok(mut req) => {
+                req.dry_run = false;
+                req
+            }
+            Err(reason) => {
+                context.send(format_args!("&cBulk confirm failed: {reason}"));
+                return;
+            }
+        };
+        match context.runtime.bulk_update(&request, Some(&actor)).await {
+            Ok(response) => {
+                let body = &response.body;
+                let groups = records::number(body, "groupsChanged");
+                let users = records::number(body, "usersChanged");
+                let nodes = records::number(body, "nodesAffected");
+                context.send(format_args!(
+                    "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",
+                    response.revision
+                ));
+            }
+            Err(error) => context.send(format_args!("&cBulk update failed: {error}")),
+        }
+        return;
+    }
+
     let confirm = tokens
         .iter()
         .any(|token| token.eq_ignore_ascii_case("--confirm"));
@@ -769,7 +828,6 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
         constraints,
         dry_run: !confirm,
     };
-    let actor = context.actor();
     match context.runtime.bulk_update(&request, Some(&actor)).await {
         Ok(response) => {
             let body = &response.body;
@@ -777,10 +835,13 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
             let users = records::number(body, "usersChanged");
             let nodes = records::number(body, "nodesAffected");
             if body["dryRun"].as_bool().unwrap_or(!confirm) {
+                let code = context.runtime.store_pending_bulk(&actor, request);
                 context.send(format_args!(
                     "&6Bulk preview&7: &f{groups}&7 groups, &f{users}&7 users, &f{nodes}&7 nodes would change"
                 ));
-                context.send("&7Re-run the same command with &f--confirm &7to apply it.");
+                context.send(format_args!(
+                    "&7Run &f/stonyperms bulkupdate confirm {code} &7within 60s (or re-run with &f--confirm&7) to apply."
+                ));
             } else {
                 context.send(format_args!(
                     "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",

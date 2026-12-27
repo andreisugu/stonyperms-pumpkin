@@ -24,9 +24,9 @@ pub(crate) fn greedy(args: &ConsumedArgs, key: &str) -> String {
     word(args, key)
 }
 
-/// Splits a greedy tail into positional tokens and its trailing contexts.
+/// Splits a greedy tail into positional tokens and its trailing contexts, honouring quotes.
 pub(crate) fn split_contexts(rest: &str) -> (Vec<String>, BTreeMap<String, String>) {
-    let tokens: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
+    let tokens = stonyperms_core::command_args::normalize_quoted_args(rest);
     stonyperms_core::command_args::split_trailing_contexts(&tokens)
 }
 
@@ -158,6 +158,14 @@ mod tests {
         let (positional, contexts) = split_contexts("server=lobby extra");
         assert_eq!(positional, vec!["server=lobby", "extra"]);
         assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn preserves_quoted_tokens_before_trailing_contexts() {
+        let (positional, contexts) = split_contexts(r#""&6[VIP Member] " server=lobby world=hub"#);
+        assert_eq!(positional, vec!["&6[VIP Member] "]);
+        assert_eq!(contexts.get("server").map(String::as_str), Some("lobby"));
+        assert_eq!(contexts.get("world").map(String::as_str), Some("hub"));
     }
 
     #[test]

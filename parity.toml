@@ -509,16 +509,17 @@ evidence = [
 [[claims]]
 id = "bulk-update"
 capability = "Mass update / delete (`/stonyperms bulkupdate`)"
-pumpkin = "Both modes preview by default and write with `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing. The preview is `POST /v1/bulkupdate` with `dryRun: true`, the write the same call with `dryRun: false`"
-siblings = "`bulkupdate` previews with `dryRun: true`, then applies the same call with `dryRun: false`, and offers a clickable 60s `confirm <code>` over it plus the same `--confirm` flag"
+pumpkin = "Both modes preview by default (issuing a 60s actor-bound one-time `confirm <code>` token) and write via `bulkupdate confirm <code>` or `--confirm`; standalone applies the same scopes, actions, fields, `where` operators, and counts, and a preview writes nothing. The preview is `POST /v1/bulkupdate` with `dryRun: true`, the write the same call with `dryRun: false`"
+siblings = "`bulkupdate` previews with `dryRun: true`, then applies the same call with `dryRun: false`, and offers a 60s `confirm <code>` over it plus the same `--confirm` flag"
 status = "parity"
 assessment = "Yes"
-note = "— the same preview/write pair on both sides; the code is a console convenience wrapped around the two calls, not a different contract"
+note = "— full preview + actor-bound 60s `confirm <code>` + `--confirm` parity across both modes"
 evidence = [
     "file:crates/stonyperms-core/src/local/backend.rs",
     "test:bulk_dry_run_reports_counts_without_mutating",
     "test:bulk_update_posts_the_request_and_dry_run_flag",
     "test:standalone_bulk_update_reports_the_gate_shape",
+    "test:pending_bulk_codes_are_actor_bound_one_time_and_capped",
 ]
 
 [[claims]]
@@ -539,14 +540,15 @@ evidence = [
 [[claims]]
 id = "verbose"
 capability = "Verbose (`/stonyperms verbose`)"
-pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `show [n]`, `clear`, rendered with source and contexts"
-siblings = "Gate-side recording plus the web viewer"
-status = "partial"
-assessment = "Partial, and the upload half is impossible"
-note = "— Gate's `POST /v1/verbose/sessions` accepts only `{actor, commandAlias}` and publishes `engine.StopVerboseRecording()`, its own in-process recording (`api/web.go:212`, `engine/engine.go:202`); it has no endpoint that accepts records from a client, so this adapter cannot push its ring buffer there. What remains genuinely different is the web viewer, which needs a browser and a server neither of which a WASI plugin provides"
+pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `paste` (stops recording and emits a portable StonyPermsWeb `/verbose#data=sp1_...` viewer link), `show [n]`, `clear`, rendered with source and contexts"
+siblings = "Gate/Velocity recording plus the StonyPermsWeb verbose viewer"
+status = "parity"
+assessment = "Yes"
+note = "— `verbose paste` stops recording and encodes the recorded checks into the same portable `sp1_` `/verbose#data=` URL that StonyPermsWeb opens in any browser, without needing a live HTTP server inside the WASI plugin"
 evidence = [
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "file:crates/stonyperms-pumpkin/src/commands/admin.rs",
+    "test:verbose_paste_stops_recording_and_builds_portable_link",
 ]
 
 [[claims]]
@@ -852,8 +854,9 @@ evidence = [
 id = "command-contract"
 label = "Command contract"
 body = '''
-`/stonyperms` is the only name registered, `/sp` is never
-claimed, and the admin node is `stonyperms-pumpkin:admin`.
+`/stonyperms` is always registered; `/sp` is registered as an alias
+in standalone mode (and left to Gate in bridge mode), and the admin
+node is `stonyperms-pumpkin:admin`.
 '''
 evidence = [
     "file:crates/stonyperms-pumpkin/src/lib.rs",

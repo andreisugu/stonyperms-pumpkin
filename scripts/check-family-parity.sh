@@ -139,6 +139,14 @@ cmp -s "$GATE_DIR/scripts/generate-release-notes.sh" "$JAVA_DIR/scripts/generate
     fail "scripts/generate-release-notes.sh differs between stonyperms-gate and stonyperms-java"
 cmp -s "$GATE_DIR/scripts/generate-release-notes.sh" "$PUMPKIN_DIR/scripts/generate-release-notes.sh" ||
     fail "scripts/generate-release-notes.sh differs between stonyperms-gate and stonyperms-pumpkin"
+cmp -s "$GATE_DIR/scripts/git-version.sh" "$JAVA_DIR/scripts/git-version.sh" ||
+    fail "scripts/git-version.sh differs between stonyperms-gate and stonyperms-java"
+cmp -s "$GATE_DIR/scripts/git-version.sh" "$PUMPKIN_DIR/scripts/git-version.sh" ||
+    fail "scripts/git-version.sh differs between stonyperms-gate and stonyperms-pumpkin"
+cmp -s "$GATE_DIR/scripts/check-release-parity.sh" "$JAVA_DIR/scripts/check-release-parity.sh" ||
+    fail "scripts/check-release-parity.sh differs between stonyperms-gate and stonyperms-java"
+cmp -s "$GATE_DIR/scripts/check-release-parity.sh" "$PUMPKIN_DIR/scripts/check-release-parity.sh" ||
+    fail "scripts/check-release-parity.sh differs between stonyperms-gate and stonyperms-pumpkin"
 printf '  AGENTS.md, docs/updater-playbook.md & shared scripts: OK\n'
 
 printf '=== 5. Upstream watcher unit tests & shellcheck ===\n'
@@ -182,6 +190,10 @@ app_js = open(os.path.join(gate_dir, "web", "app.js"), encoding="utf-8").read()
 wiki_js = open(os.path.join(gate_dir, "web", "wiki-data.js"), encoding="utf-8").read()
 if "YAML/JSON storage" in app_js or "YAML/JSON storage" in index_html:
     errors.append("web/ claims 'YAML/JSON storage', but StonyPerms has no YAML storage backend (JSON/SQLite/MySQL/PostgreSQL only)")
+if '"duration":"30d"' in wiki_js:
+    errors.append("web/wiki-data.js contains broken curl payload \"duration\":\"30d\" (must use durationSeconds)")
+if "Pumpkin always registers" in wiki_js:
+    errors.append("web/wiki-data.js falsely claims 'Pumpkin always registers' /stonyperms only")
 if "not a committed roadmap item" not in wiki_js:
     errors.append("web/wiki-data.js Supported Versions Policy must state legacy backports are not a committed roadmap item")
 if "No backports to Minecraft" in wiki_js:

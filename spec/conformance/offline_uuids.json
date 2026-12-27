@@ -1,0 +1,21 @@
+{
+  "algorithm": "MD5(\"OfflinePlayer:\" + exactCaseName), RFC 4122 UUIDv3 version/variant bits, no namespace prefix",
+  "vectors": [
+    {
+      "name": "Steve",
+      "uuid": "5627dd98-e6be-3c21-b8a8-e92344183641"
+    },
+    {
+      "name": "steve",
+      "uuid": "53909932-f794-33c0-9329-948045a4c1ce"
+    },
+    {
+      "name": "Alex",
+      "uuid": "36532b5e-c442-3dbb-a24c-c7e55d0f979a"
+    },
+    {
+      "name": "Üser",
+      "uuid": "9046d235-94c1-3567-b551-4d755c157e8a"
+    }
+  ]
+}

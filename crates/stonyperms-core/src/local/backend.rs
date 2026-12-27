@@ -1721,6 +1721,69 @@ impl<S: LocalStorage> LocalBackend<S> {
         if self.group_by_name(&name).is_none() {
             return Err(group_not_found());
         }
+
+        let engine = self.engine();
+        let data = engine.data();
+        let mut other_groups = Vec::new();
+        for group in data.groups.values() {
+            if group.name.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            if group
+                .parents
+                .iter()
+                .any(|parent| parent.group.eq_ignore_ascii_case(&name))
+            {
+                let mut copy = group.clone();
+                copy.parents
+                    .retain(|parent| !parent.group.eq_ignore_ascii_case(&name));
+                other_groups.push(copy);
+            }
+        }
+        let mut tracks = Vec::new();
+        for track in data.tracks.values() {
+            if track
+                .groups
+                .iter()
+                .any(|group| group.eq_ignore_ascii_case(&name))
+            {
+                let mut copy = track.clone();
+                copy.groups
+                    .retain(|group| !group.eq_ignore_ascii_case(&name));
+                tracks.push(copy);
+            }
+        }
+        let mut users = Vec::new();
+        for user in data.users.values() {
+            let primary_match = user.primary_group.eq_ignore_ascii_case(&name);
+            let parent_match = user
+                .parents
+                .iter()
+                .any(|parent| parent.group.eq_ignore_ascii_case(&name));
+            if !primary_match && !parent_match {
+                continue;
+            }
+            let mut copy = user.clone();
+            if primary_match {
+                copy.primary_group.clone_from(&default_group);
+            }
+            if parent_match {
+                copy.parents
+                    .retain(|parent| !parent.group.eq_ignore_ascii_case(&name));
+            }
+            users.push(copy);
+        }
+        drop(engine);
+
+        for group in &other_groups {
+            self.storage.save_group(group)?;
+        }
+        for track in &tracks {
+            self.storage.save_track(track)?;
+        }
+        for user in &users {
+            self.storage.save_user(user)?;
+        }
         self.storage.delete_group(&name)?;
         self.append_entry(&actor, "group", &name, &format!("Deleted group {name}"))?;
         self.reload_engine()?;
@@ -2694,13 +2757,15 @@ impl<S: LocalStorage> LocalBackend<S> {
             None => return Err(user_not_found()),
         };
 
+        let now = now_unix();
         let mut current = String::new();
         for group in &track.groups {
             let on_group = user.primary_group.eq_ignore_ascii_case(group)
-                || user
-                    .parents
-                    .iter()
-                    .any(|parent| parent.group.eq_ignore_ascii_case(group));
+                || user.parents.iter().any(|parent| {
+                    parent.contexts.is_empty()
+                        && parent.group.eq_ignore_ascii_case(group)
+                        && (parent.expiry <= 0 || parent.expiry > now)
+                });
             if on_group {
                 current = group.clone();
             }
@@ -2745,7 +2810,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                         has_permanent = true;
                         break;
                     }
-                    if parent.expiry > preserved_expiry {
+                    if parent.expiry > now && parent.expiry > preserved_expiry {
                         preserved_expiry = parent.expiry;
                     }
                 }
@@ -2763,7 +2828,7 @@ impl<S: LocalStorage> LocalBackend<S> {
                 contexts: BTreeMap::new(),
             },
             ParentMode::Add,
-            now_unix(),
+            now,
         )?;
         user.primary_group = next.clone();
 
@@ -3324,6 +3389,55 @@ fn same_contexts(left: &BTreeMap<String, String>, right: &BTreeMap<String, Strin
                 .get(key)
                 .is_some_and(|candidate| candidate.eq_ignore_ascii_case(value))
         })
+}
+
+/// Applies a temporary node write using `modifier` (`replace`, `accumulate`, or `deny`) at `now`.
+pub fn apply_temp_node_modifier(
+    nodes: &mut Vec<Node>,
+    node: Node,
+    modifier: &str,
+    now: i64,
+) -> Result<()> {
+    let modifier = TempModifier::parse(modifier);
+    push_node(nodes, node, modifier, now)
+}
+
+/// Applies a temporary parent write using `modifier` (`replace`, `accumulate`, or `deny`) at `now`.
+pub fn apply_temp_parent_modifier(
+    parents: &mut Vec<Inheritance>,
+    parent: Inheritance,
+    modifier: &str,
+    now: i64,
+) -> Result<()> {
+    let mode = match TempModifier::parse(modifier) {
+        TempModifier::Accumulate => ParentMode::Accumulate,
+        TempModifier::Deny => ParentMode::Deny,
+        TempModifier::Replace => ParentMode::Replace,
+    };
+    push_parent(parents, parent, mode, now)
+}
+
+/// Applies a temporary affix write using `modifier` (`replace`, `accumulate`, or `deny`) at `now`.
+pub fn apply_temp_affix_modifier(
+    affixes: &mut Vec<Affix>,
+    affix: Affix,
+    modifier: &str,
+    now: i64,
+) -> Result<()> {
+    let modifier = TempModifier::parse(modifier);
+    push_affix(affixes, affix, false, modifier, now)
+}
+
+/// Applies a temporary metadata write using `modifier` (`replace`, `accumulate`, or `deny`) at `now`.
+pub fn apply_temp_meta_modifier(
+    meta: &mut BTreeMap<String, String>,
+    entries: &mut Vec<MetaEntry>,
+    entry: &MetaEntry,
+    modifier: &str,
+    now: i64,
+) -> Result<()> {
+    let modifier = TempModifier::parse(modifier);
+    set_meta_entry(meta, entries, entry, modifier, now)
 }
 
 /// Inserts a node, replacing a matching key and context set in place.
@@ -4831,7 +4945,7 @@ fn matches_search(query: &str, group_query: &Option<String>, group: &str, key: &
         Some(wanted) => group.eq_ignore_ascii_case(wanted),
         None => {
             let key = key.to_ascii_lowercase();
-            key == query || key.contains(query)
+            key == query || wildcard_or_contains(&key, query)
         }
     }
 }

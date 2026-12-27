@@ -379,3 +379,53 @@ fn every_eval_case_matches_the_bridge_resolver() {
         failures.join("\n")
     );
 }
+
+#[derive(Debug, Deserialize)]
+struct OfflineUuidFile {
+    vectors: Vec<OfflineUuidVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OfflineUuidVector {
+    name: String,
+    uuid: String,
+}
+
+#[test]
+fn every_offline_uuid_vector_matches_vanilla_spec() {
+    let path = conformance_dir().join("offline_uuids.json");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let doc: OfflineUuidFile = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    assert!(
+        !doc.vectors.is_empty(),
+        "offline_uuids.json must contain vectors"
+    );
+
+    let mut seen = BTreeMap::new();
+    for vector in &doc.vectors {
+        let got = stonyperms_core::local::offline_player_uuid(&vector.name);
+        assert_eq!(
+            got.to_string(),
+            vector.uuid,
+            "offline UUID mismatch for {:?}",
+            vector.name
+        );
+        assert_eq!(
+            got.get_version_num(),
+            3,
+            "offline UUID version for {:?}",
+            vector.name
+        );
+        assert_eq!(
+            got.get_variant(),
+            uuid::Variant::RFC4122,
+            "offline UUID variant for {:?}",
+            vector.name
+        );
+        if let Some(prev) = seen.insert(got.to_string(), vector.name.clone()) {
+            panic!("{prev:?} and {:?} collided on UUID {got}", vector.name);
+        }
+    }
+}

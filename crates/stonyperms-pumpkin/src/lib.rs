@@ -214,11 +214,12 @@ impl Plugin for StonyPermsPlugin {
             });
         }
 
-        // One non-authoritative push widens StonyPermsWeb's autocomplete and tree viewer with the
-        // nodes and contexts this backend answers. It is deliberately not on the refresh path.
+        // Periodically report this backend's node and context vocabulary so StonyPermsWeb's
+        // autocomplete and tree viewer stay warm (the hub's catalog TTL is 30 minutes).
         if !runtime.is_standalone() {
             let catalog = runtime.clone();
-            scheduler::schedule_delayed_task(TICKS_PER_SECOND, move |_server| {
+            let catalog_period = 15 * 60 * TICKS_PER_SECOND;
+            scheduler::schedule_repeating_task(TICKS_PER_SECOND, catalog_period, move |_server| {
                 let catalog = catalog.clone();
                 async move {
                     if let Err(error) = catalog.report_catalog().await {

@@ -177,5 +177,31 @@
     }
   ],
   "userUuid": "550e8400-e29b-41d4-a716-446655440000",
-  "username": "InterOper"
+  "username": "InterOper",
+  "evalEdgeCases": [
+    {
+      "name": "regex_case_preservation",
+      "permission": "arena.alpha.join",
+      "expected": "true",
+      "source": "group:case_lock:wildcard (r=^arena\\.\\D+\\.join$)"
+    },
+    {
+      "name": "regex_case_preservation_rejects_digits",
+      "permission": "arena.123.join",
+      "expected": "undefined",
+      "source": "default (undefined)"
+    },
+    {
+      "name": "bare_star_suffix_is_not_wildcard",
+      "permission": "viptrain",
+      "expected": "undefined",
+      "source": "default (undefined)"
+    },
+    {
+      "name": "empty_regex_never_matches_literal",
+      "permission": "r=",
+      "expected": "undefined",
+      "source": "default (undefined)"
+    }
+  ]
 }

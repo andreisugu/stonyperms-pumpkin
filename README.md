@@ -56,9 +56,9 @@ Get StonyPerms running on **PumpkinMC `0.3.1+`** in 3 steps:
    allowed_permissions = ["http.outbound", "fs.read.data", "fs.write.data"]
    ```
 3. **Start Pumpkin & verify**
-   First boot creates `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` in **`standalone`** mode (local JSON storage) — ready right away. Look for `StonyPerms Pumpkin adapter loaded` in the logs and run `/stonyperms status` in console.
-   *(Note: Pumpkin always uses `/stonyperms`, never `/sp`. Operators at permission level 3–4 have automatic admin access.)*
-- **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `[bridge].url`, and `[bridge].token_file` (pointing to your hub's read token, or set env var `STONYPERMS_TOKEN`), and restart.
+   First boot creates `<pumpkin>/plugins/data/stonyperms-pumpkin/config.toml` in **`standalone`** mode (local JSON storage) — ready right away. Look for `StonyPerms Pumpkin adapter loaded` in the logs and run `/stonyperms status` (or `/sp status`) in console.
+   *(Note: Standalone mode registers both `/stonyperms` and `/sp`; bridge mode registers `/stonyperms` only so Gate keeps `/sp`. Operators at permission level 3–4 have automatic admin access.)*
+- **Connecting to Gate or Velocity?** In `config.toml`, change `mode = "bridge"`, set `server_name`, `[api].base_url`, and `[api].token_file` (pointing to your hub's read token, or set env var `STONYPERMS_TOKEN`), and restart.
 
 > Looking for **Gate**, **Velocity**, **Paper / Folia**, **Fabric / Quilt**, or **NeoForge**? See [`stonyperms-gate` Quick Start](https://github.com/andreisugu/stonyperms-gate#-quick-start) or [`stonyperms-java` Quick Start](https://github.com/andreisugu/stonyperms-java#-quick-start).
 
@@ -246,7 +246,7 @@ for mutating subcommands:
 /stonyperms reload [remote] | sync | networksync       cache or Gate reload
 /stonyperms search <query> [page]                      matching nodes and parents
 /stonyperms bulkupdate <scope> <update|delete> ...     mass edit, preview by default
-/stonyperms verbose [record|stop|show]                 why a node resolved the way it did
+/stonyperms verbose [record|stop|paste|show]           why a node resolved the way it did
 /stonyperms export [name] | import <name> [--replace]  Gate-format backup and restore
 /stonyperms log [limit] [targetType=|target=|actor=]   audit trail
 /stonyperms editor | tree [root] | applyedits <code|file <name>>   StonyPermsWeb sessions (live or portable)

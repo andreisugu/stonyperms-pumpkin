@@ -44,7 +44,7 @@ questions from snapshots that Gate has already evaluated.
 |    POST /v1/check                (authoritative, uncached)       |
 |    GET  /v1/health, GET /v1/revision                             |
 |    write tier: /v1/users, /v1/groups, /v1/tracks, ...            |
-|    SSE: GET /v1/events           (parser ready, not scheduled)   |
+|    SSE: GET /v1/events           (bounded poll when sse_enabled) |
 +-----------------------------------------------------------------+
 ```
 
@@ -61,11 +61,9 @@ runs on the host with an in-memory transport.
    bridge mode, or `local::JsonStorage` plus `LocalEngine` under
    `[standalone] storage_dir` in standalone mode.
 5. The `stonyperms-pumpkin:admin` node is registered (default: operator level 3).
-6. The `/stonyperms` command tree is registered against that node.
-7. Two event handlers are registered: `PlayerPermissionCheckEvent` (priority
-   `High`, result-modifying) and `PlayerJoinEvent` (priority `Normal`).
-8. A repeating task refreshes every online player: first run after 100 ticks
-   (5s), then every 600 ticks (30s).
+6. The `/stonyperms` command tree is registered against that node (plus `/sp` as an alias in standalone mode).
+7. Event handlers are registered (`PlayerPermissionCheckEvent`, `PlayerJoinEvent`, `PlayerChatEvent`, `PlayerChangeWorldEvent`, and `PlayerLeaveEvent`).
+8. Repeating tasks refresh online players (every `bridge.refresh_seconds`, min 5s), optionally poll `/v1/events` when `api.sse_enabled = true`, and re-report `POST /v1/backends/catalog` every 15 minutes in bridge mode.
 
 ## Request and permission flow
 
@@ -93,13 +91,16 @@ SnapshotCache.lookup(uuid, cache_key(contexts))
         |                 Tri::True/False --+--> set permission_result
         |                 Tri::Undefined ------> leave the event untouched
         |
-        +- Missing / stale rejected --------> leave the event untouched
+        +- Missing / stale rejected --------> if bridge.fail_closed: set false (bridge:unavailable);
+                                              else leave the event untouched
 ```
 
 Two rules matter operationally:
 
-- **Only defined nodes are overridden.** `Undefined` and cache misses fall
-  through to Pumpkin's own defaults, so the adapter never invents a denial.
+- **Fail-closed on cache miss by default.** `Tri::Undefined` from an available
+  snapshot leaves Pumpkin's default intact, while a missing/expired snapshot
+  denies (`false` from `bridge:unavailable`) when `bridge.fail_closed = true`
+  (the default), or falls through when `bridge.fail_closed = false`.
 - **Resolution is snapshot-ordered.** Gate has already sorted nodes by source and
   specificity; the resolver preserves that order, filters expired and
   context-mismatched nodes, and takes the first match per source. It does not
@@ -125,8 +126,8 @@ sorted `key=value` pairs joined with `&` (for example `server=lobby&world=hub`).
   `Stale` is served only when `use_stale_on_error = true`.
 - `invalidate_user` and `invalidate_all` exist on the runtime but no command calls
   them yet; invalidation currently happens through refresh cycles.
-- There is no LRU bound. The cache holds one entry per online player per distinct
-  context set and is not evicted except by revision replacement.
+- The cache is bounded to 4,096 entries (dropping expired entries first and then
+  the oldest entries by fetch time) and cleans up entries when players leave.
 
 ## Refresh flow
 

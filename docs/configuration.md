@@ -31,7 +31,7 @@ Behaviour worth knowing before reading the tables:
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `base_url` | string | `"http://127.0.0.1:8737"` | Gate API root. Must start with `http://` or `https://`. A trailing `/` is stripped. |
-| `token` | string | `""` | Inline read-tier bearer token. Highest precedence, lowest hygiene. |
+| `token` | string | `""` | Inline read-tier bearer token. Lowest precedence (after env and `token_file`), lowest hygiene. |
 | `token_file` | string | `""` | Path to a single-line read-token file. Relative paths resolve against the config file's directory. Trailing whitespace/CRLF is trimmed. |
 | `write_enabled` | bool | `false` | Bridge mode only: unlocks the write tier in the API client. Requires a distinct write token; every mutating `/stonyperms` subcommand needs it. Standalone mode ignores this key and writes directly to the local store. |
 | `write_token` | string | `""` | Inline write-tier token. Must differ from the read token. |
@@ -165,7 +165,7 @@ Tests for it run on the host: `cargo test --workspace --features sqlite`.
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `enabled` | bool | `false` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
-| `format` | string | `"{prefix}{name}{suffix}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
+| `format` | string | `"{prefix}{name}{suffix}&r&7: &f{message}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
 | `display` | bool | `false` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
 | `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to `server` and `world`. |
 
@@ -322,7 +322,7 @@ default_actor = "pumpkin"
 
 [chat]
 enabled = false
-format = "{prefix}{name}{suffix}"
+format = "{prefix}{name}{suffix}&r&7: &f{message}"
 display = false
 
 [chat.contexts]

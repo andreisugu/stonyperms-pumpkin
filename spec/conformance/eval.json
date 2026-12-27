@@ -247,6 +247,24 @@
           "value": true
         }
       ]
+    },
+    {
+      "name": "case_lock",
+      "weight": 5,
+      "nodes": [
+        {
+          "key": "r=^arena\\.\\D+\\.join$",
+          "value": true
+        },
+        {
+          "key": "vip*",
+          "value": true
+        },
+        {
+          "key": "r=",
+          "value": true
+        }
+      ]
     }
   ],
   "cases": [
@@ -1076,6 +1094,48 @@
       },
       "expectedPrefix": "[&b[User]|&a[VIP] |&7[Member] ]",
       "expectedSuffix": " &a*  &7[M]"
+    },
+    {
+      "name": "regex_case_preservation_and_dot_wildcard_rules",
+      "user": {
+        "uuid": "55555555-5555-5555-5555-555555555555",
+        "username": "CaseTester",
+        "primaryGroup": "case_lock",
+        "parents": [
+          {
+            "group": "case_lock"
+          }
+        ]
+      },
+      "contexts": {},
+      "now": 1700000000,
+      "checks": [
+        {
+          "permission": "arena.alpha.join",
+          "expected": "true",
+          "source": "group:case_lock:wildcard (r=^arena\\.\\D+\\.join$)"
+        },
+        {
+          "permission": "arena.123.join",
+          "expected": "undefined",
+          "source": "default (undefined)"
+        },
+        {
+          "permission": "viptrain",
+          "expected": "undefined",
+          "source": "default (undefined)"
+        },
+        {
+          "permission": "vip",
+          "expected": "undefined",
+          "source": "default (undefined)"
+        },
+        {
+          "permission": "r=",
+          "expected": "undefined",
+          "source": "default (undefined)"
+        }
+      ]
     },
     {
       "name": "nil_user_evaluates_undefined",
