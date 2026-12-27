@@ -177,6 +177,12 @@ jobs:
           [[ -n "$subject" ]] || subject='(no commit subject available)'
           subject=${subject//|/\\|}
 
+          ./scripts/generate-release-notes.sh "$TAG" "$previous_tag" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > market-release-notes.md
+          if [[ -n "$previous_tag" ]]; then
+            printf '\n**Full changelog**: %s/%s/compare/%s...%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous_tag" "$TAG" >> market-release-notes.md
+          fi
+
           {
             ./scripts/generate-release-notes.sh "$TAG" "$previous_tag" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
@@ -277,6 +283,6 @@ jobs:
           version: ${{ env.VERSION }}
           wasm-file: dist/stonyperms-pumpkin-${{ env.VERSION }}.wasm
           track: stable
-          release-notes-file: body.md
+          release-notes-file: market-release-notes.md
           metadata-file: market-metadata.json
           api-token: ${{ secrets.PUMPKIN_MARKET_TOKEN }}
