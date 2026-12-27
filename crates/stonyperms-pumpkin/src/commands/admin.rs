@@ -14,31 +14,753 @@ use super::{Ctx, format, records};
 /// Nodes this adapter answers, offered to StonyPermsWeb as editor vocabulary.
 const PLUGIN_PERMISSIONS: [&str; 1] = ["stonyperms-pumpkin:admin"];
 
-/// Help lines shown by `/stonyperms` and `/stonyperms help`.
-const HELP: &[&str] = &[
-    "&6StonyPerms &7(Pumpkin) &8- &f/stonyperms <subcommand>",
-    "&7info&8, &7status &8- &fconnection, revision, cache size, refresh age",
-    "&7sync&8, &7networksync&8, &7reload&8, &7reloadconfig &8- &frefresh caches or reload storage",
-    "&7check &8<&fplayer&8> <&fpermission&8> &8- &fauthoritative single check",
-    "&7search &8<&fquery&8> [&fpage&8] &8- &ffind matching permission nodes",
-    "&7creategroup &8<&fname&8> [&fweight&8] [&fdisplay&8] &8| &7deletegroup &8<&fname&8> &8| &7listgroups",
-    "&7createtrack &8<&fname&8> &8| &7deletetrack &8<&fname&8> &8| &7listtracks",
-    "&7user &8<&fplayer&8> &8- &finfo|permission|parent|meta|promote|demote|showtracks|clone|clear|editor",
-    "&7group &8<&fname&8> &8- &finfo|listmembers|showtracks|setweight|setdisplayname|rename|clone|clear|permission|parent|meta|editor",
-    "&7track &8<&fname&8> &8- &finfo|append|insert|remove|clear|rename|clone|editor",
-    "&7log &8<&frecent|search|userhistory|grouphistory|trackhistory|notify&8> ...",
-    "&7editor &8[&ffilter&8] &8| &7applyedits &8<&fcode|file <name>&8> &8- &fStonyPermsWeb live or portable session",
-    "&7tree &8[&froot&8] [&fplayer&8] &8- &fopen the permission tree viewer",
-    "&7bulkupdate &8<&fall|users|groups&8> <&fupdate <field> <value>|delete&8> [&fwhere ...&8] [&f--confirm&8]",
-    "&7verbose &8<&fon|off|record|paste|show|clear&8> &8- &fwhy a node resolved the way it did",
-    "&7export &8[&fname&8] &8| &7import &8[&fluckperms&8] <&fname&8> [&f--replace&8] &8- &fbackup, restore, or LuckPerms import",
-    "&7Duration tokens&8: &f30d&8, &f12h&8, &f30d12h&8, &fpermanent &8| &7Contexts&8: &fkey=value",
-];
+/// Command prefix used in help text and click commands, matching the crate's usage lines.
+const BASE: &str = "stonyperms";
 
-pub(crate) fn help(context: &Ctx<'_>) {
-    for line in HELP {
-        context.send(line);
+/// Number of numbered help pages (`1`..`4`).
+const HELP_PAGES: usize = 4;
+
+/// One resolved help destination: one of the four numbered pages or one of the five named topics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HelpTopic {
+    /// Page 1 — general overview and diagnostics.
+    General,
+    /// Page 2 — user commands.
+    User,
+    /// Page 3 — group commands.
+    Group,
+    /// Page 4 — track commands.
+    Track,
+    /// Meta keys and stacked affixes.
+    Meta,
+    /// Bulk update / delete workflow.
+    BulkUpdate,
+    /// Web editor, applyedits, and the tree viewer.
+    Editor,
+    /// Audit log commands.
+    Log,
+    /// Duration tokens, temp modifiers, and context rules.
+    Contexts,
+}
+
+impl HelpTopic {
+    /// The canonical name used in `help <topic>` and the topic strip.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::User => "user",
+            Self::Group => "group",
+            Self::Track => "track",
+            Self::Meta => "meta",
+            Self::BulkUpdate => "bulkupdate",
+            Self::Editor => "editor",
+            Self::Log => "log",
+            Self::Contexts => "contexts",
+        }
     }
+
+    /// The numeric page (1..=4) when this topic is one of the four paged pages.
+    pub(crate) const fn page(self) -> Option<usize> {
+        match self {
+            Self::General => Some(1),
+            Self::User => Some(2),
+            Self::Group => Some(3),
+            Self::Track => Some(4),
+            Self::Meta | Self::BulkUpdate | Self::Editor | Self::Log | Self::Contexts => None,
+        }
+    }
+
+    /// The page title shown in the help header.
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::User => "User",
+            Self::Group => "Group",
+            Self::Track => "Track",
+            Self::Meta => "Meta & Affixes",
+            Self::BulkUpdate => "Bulk Update",
+            Self::Editor => "Web Editor & Tools",
+            Self::Log => "Audit Log",
+            Self::Contexts => "Contexts & Durations",
+        }
+    }
+}
+
+/// Resolves raw help input — a page number, a topic name, or an alias — to a topic.
+///
+/// Empty input lands on page 1 (`general`). Returns `None` for unknown input so the caller can
+/// answer with an error plus the `[Help Index]` chip.
+pub(crate) fn resolve_help_topic(raw: &str) -> Option<HelpTopic> {
+    let key = raw.trim().to_ascii_lowercase();
+    Some(match key.as_str() {
+        "" | "1" | "general" | "gen" | "overview" => HelpTopic::General,
+        "2" | "user" | "users" | "u" => HelpTopic::User,
+        "3" | "group" | "groups" | "g" => HelpTopic::Group,
+        "4" | "track" | "tracks" | "t" => HelpTopic::Track,
+        "meta" | "affix" | "affixes" | "prefix" | "suffix" | "m" => HelpTopic::Meta,
+        "bulkupdate" | "bulk" | "bu" => HelpTopic::BulkUpdate,
+        "editor" | "ed" | "web" | "applyedits" | "tree" => HelpTopic::Editor,
+        "log" | "logs" | "history" | "audit" => HelpTopic::Log,
+        "contexts" | "context" | "ctx" | "duration" | "temp" => HelpTopic::Contexts,
+        _ => return None,
+    })
+}
+
+/// `/stonyperms help [topic]` — the unified 4-page / 9-topic rich help system.
+pub(crate) fn help(context: &Ctx<'_>, raw_topic: &str) {
+    match resolve_help_topic(raw_topic) {
+        Some(topic) => render_help(context, topic),
+        None => unknown_help_topic(context, raw_topic),
+    }
+}
+
+/// Renders one help topic: header, command entries, topic strip, and (for pages) pagination.
+fn render_help(context: &Ctx<'_>, topic: HelpTopic) {
+    // Pages 1-4 show their position in the header, matching the pagination footer; named
+    // topics have no page number and keep the plain header.
+    let page_suffix = topic
+        .page()
+        .map_or(String::new(), |page| format!(" (Page {page}/{HELP_PAGES})"));
+    if context.sender.is_player() {
+        context.send(format_args!(
+            "&6&l=== StonyPerms Help: {}{page_suffix} ===",
+            topic.title()
+        ));
+    } else {
+        context.send(format_args!(
+            "=== StonyPerms Help: {}{page_suffix} ===",
+            topic.title()
+        ));
+    }
+    match topic {
+        HelpTopic::General => help_general(context),
+        HelpTopic::User => help_user(context),
+        HelpTopic::Group => help_group(context),
+        HelpTopic::Track => help_track(context),
+        HelpTopic::Meta => help_meta(context),
+        HelpTopic::BulkUpdate => help_bulkupdate(context),
+        HelpTopic::Editor => help_editor(context),
+        HelpTopic::Log => help_log(context),
+        HelpTopic::Contexts => help_contexts(context),
+    }
+    context.send_button_row(&format::topic_strip_plan(
+        context.sender.is_player(),
+        BASE,
+        topic.name(),
+    ));
+    if let Some(page) = topic.page() {
+        context.send_pagination(&format!("{BASE} help"), page, HELP_PAGES);
+    }
+}
+
+/// Answers an unknown help topic with the error, the valid topic list, and the index chip.
+fn unknown_help_topic(context: &Ctx<'_>, raw: &str) {
+    // List only the named topics; the four numbered pages are summarised as a range so the
+    // error does not read like `1, 2, 3, 4, general, ...`.
+    let named: Vec<&str> = super::HELP_TOPICS
+        .iter()
+        .copied()
+        .filter(|topic| !topic.chars().all(|character| character.is_ascii_digit()))
+        .collect();
+    let error = format!(
+        "&cUnknown help topic '{raw}'. Pages 1-{} or topics: {}.",
+        HELP_PAGES,
+        named.join(", ")
+    );
+    context.send_error_with_hint(&error, "", &[]);
+}
+
+/// Page 1 — general overview, diagnostics, and storage tools.
+fn help_general(context: &Ctx<'_>) {
+    context.send_command_line(
+        "/stonyperms info",
+        "/stonyperms info",
+        "Connection, revision, cache size, and refresh age",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms sync",
+        "/stonyperms sync",
+        "Hot-reload permissions data and rebuild caches",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms reload [remote]",
+        "/stonyperms reload",
+        "Reload storage (`remote` pings Gate in bridge mode)",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms check <player> <permission>",
+        "/stonyperms check ",
+        "Authoritative single permission check",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms search <query> [page]",
+        "/stonyperms search ",
+        "Find matching permission nodes",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms verbose <record|stop|paste|show|clear>",
+        "/stonyperms verbose ",
+        "Record and inspect permission decisions",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms editor [filter]",
+        "/stonyperms editor",
+        "Open the StonyPermsWeb editor",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms applyedits <code|file <name>>",
+        "/stonyperms applyedits ",
+        "Apply saved web edits or a .spedit file",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms tree [root] [player]",
+        "/stonyperms tree",
+        "Open the permission tree viewer",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms creategroup <name> [weight] [display]",
+        "/stonyperms creategroup ",
+        "Create a permission group",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms listgroups",
+        "/stonyperms listgroups",
+        "List all groups ordered by weight",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms export [name]",
+        "/stonyperms export ",
+        "Export the store to a backup bundle",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms import [luckperms] <name> [--replace]",
+        "/stonyperms import ",
+        "Import a backup bundle or LuckPerms export",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms createtrack <name> [groups...]",
+        "/stonyperms createtrack ",
+        "Create a promotion track",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms listtracks",
+        "/stonyperms listtracks",
+        "List all promotion tracks",
+        true,
+    );
+}
+
+/// Page 2 — user commands.
+fn help_user(context: &Ctx<'_>) {
+    let line = |context: &Ctx<'_>, display: &str, description: &str| {
+        context.send_command_line(display, "/stonyperms user ", description, false);
+    };
+    line(
+        context,
+        "/stonyperms user <player> info",
+        "UUID, primary group, parents, and nodes",
+    );
+    line(
+        context,
+        "/stonyperms user <player> permission set <node> [true|false] [duration] [contexts...]",
+        "Set a permission node",
+    );
+    line(
+        context,
+        "/stonyperms user <player> permission unset <node> [contexts...]",
+        "Remove a direct node",
+    );
+    line(
+        context,
+        "/stonyperms user <player> permission settemp <node> [value] <duration> [modifier] [contexts...]",
+        "Set a temporary permission",
+    );
+    line(
+        context,
+        "/stonyperms user <player> permission info [page]",
+        "List direct permission nodes",
+    );
+    line(
+        context,
+        "/stonyperms user <player> parent add <group> [duration] [contexts...]",
+        "Add an inherited parent group",
+    );
+    line(
+        context,
+        "/stonyperms user <player> parent remove <group> [contexts...]",
+        "Remove a parent group",
+    );
+    line(
+        context,
+        "/stonyperms user <player> parent addtemp <group> <duration> [modifier] [contexts...]",
+        "Add a temporary parent",
+    );
+    line(
+        context,
+        "/stonyperms user <player> parent settrack <track> <group> [contexts...]",
+        "Set position on a track",
+    );
+    line(
+        context,
+        "/stonyperms user <player> primarygroup <group>",
+        "Switch the primary group",
+    );
+    line(
+        context,
+        "/stonyperms user <player> meta <info|set|settemp|unset|setprefix|addprefix|...>",
+        "Manage meta keys and stacked affixes",
+    );
+    line(
+        context,
+        "/stonyperms user <player> promote|demote <track>",
+        "Move along a promotion track",
+    );
+    line(
+        context,
+        "/stonyperms user <player> showtracks",
+        "Show position in all tracks",
+    );
+    line(
+        context,
+        "/stonyperms user <player> clone <target>",
+        "Clone user data to another user",
+    );
+    line(
+        context,
+        "/stonyperms user <player> clear [scope]",
+        "Clear permissions, parents, or metadata",
+    );
+    line(
+        context,
+        "/stonyperms user <player> editor",
+        "Open this user in the web editor",
+    );
+}
+
+/// Page 3 — group commands.
+fn help_group(context: &Ctx<'_>) {
+    let line = |context: &Ctx<'_>, display: &str, description: &str| {
+        context.send_command_line(display, "/stonyperms group ", description, false);
+    };
+    line(
+        context,
+        "/stonyperms group list",
+        "List all groups ordered by weight",
+    );
+    line(
+        context,
+        "/stonyperms group <name> info",
+        "Weight, display name, parents, and nodes",
+    );
+    line(
+        context,
+        "/stonyperms group <name> listmembers",
+        "List all members of the group",
+    );
+    line(
+        context,
+        "/stonyperms group <name> create [weight] [display]",
+        "Create a group from this name",
+    );
+    line(
+        context,
+        "/stonyperms group <name> delete",
+        "Delete the group",
+    );
+    line(
+        context,
+        "/stonyperms group <name> setweight <weight>",
+        "Set the group weight priority",
+    );
+    line(
+        context,
+        "/stonyperms group <name> setdisplayname <name>",
+        "Set the colored display name",
+    );
+    line(
+        context,
+        "/stonyperms group <name> permission set <node> [true|false] [duration] [contexts...]",
+        "Set a group permission",
+    );
+    line(
+        context,
+        "/stonyperms group <name> parent add <group> [contexts...]",
+        "Inherit from a parent group",
+    );
+    line(
+        context,
+        "/stonyperms group <name> meta setprefix <priority> <value>",
+        "Set a stacked group prefix",
+    );
+    line(
+        context,
+        "/stonyperms group <name> rename <newName>",
+        "Rename the group",
+    );
+    line(
+        context,
+        "/stonyperms group <name> clone <newName>",
+        "Clone the group to a new name",
+    );
+    line(
+        context,
+        "/stonyperms group <name> showtracks",
+        "Show tracks containing this group",
+    );
+    line(
+        context,
+        "/stonyperms group <name> clear [scope]",
+        "Clear group nodes, parents, or metadata",
+    );
+    line(
+        context,
+        "/stonyperms group <name> editor",
+        "Open this group in the web editor",
+    );
+}
+
+/// Page 4 — track commands, plus a quick link into the audit log.
+fn help_track(context: &Ctx<'_>) {
+    let line = |context: &Ctx<'_>, display: &str, description: &str| {
+        context.send_command_line(display, "/stonyperms track ", description, false);
+    };
+    line(
+        context,
+        "/stonyperms track list",
+        "List all promotion tracks",
+    );
+    line(
+        context,
+        "/stonyperms track <name> info",
+        "View the progression sequence of groups",
+    );
+    line(
+        context,
+        "/stonyperms track <name> create [groups...]",
+        "Create a track",
+    );
+    line(
+        context,
+        "/stonyperms track <name> delete",
+        "Delete the track",
+    );
+    line(
+        context,
+        "/stonyperms track <name> set <group...>",
+        "Replace the whole group chain",
+    );
+    line(
+        context,
+        "/stonyperms track <name> append <group>",
+        "Append a group to the end",
+    );
+    line(
+        context,
+        "/stonyperms track <name> insert <group> <pos>",
+        "Insert a group at a 1-based position",
+    );
+    line(
+        context,
+        "/stonyperms track <name> remove <group>",
+        "Remove a group from the track",
+    );
+    line(
+        context,
+        "/stonyperms track <name> rename <newName>",
+        "Rename the track",
+    );
+    line(
+        context,
+        "/stonyperms track <name> clone <newName>",
+        "Clone the track to a new name",
+    );
+    line(
+        context,
+        "/stonyperms track <name> clear",
+        "Clear all groups from the track",
+    );
+    line(
+        context,
+        "/stonyperms track <name> editor",
+        "Open this track in the web editor",
+    );
+    context.send_command_line(
+        "/stonyperms log trackhistory <track>",
+        "/stonyperms log trackhistory ",
+        "Audit changes for one track",
+        false,
+    );
+}
+
+/// Topic — meta keys and stacked prefix/suffix affixes.
+fn help_meta(context: &Ctx<'_>) {
+    context.send_command_line(
+        "/stonyperms <user|group> <target> meta info",
+        "/stonyperms user ",
+        "Show meta keys, prefixes, and suffixes",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> meta set <key> <value> [contexts...]",
+        "/stonyperms user ",
+        "Set a meta key",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> meta settemp <key> <value> <duration> [contexts...]",
+        "/stonyperms user ",
+        "Set a temporary meta key",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> meta unset <key> [contexts...]",
+        "/stonyperms user ",
+        "Remove a meta key",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> meta clear [scope]",
+        "/stonyperms user ",
+        "Clear meta, prefixes, or suffixes",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> prefix set <priority> <value> [contexts...]",
+        "/stonyperms user ",
+        "Set a prefix (replaces the entry at that priority)",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> prefix add <priority> <value> [contexts...]",
+        "/stonyperms user ",
+        "Stack a prefix at a priority",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> prefix addtemp <priority> <value> <duration>",
+        "/stonyperms user ",
+        "Stack a temporary prefix",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms <user|group> <target> suffix set <priority> <value> [contexts...]",
+        "/stonyperms user ",
+        "Set a suffix (same rules as prefixes)",
+        false,
+    );
+    context
+        .send("&7Stacking: &fset&7 replaces the entry at that priority; &fadd&7 stacks another.");
+    context.send("&7Groups also answer the &fprefix&7/&fsuffix&7 shorthand directly.");
+    context.send_command_line(
+        "/stonyperms group vip meta settempprefix 100 \"&a[VIP] \" 7d",
+        "/stonyperms group vip meta settempprefix 100 \"&a[VIP] \" 7d",
+        "Example: temporary stacked prefix on a group",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms user Steve prefix addtemp 200 \"&e[EVENT] \" 2h",
+        "/stonyperms user Steve prefix addtemp 200 \"&e[EVENT] \" 2h",
+        "Example: temporary stacked prefix on a user",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms user Steve meta unset rank",
+        "/stonyperms user Steve meta unset rank",
+        "Example: remove one meta key",
+        false,
+    );
+}
+
+/// Topic — the two-step bulk update / delete workflow.
+fn help_bulkupdate(context: &Ctx<'_>) {
+    context.send_command_line(
+        "/stonyperms bulkupdate <all|users|groups> <update <field> <value>|delete> [where ...] [--confirm]",
+        "/stonyperms bulkupdate ",
+        "Mass update or delete matching nodes (preview first)",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms bulkupdate confirm <code>",
+        "/stonyperms bulkupdate confirm ",
+        "Apply a cached preview (codes stay valid for 60s)",
+        false,
+    );
+    context.send("&7Scopes: &fall&8|&fusers&8|&fgroups &7| Actions: &fupdate <permission|server|world> <value>&7, &fdelete");
+    context.send("&7Operators: &f==&8, &f!=&8, &f~~ &8(matches), &f!~ &8(does not match) &7| Constraints: &fwhere&8/&fand &f<field> <op> <pattern>");
+    context.send_command_line(
+        "/stonyperms bulkupdate groups update server survival where server == lobby",
+        "/stonyperms bulkupdate groups update server survival where server == lobby",
+        "Example: update the server field for matching groups",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms bulkupdate all delete where permission ~~ oldplugin.*",
+        "/stonyperms bulkupdate all delete where permission ~~ oldplugin.*",
+        "Example: delete every node matching a pattern",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms bulkupdate users update world hub --confirm",
+        "/stonyperms bulkupdate users update world hub --confirm",
+        "Example: apply immediately without the confirm step",
+        false,
+    );
+}
+
+/// Topic — the web editor, applyedits, and the tree viewer.
+fn help_editor(context: &Ctx<'_>) {
+    context.send_command_line(
+        "/stonyperms editor [filter]",
+        "/stonyperms editor",
+        "Open the StonyPermsWeb editor for everything",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms user <player> editor",
+        "/stonyperms user ",
+        "Open the editor scoped to one user",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms group <name> editor",
+        "/stonyperms group ",
+        "Open the editor scoped to one group",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms track <name> editor",
+        "/stonyperms track ",
+        "Open the editor scoped to one track",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms applyedits <code|file <name>>",
+        "/stonyperms applyedits ",
+        "Apply a portable edit code or a .spedit file",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms tree [root] [player]",
+        "/stonyperms tree",
+        "Open the permission tree viewer",
+        true,
+    );
+    context.send("&7Live sessions save straight to the store; portable &f#data=&7 links export the diff to apply with &fapplyedits&7.");
+    context.send_command_line(
+        "/stonyperms editor",
+        "/stonyperms editor",
+        "Example: open the full web editor",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms applyedits file changes",
+        "/stonyperms applyedits file changes",
+        "Example: apply edits from imports/changes.spedit",
+        false,
+    );
+}
+
+/// Topic — the audit log commands.
+fn help_log(context: &Ctx<'_>) {
+    let line = |context: &Ctx<'_>, display: &str, command: &str, description: &str, run: bool| {
+        context.send_command_line(display, command, description, run);
+    };
+    line(
+        context,
+        "/stonyperms log recent [limit]",
+        "/stonyperms log recent",
+        "Recent administrative actions",
+        true,
+    );
+    line(
+        context,
+        "/stonyperms log search <query> [limit]",
+        "/stonyperms log search ",
+        "Search audit entries",
+        false,
+    );
+    line(
+        context,
+        "/stonyperms log userhistory <user> [limit]",
+        "/stonyperms log userhistory ",
+        "Changes for one user",
+        false,
+    );
+    line(
+        context,
+        "/stonyperms log grouphistory <group> [limit]",
+        "/stonyperms log grouphistory ",
+        "Changes for one group",
+        false,
+    );
+    line(
+        context,
+        "/stonyperms log trackhistory <track> [limit]",
+        "/stonyperms log trackhistory ",
+        "Changes for one track",
+        false,
+    );
+    line(
+        context,
+        "/stonyperms log notify <on|off>",
+        "/stonyperms log notify ",
+        "Toggle editor diff broadcasts",
+        false,
+    );
+    context.send("&7Filters: &ftype=&8, &ftarget=&8, &factor=&8, &flimit= &7(key=value tokens work anywhere).");
+    context.send_command_line(
+        "/stonyperms log recent 50",
+        "/stonyperms log recent 50",
+        "Example: the 50 most recent entries",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms log search fly target=Steve",
+        "/stonyperms log search fly target=Steve",
+        "Example: Steve's fly-related changes",
+        false,
+    );
+}
+
+/// Topic — duration tokens, temp modifiers, and context rules.
+fn help_contexts(context: &Ctx<'_>) {
+    context.send("&7Duration tokens: &f10m&8, &f1h&8, &f7d&8, &f30d12h&8, &f1y&8, &fpermanent&7 (capped at 10 years).");
+    context.send(
+        "&7Temp modifiers: &faccumulate&8, &freplace&8, &fdeny &7(control temporary collisions).",
+    );
+    context.send("&7Contexts: trailing &fkey=value &7tokens (up to 16 pairs, keys &f[a-z0-9_-]&7, values 128 bytes).");
+    context.send_command_line(
+        "/stonyperms user Steve permission settemp fly.use true 1h accumulate",
+        "/stonyperms user Steve permission settemp fly.use true 1h accumulate",
+        "Example: temporary permission that stacks with existing ones",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms user Steve parent add vip 30d server=lobby",
+        "/stonyperms user Steve parent add vip 30d server=lobby",
+        "Example: a parent group scoped to one server",
+        false,
+    );
+    context.send_command_line(
+        "/stonyperms group vip permission set kit.vip true 7d world=survival",
+        "/stonyperms group vip permission set kit.vip true 7d world=survival",
+        "Example: a temporary group permission scoped to one world",
+        false,
+    );
 }
 
 pub(crate) fn status(context: &Ctx<'_>) {
@@ -560,7 +1282,14 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
         return;
     }
     if !context.runtime.is_standalone() {
-        context.send("&cExport needs a local store; bridge mode keeps its data on Gate.");
+        context.send_error_with_hint(
+            "&cExport needs a local store; bridge mode keeps its data on Gate.",
+            "general",
+            &[(
+                "/stonyperms export backup.json.gz",
+                "Export the local store to a backup bundle",
+            )],
+        );
         return;
     }
     let requested = name.trim();
@@ -597,13 +1326,28 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
         return;
     }
     if !context.runtime.is_standalone() {
-        context.send("&cImport needs a local store; bridge mode keeps its data on Gate.");
+        context.send_error_with_hint(
+            "&cImport needs a local store; bridge mode keeps its data on Gate.",
+            "general",
+            &[(
+                "/stonyperms import luckperms lp-export.json.gz --replace",
+                "Import a LuckPerms export, replacing the store",
+            )],
+        );
         return;
     }
     let (name, replace, force_luckperms) = split_import_args(raw);
     if name.is_empty() {
-        context.send(
+        context.send_error_with_hint(
             "&cUsage: /stonyperms import [luckperms] <name> [--replace] (a file in the exports folder)",
+            "general",
+            &[
+                ("/stonyperms import backup.json", "Import a StonyPerms export bundle"),
+                (
+                    "/stonyperms import luckperms lp-export.json.gz --replace",
+                    "Import a LuckPerms export, replacing the store",
+                ),
+            ],
         );
         return;
     }
@@ -725,9 +1469,21 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
             }
             context.send_record(&lines);
         }
-        _ => context.send(usage),
+        _ => context.send_error_with_hint(usage, "general", &VERBOSE_EXAMPLES),
     }
 }
+
+/// Runnable examples offered with the `verbose` usage error.
+const VERBOSE_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms verbose record",
+        "Start recording permission decisions",
+    ),
+    (
+        "/stonyperms verbose paste",
+        "Build a web viewer link from the recording",
+    ),
+];
 
 /// `HH:MM:SS` in UTC for a Unix timestamp, without pulling in a formatter.
 fn clock(at: i64) -> String {
@@ -741,6 +1497,18 @@ fn clock(at: i64) -> String {
 }
 
 const BULK_USAGE: &str = "&cUsage: /stonyperms bulkupdate <all|users|groups> <update <permission|server|world> <value>|delete> [where] [<field> <==|!=|~~|!~> <pattern>...] [--confirm] | confirm <code>";
+
+/// Runnable examples offered with every `bulkupdate` usage or confirm error.
+const BULK_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms bulkupdate groups update server survival where server == lobby",
+        "Update the server field for matching groups",
+    ),
+    (
+        "/stonyperms bulkupdate all delete where permission ~~ oldplugin.*",
+        "Delete every node matching a pattern",
+    ),
+];
 
 /// Parses the non-confirm form of `/stonyperms bulkupdate`, accepting an optional `where` keyword.
 fn parse_bulk_args(raw: &str) -> Result<BulkUpdateRequest, String> {
@@ -799,14 +1567,41 @@ fn parse_bulk_args(raw: &str) -> Result<BulkUpdateRequest, String> {
         index += 1;
     }
     while index < positional.len() {
-        if index + 2 >= positional.len() {
+        let token = positional[index];
+        // An optional `and` between constraints is skipped, matching Gate and Java.
+        if token.eq_ignore_ascii_case("and") {
+            index += 1;
+            continue;
+        }
+        // A repeated bare `where` between constraints is skipped, matching Gate.
+        if token.eq_ignore_ascii_case("where") {
+            index += 1;
+            continue;
+        }
+        // A quoted token may carry a whole clause: `"<field> <op> <pattern>"`, optionally
+        // prefixed with the `where` keyword (only for the first clause, like Gate).
+        let words: Vec<&str> = token.split_whitespace().collect();
+        let words =
+            if words.len() == 4 && words[0].eq_ignore_ascii_case("where") && constraints.is_empty()
+            {
+                &words[1..]
+            } else {
+                &words[..]
+            };
+        let (field, operator, pattern) = if words.len() == 3 {
+            (words[0], words[1], words[2])
+        } else if words.len() == 1 && index + 2 < positional.len() {
+            (
+                positional[index],
+                positional[index + 1],
+                positional[index + 2],
+            )
+        } else {
             return Err(
                 "&cEach `where` clause needs a field, an operator, and a pattern".to_owned(),
             );
-        }
-        let field = positional[index].to_ascii_lowercase();
-        let operator = positional[index + 1];
-        let pattern = positional[index + 2];
+        };
+        let field = field.to_ascii_lowercase();
         if !matches!(field.as_str(), "permission" | "value" | "server" | "world") {
             return Err(format!(
                 "&cInvalid constraint field '{field}'. Expected permission|value|server|world"
@@ -822,7 +1617,7 @@ fn parse_bulk_args(raw: &str) -> Result<BulkUpdateRequest, String> {
             operator: operator.to_owned(),
             pattern: pattern.to_owned(),
         });
-        index += 3;
+        index += if words.len() == 3 { 1 } else { 3 };
     }
 
     Ok(BulkUpdateRequest {
@@ -852,7 +1647,11 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
         .is_some_and(|token| token.eq_ignore_ascii_case("confirm"))
     {
         let Some(code) = tokens.get(1) else {
-            context.send("&cUsage: /stonyperms bulkupdate confirm <code>");
+            context.send_error_with_hint(
+                "&cUsage: /stonyperms bulkupdate confirm <code>",
+                "bulkupdate",
+                &BULK_EXAMPLES,
+            );
             return;
         };
         let request = match context.runtime.take_pending_bulk(&actor, code) {
@@ -861,7 +1660,11 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
                 req
             }
             Err(reason) => {
-                context.send(format_args!("&cBulk confirm failed: {reason}"));
+                context.send_error_with_hint(
+                    &format!("&cBulk confirm failed: {reason}"),
+                    "bulkupdate",
+                    &BULK_EXAMPLES,
+                );
                 return;
             }
         };
@@ -884,7 +1687,7 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
     let request = match parse_bulk_args(raw) {
         Ok(request) => request,
         Err(message) => {
-            context.send(message);
+            context.send_error_with_hint(&message, "bulkupdate", &BULK_EXAMPLES);
             return;
         }
     };
@@ -900,9 +1703,23 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
                 context.send(format_args!(
                     "&6Bulk preview&7: &f{groups}&7 groups, &f{users}&7 users, &f{nodes}&7 nodes would change"
                 ));
-                context.send(format_args!(
+                let instructions = format_args!(
                     "&7Run &f/stonyperms bulkupdate confirm {code} &7within 60s (or re-run with &f--confirm&7) to apply."
-                ));
+                );
+                if context.sender.is_player() {
+                    // Keep the literal `confirm <code>` text visible, then offer a one-click apply.
+                    context.send(instructions);
+                    context.send_button_row(&format::ButtonRowPlan::Interactive {
+                        prefix: String::new(),
+                        buttons: vec![format::ChatButton::run(
+                            "[Confirm Bulk Update]",
+                            &format!("/{BASE} bulkupdate confirm {code}"),
+                            "Click to apply this bulk update",
+                        )],
+                    });
+                } else {
+                    context.send(instructions);
+                }
             } else {
                 context.send(format_args!(
                     "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",
@@ -921,11 +1738,32 @@ pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
     }
     let (query, page) = split_search_args(raw);
     if query.is_empty() {
-        context.send("&cUsage: /stonyperms search <permission|group.<group>> [page]");
+        context.send_error_with_hint(
+            "&cUsage: /stonyperms search <permission|group.<group>> [page]",
+            "general",
+            &[
+                ("/stonyperms search vip", "Find nodes matching 'vip'"),
+                (
+                    "/stonyperms search group.vip",
+                    "Find groups named like 'vip'",
+                ),
+            ],
+        );
         return;
     }
     match context.runtime.search(&query).await {
-        Ok(response) => context.send_record(&search_lines(&response, page)),
+        Ok(response) => {
+            context.send_record(&search_lines(&response, page));
+            let hits = response.group_hits.len() + response.user_hits.len();
+            let resolved = format::page(page, hits);
+            if resolved.total > 1 {
+                context.send_pagination(
+                    &format!("{BASE} search {query}"),
+                    resolved.number,
+                    resolved.total,
+                );
+            }
+        }
         Err(error) => context.send(format_args!("&cSearch failed: {error}")),
     }
 }
@@ -1084,6 +1922,18 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
     }
 }
 
+/// Runnable examples offered with the `applyedits` usage errors.
+const APPLY_EDITS_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms applyedits sp1_abc123",
+        "Apply a portable edit code from the web editor",
+    ),
+    (
+        "/stonyperms applyedits file changes",
+        "Apply edits from imports/changes.spedit",
+    ),
+];
+
 /// `/stonyperms applyedits <code|file <name>>`, applying a portable `sp1_`/`sp2_` edit code.
 pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     if !context.allow_write() {
@@ -1091,7 +1941,11 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     }
     let raw = code.trim();
     if raw.is_empty() {
-        context.send("&cUsage: /stonyperms applyedits <code|file <name>>");
+        context.send_error_with_hint(
+            "&cUsage: /stonyperms applyedits <code|file <name>>",
+            "editor",
+            &APPLY_EDITS_EXAMPLES,
+        );
         return;
     }
     let mut parts = raw.splitn(2, char::is_whitespace);
@@ -1099,7 +1953,11 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     let rest = parts.next().unwrap_or("").trim();
     let code = if first.eq_ignore_ascii_case("file") {
         if rest.is_empty() {
-            context.send("&cUsage: /stonyperms applyedits file <name>");
+            context.send_error_with_hint(
+                "&cUsage: /stonyperms applyedits file <name>",
+                "editor",
+                &APPLY_EDITS_EXAMPLES,
+            );
             return;
         }
         match read_spedit_file(context.runtime.data_folder(), rest) {
@@ -1282,5 +2140,147 @@ mod tests {
         assert!(!no_constraints.dry_run);
 
         assert!(parse_bulk_args("groups delete permission ==").is_err());
+    }
+
+    #[test]
+    fn parse_bulk_args_skips_and_and_accepts_quoted_clauses() {
+        // An optional `and` between constraints is skipped, matching Gate and Java.
+        let chained = parse_bulk_args("all delete where permission == foo and server == lobby")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(chained.scope, "all");
+        assert_eq!(chained.action, "delete");
+        assert_eq!(chained.constraints.len(), 2);
+        assert_eq!(chained.constraints[0].field, "permission");
+        assert_eq!(chained.constraints[0].operator, "==");
+        assert_eq!(chained.constraints[0].pattern, "foo");
+        assert_eq!(chained.constraints[1].field, "server");
+        assert_eq!(chained.constraints[1].operator, "==");
+        assert_eq!(chained.constraints[1].pattern, "lobby");
+
+        // Quoted 3-part clauses parse cleanly, mixed with bare tokens.
+        let quoted = parse_bulk_args(
+            r#"groups update server survival "permission == foo" "server == lobby""#,
+        )
+        .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(quoted.constraints.len(), 2);
+        assert_eq!(quoted.constraints[0].field, "permission");
+        assert_eq!(quoted.constraints[0].operator, "==");
+        assert_eq!(quoted.constraints[0].pattern, "foo");
+        assert_eq!(quoted.constraints[1].field, "server");
+        assert_eq!(quoted.constraints[1].pattern, "lobby");
+
+        let mixed = parse_bulk_args(r#"all delete permission == foo "server == lobby""#)
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(mixed.constraints.len(), 2);
+        assert_eq!(mixed.constraints[1].field, "server");
+
+        // A quoted clause may carry the `where` keyword when it comes first.
+        let quoted_where = parse_bulk_args(r#"all delete "where permission == foo""#)
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(quoted_where.constraints.len(), 1);
+        assert_eq!(quoted_where.constraints[0].field, "permission");
+        assert_eq!(quoted_where.constraints[0].operator, "==");
+        assert_eq!(quoted_where.constraints[0].pattern, "foo");
+
+        // A trailing `and` is skipped like Gate and Java do.
+        let trailing_and = parse_bulk_args("all delete where permission == foo and")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(trailing_and.constraints.len(), 1);
+
+        // Incomplete clauses still fail.
+        assert!(parse_bulk_args(r#"all delete "permission ==""#).is_err());
+        assert!(parse_bulk_args("all delete where permission ~~").is_err());
+    }
+
+    #[test]
+    fn parse_bulk_args_skips_repeated_where_between_constraints() {
+        // A bare `where` repeated between constraints is skipped, matching Gate.
+        let repeated = parse_bulk_args("all delete where permission == foo where server == lobby")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(repeated.constraints.len(), 2);
+        assert_eq!(repeated.constraints[0].field, "permission");
+        assert_eq!(repeated.constraints[0].operator, "==");
+        assert_eq!(repeated.constraints[0].pattern, "foo");
+        assert_eq!(repeated.constraints[1].field, "server");
+        assert_eq!(repeated.constraints[1].operator, "==");
+        assert_eq!(repeated.constraints[1].pattern, "lobby");
+
+        // A trailing bare `where` is skipped too.
+        let trailing = parse_bulk_args("all delete where permission == foo where")
+            .unwrap_or_else(|err| unreachable!("{err}"));
+        assert_eq!(trailing.constraints.len(), 1);
+    }
+
+    #[test]
+    fn resolve_help_topic_covers_pages_topics_and_aliases() {
+        // Empty input lands on page 1.
+        assert_eq!(resolve_help_topic(""), Some(HelpTopic::General));
+        assert_eq!(resolve_help_topic("  ").map(HelpTopic::page), Some(Some(1)));
+
+        // Numeric pages.
+        assert_eq!(resolve_help_topic("1").map(HelpTopic::page), Some(Some(1)));
+        assert_eq!(resolve_help_topic("2").map(HelpTopic::page), Some(Some(2)));
+        assert_eq!(resolve_help_topic("3").map(HelpTopic::page), Some(Some(3)));
+        assert_eq!(resolve_help_topic("4").map(HelpTopic::page), Some(Some(4)));
+
+        // Canonical names and every alias resolve to the same topic.
+        for alias in ["general", "gen", "overview"] {
+            assert_eq!(
+                resolve_help_topic(alias),
+                Some(HelpTopic::General),
+                "{alias}"
+            );
+        }
+        for alias in ["user", "users", "u"] {
+            assert_eq!(resolve_help_topic(alias), Some(HelpTopic::User), "{alias}");
+        }
+        for alias in ["group", "groups", "g"] {
+            assert_eq!(resolve_help_topic(alias), Some(HelpTopic::Group), "{alias}");
+        }
+        for alias in ["track", "tracks", "t"] {
+            assert_eq!(resolve_help_topic(alias), Some(HelpTopic::Track), "{alias}");
+        }
+        for alias in ["meta", "affix", "affixes", "prefix", "suffix", "m"] {
+            assert_eq!(resolve_help_topic(alias), Some(HelpTopic::Meta), "{alias}");
+        }
+        for alias in ["bulkupdate", "bulk", "bu"] {
+            assert_eq!(
+                resolve_help_topic(alias),
+                Some(HelpTopic::BulkUpdate),
+                "{alias}"
+            );
+        }
+        for alias in ["editor", "ed", "web", "applyedits", "tree"] {
+            assert_eq!(
+                resolve_help_topic(alias),
+                Some(HelpTopic::Editor),
+                "{alias}"
+            );
+        }
+        for alias in ["log", "logs", "history", "audit"] {
+            assert_eq!(resolve_help_topic(alias), Some(HelpTopic::Log), "{alias}");
+        }
+        for alias in ["contexts", "context", "ctx", "duration", "temp"] {
+            assert_eq!(
+                resolve_help_topic(alias),
+                Some(HelpTopic::Contexts),
+                "{alias}"
+            );
+        }
+
+        // Topic names are case-insensitive.
+        assert_eq!(
+            resolve_help_topic("BulkUpdate"),
+            Some(HelpTopic::BulkUpdate)
+        );
+        assert_eq!(resolve_help_topic("CONTEXTS"), Some(HelpTopic::Contexts));
+
+        // Named topics have no numeric page.
+        assert_eq!(resolve_help_topic("meta").map(HelpTopic::page), Some(None));
+
+        // Unknown input is rejected so the caller can offer the help index.
+        assert_eq!(resolve_help_topic("nonsense"), None);
+        assert_eq!(resolve_help_topic("5"), None);
+        assert_eq!(resolve_help_topic("0"), None);
     }
 }

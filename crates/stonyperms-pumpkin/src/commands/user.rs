@@ -23,8 +23,12 @@ pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &Consu
         context.send(USAGE);
         return;
     };
+    if is_record_route(rest) {
+        // A bare `/stonyperms user <player>` shows the user record, matching Gate and Java.
+        info(context, &target).await;
+        return;
+    }
     match rest {
-        ["info"] => info(context, &target).await,
         ["groups"] | ["parents"] => entities::parent_info(context, true, &target).await,
         ["perms"] => entities::permission_info(context, true, &target, "").await,
         ["add", "group"] => {
@@ -72,6 +76,12 @@ pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &Consu
     }
 }
 
+/// True when `rest` — the consumed path after the `target` argument node — selects the
+/// user record: a bare `/stonyperms user <player>` (empty `rest`) or an explicit `info`.
+fn is_record_route(rest: &[&'static str]) -> bool {
+    matches!(rest, [] | ["info"])
+}
+
 /// True when `verb` is one of the groups shared with `/stonyperms group`.
 fn is_shared(verb: &str) -> bool {
     matches!(
@@ -79,6 +89,7 @@ fn is_shared(verb: &str) -> bool {
         "permission"
             | "perm"
             | "permissions"
+            | "perms"
             | "p"
             | "parent"
             | "parents"
@@ -525,6 +536,39 @@ mod tests {
                 Some("ec561538-f3fd-461d-aff5-086b22154bce")
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn bare_user_player_route_reaches_the_record_handler() {
+        // Regression: the bare arm used to be `["target"] | ["info"]`, but `route` strips the
+        // `target` node with `split_first` before matching, so a bare `/stonyperms user
+        // <player>` (dispatched as `["target"]`) leaves an empty `rest` that could never match
+        // and fell through to usage. `is_record_route` must treat the empty rest as the record.
+        let dispatched: &[&'static str] = &["target"];
+        let rest = match dispatched.split_first() {
+            Some((_, rest)) => rest,
+            None => dispatched,
+        };
+        assert!(
+            rest.is_empty(),
+            "a bare user command leaves an empty rest path"
+        );
+        assert!(
+            is_record_route(rest),
+            "bare user route must reach the record handler"
+        );
+        assert!(
+            is_record_route(&["info"]),
+            "explicit info still reaches the record handler"
+        );
+        assert!(
+            !is_record_route(&["groups"]),
+            "other actions are not the record route"
+        );
+        assert!(
+            !is_record_route(&["meta", "set"]),
+            "nested actions are not the record route"
         );
     }
 }

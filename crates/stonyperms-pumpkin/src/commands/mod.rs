@@ -111,6 +111,144 @@ impl Ctx<'_> {
         }
     }
 
+    /// Sends one help/example command line: clickable with a hover tooltip for in-game players,
+    /// clean plain text for console.
+    ///
+    /// `command` is a full click payload starting with `/`; safe zero-argument commands pass
+    /// `run_on_click = true`, templated commands pass `false` so a click inserts them into chat.
+    pub(crate) fn send_command_line(
+        &self,
+        display_syntax: &str,
+        command: &str,
+        description: &str,
+        run_on_click: bool,
+    ) {
+        match format::command_line_plan(
+            self.sender.is_player(),
+            display_syntax,
+            command,
+            description,
+            run_on_click,
+        ) {
+            format::CommandLinePlan::ConsolePlain(line) => {
+                // The console line is literal command text — example values such as
+                // `"&e[EVENT] "` must survive verbatim — so it bypasses legacy `&`-code parsing.
+                self.sender.send_message(TextComponent::text(&line));
+            }
+            format::CommandLinePlan::Interactive {
+                display_syntax,
+                command,
+                description,
+                run_on_click,
+            } => {
+                let action = if run_on_click { "run" } else { "insert" };
+                let hover = TextComponent::from_legacy_string_with_code(
+                    &format!("&eClick to {action} this command"),
+                    '&',
+                );
+                let mut line = TextComponent::text(&display_syntax)
+                    .color_named(NamedColor::Aqua)
+                    .hover_show_text(hover);
+                line = if run_on_click {
+                    line.click_run_command(&command)
+                } else {
+                    line.click_suggest_command(&command)
+                };
+                let root = if description.trim().is_empty() {
+                    line
+                } else {
+                    line.add_child(TextComponent::from_legacy_string_with_code(
+                        &format!(" &8- &7{description}"),
+                        '&',
+                    ))
+                };
+                self.sender.send_message(root);
+            }
+        }
+    }
+
+    /// Sends a horizontal button row (topic strip, pagination footer, action chips): clickable
+    /// buttons for in-game players, one clean plain line for console.
+    pub(crate) fn send_button_row(&self, plan: &format::ButtonRowPlan) {
+        match plan {
+            format::ButtonRowPlan::ConsolePlain(line) => self.send(line),
+            format::ButtonRowPlan::Interactive { prefix, buttons } => {
+                let mut root = if prefix.is_empty() {
+                    TextComponent::text("")
+                } else {
+                    TextComponent::from_legacy_string_with_code(&format!("{prefix} "), '&')
+                };
+                for (index, button) in buttons.iter().enumerate() {
+                    if index > 0 {
+                        root = root.add_text(" ");
+                    }
+                    root = root.add_child(chat_button_component(button));
+                }
+                self.sender.send_message(root);
+            }
+        }
+    }
+
+    /// Sends the pagination footer for `current_page` of `total_pages` pages.
+    pub(crate) fn send_pagination(&self, base_cmd: &str, current_page: usize, total_pages: usize) {
+        let plan =
+            format::pagination_plan(self.sender.is_player(), base_cmd, current_page, total_pages);
+        self.send_button_row(&plan);
+    }
+
+    /// Sends an error line with clickable example suggestions and a help chip for in-game
+    /// players, or the error plus plain `Try:` / `See:` lines for console.
+    pub(crate) fn send_error_with_hint(&self, error: &str, topic: &str, examples: &[(&str, &str)]) {
+        let plan = format::error_hint_plan(
+            self.sender.is_player(),
+            error,
+            crate::COMMAND_NAMES[0],
+            topic,
+            examples,
+        );
+        match plan {
+            format::ErrorHintPlan::ConsolePlain { error, hints } => {
+                self.send(error);
+                for hint in &hints {
+                    // `Try:`/`See:` hints embed literal example commands that may carry `&`
+                    // codes (e.g. a quoted `"&a[VIP] "` prefix), so render them verbatim.
+                    self.sender.send_message(TextComponent::text(hint));
+                }
+            }
+            format::ErrorHintPlan::Interactive {
+                error,
+                examples,
+                help,
+            } => {
+                self.send(error);
+                for example in &examples {
+                    self.send_button_row(&format::ButtonRowPlan::Interactive {
+                        prefix: "&7Try: &8".to_owned(),
+                        buttons: vec![example.clone()],
+                    });
+                }
+                self.send_button_row(&format::ButtonRowPlan::Interactive {
+                    prefix: String::new(),
+                    buttons: vec![help],
+                });
+            }
+        }
+    }
+
+    /// Sends one listing line: a plain legacy prefix, one clickable button, and a plain suffix.
+    pub(crate) fn send_link_line(&self, prefix: &str, button: &format::ChatButton, suffix: &str) {
+        let head = if prefix.is_empty() {
+            TextComponent::text("")
+        } else {
+            TextComponent::from_legacy_string_with_code(prefix, '&')
+        };
+        let mut root = head.add_child(chat_button_component(button));
+        if !suffix.is_empty() {
+            root = root.add_child(TextComponent::from_legacy_string_with_code(suffix, '&'));
+        }
+        self.sender.send_message(root);
+    }
+
     /// Name recorded as the `X-StonyPerms-Actor` of writes issued by this sender.
     pub(crate) fn actor(&self) -> String {
         self.sender.get_name()
@@ -224,6 +362,36 @@ impl Ctx<'_> {
     }
 }
 
+/// Renders one [`format::ChatButton`] as a legacy-styled, clickable text component.
+///
+/// Active buttons render yellow and bold, disabled buttons dark gray, and clickable buttons
+/// aqua; the click event runs or suggests the button's command and the hover shows its tooltip.
+pub(crate) fn chat_button_component(button: &format::ChatButton) -> TextComponent {
+    let mut component = if button.active {
+        TextComponent::text(&button.label)
+            .color_named(NamedColor::Yellow)
+            .bold(true)
+    } else if button.command.is_none() {
+        TextComponent::text(&button.label).color_named(NamedColor::DarkGray)
+    } else {
+        TextComponent::text(&button.label).color_named(NamedColor::Aqua)
+    };
+    if let Some(command) = &button.command {
+        component = if button.run_on_click {
+            component.click_run_command(command)
+        } else {
+            component.click_suggest_command(command)
+        };
+    }
+    if !button.hover.is_empty() {
+        component = component.hover_show_text(TextComponent::from_legacy_string_with_code(
+            &button.hover,
+            '&',
+        ));
+    }
+    component
+}
+
 /// Decides whether a non-operator player has admin access from the resolved admin node.
 fn admin_allowed(admin: Tri) -> bool {
     admin == Tri::True
@@ -271,6 +439,327 @@ enum Suggestions {
     Fixed(&'static [&'static str]),
     /// Names of the players currently online.
     OnlinePlayers,
+    /// Token-aware suggestions for a greedy tail, computed per position.
+    Greedy(GreedyKind),
+}
+
+/// Which token-aware greedy suggester answers a node.
+#[derive(Clone, Copy)]
+enum GreedyKind {
+    /// `bulkupdate <scope> <action> ... [where ...] [--confirm]`
+    BulkUpdate,
+    /// `verbose <record|stop|paste|show|clear>`
+    Verbose,
+    /// `log <recent|search|userhistory|grouphistory|trackhistory|notify> ...`
+    Log,
+    /// `search <query> [page]`
+    Search,
+    /// `tree [root] [player]`
+    Tree,
+    /// `export [name]`
+    Export,
+    /// `import [luckperms] <name> [--replace]`
+    Import,
+}
+
+impl GreedyKind {
+    /// Candidate values for the token currently being typed.
+    ///
+    /// `players` carries the online player names, used where a target name completes
+    /// (`log userhistory`, `tree <root> <player>`).
+    fn candidates(self, input: &str, players: &[String]) -> Vec<String> {
+        match self {
+            Self::BulkUpdate => suggest_bulkupdate(input),
+            Self::Verbose => suggest_verbose(input),
+            Self::Log => suggest_log(input, players),
+            Self::Search => suggest_search(input),
+            Self::Tree => suggest_tree(input, players),
+            Self::Export => suggest_export(input),
+            Self::Import => suggest_import(input),
+        }
+    }
+}
+
+/// Words of `input` after the first word equal to any of `literals` (case-insensitive).
+///
+/// The host passes the whole command line (including the command name) as `input`, so the
+/// literal is normally the second word; scanning from the start also tolerates an arguments-only
+/// request.
+fn words_after_literal<'a>(input: &'a str, literals: &[&str]) -> Option<Vec<&'a str>> {
+    let words: Vec<&str> = input.split_whitespace().collect();
+    for (index, word) in words.iter().enumerate() {
+        if literals
+            .iter()
+            .any(|literal| word.eq_ignore_ascii_case(literal))
+        {
+            return Some(words[index + 1..].to_vec());
+        }
+    }
+    None
+}
+
+/// Splits a greedy tail into the completed tokens, dropping the in-progress last token.
+///
+/// The last word is in progress unless the input ends with whitespace (the cursor sits after a
+/// separator, so the token being completed is empty).
+fn completed_tokens<'a>(input: &str, tail: &'a [&'a str]) -> &'a [&'a str] {
+    let in_progress = !input.is_empty() && !input.ends_with(char::is_whitespace);
+    if in_progress && !tail.is_empty() {
+        &tail[..tail.len() - 1]
+    } else {
+        tail
+    }
+}
+
+/// Byte span `(start, length)` of the final token a greedy suggester should replace.
+///
+/// The span is derived strictly from `input`'s trailing token — the text after the last
+/// whitespace character — and never from the host-reported `remaining`: the host fills that
+/// with the *entire* greedy tail typed since the greedy node (e.g. `"all delete where p"`),
+/// which would otherwise make completion replace (and filter on) every token since the node.
+/// When `input` ends with whitespace the token being completed is empty, so the span is
+/// zero-width at the end. Multi-byte whitespace (e.g. `U+00A0`, `U+3000`) is skipped by its
+/// full UTF-8 width, so `start` always lands on a character boundary.
+fn greedy_token_span(input: &str) -> (usize, usize) {
+    if input.is_empty() || input.ends_with(char::is_whitespace) {
+        return (input.len(), 0);
+    }
+    match input.rfind(char::is_whitespace) {
+        Some(index) => {
+            let width = input[index..]
+                .chars()
+                .next()
+                .map_or(1, |character| character.len_utf8());
+            let token_start = index + width;
+            (token_start, input.len() - token_start)
+        }
+        None => (0, input.len()),
+    }
+}
+
+/// Full suggestion answer for a greedy tail: replacement `(start, length)` plus the candidates
+/// filtered by the typed prefix.
+///
+/// `_remaining` is the greedy tail as the host reports it, but the host fills it with the
+/// *entire* tail typed since the greedy node (e.g. `"all delete where p"`), not just the word
+/// under the cursor, so it is deliberately not trusted. Both the replacement span and the
+/// filter prefix come from `input`'s trailing token instead, which keeps completion correct
+/// once the tail spans more than one token.
+fn greedy_answer(
+    kind: GreedyKind,
+    input: &str,
+    _remaining: &str,
+    players: &[String],
+) -> (usize, usize, Vec<String>) {
+    let mut values = kind.candidates(input, players);
+    let (start, length) = greedy_token_span(input);
+    let typed = input[start..start + length].to_ascii_lowercase();
+    values.retain(|value| value.to_ascii_lowercase().starts_with(&typed));
+    (start, length, values)
+}
+
+/// Token-aware suggestions for the `bulkupdate` greedy tail.
+fn suggest_bulkupdate(input: &str) -> Vec<String> {
+    const SCOPES: [&str; 4] = ["all", "users", "groups", "confirm"];
+    const ACTIONS: [&str; 2] = ["update", "delete"];
+    const UPDATE_FIELDS: [&str; 3] = ["permission", "server", "world"];
+    const CONSTRAINT_FIELDS: [&str; 4] = ["permission", "value", "server", "world"];
+    const OPERATORS: [&str; 4] = ["==", "!=", "~~", "!~"];
+    const REGION_OPENERS: [&str; 2] = ["where", "--confirm"];
+    const AND_CONFIRM: [&str; 2] = ["and", "--confirm"];
+
+    let owned = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+    let Some(tail) = words_after_literal(input, &["bulkupdate"]) else {
+        return Vec::new();
+    };
+    if tail
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("--confirm"))
+    {
+        return Vec::new();
+    }
+    let completed = completed_tokens(input, &tail);
+    let Some(scope) = completed.first() else {
+        return owned(&SCOPES);
+    };
+    if scope.eq_ignore_ascii_case("confirm") {
+        return Vec::new();
+    }
+    if !matches!(
+        scope.to_ascii_lowercase().as_str(),
+        "all" | "users" | "groups"
+    ) {
+        return Vec::new();
+    }
+    let Some(action) = completed.get(1) else {
+        return owned(&ACTIONS);
+    };
+    let action = action.to_ascii_lowercase();
+    let mut index = 2;
+    if action == "update" {
+        let Some(field) = completed.get(2) else {
+            return owned(&UPDATE_FIELDS);
+        };
+        if !matches!(
+            field.to_ascii_lowercase().as_str(),
+            "permission" | "server" | "world"
+        ) {
+            return Vec::new();
+        }
+        if completed.get(3).is_none() {
+            return Vec::new();
+        }
+        index = 4;
+    } else if action != "delete" {
+        return Vec::new();
+    }
+
+    // Constraint region: an optional `where`, then `<field> <operator> <pattern>` triples
+    // separated by an optional `and`.
+    let mut region_start = index;
+    let mut after_where = false;
+    if completed
+        .get(region_start)
+        .is_some_and(|token| token.eq_ignore_ascii_case("where"))
+    {
+        region_start += 1;
+        after_where = true;
+    }
+    let region = &completed[region_start..];
+    let mut pos = 0;
+    let mut triples = 0;
+    while pos + 3 <= region.len() {
+        pos += 3;
+        triples += 1;
+        if region
+            .get(pos)
+            .is_some_and(|token| token.eq_ignore_ascii_case("and"))
+        {
+            pos += 1;
+        }
+    }
+    let partial = &region[pos..];
+    let trailing_and = pos >= region.len()
+        && region
+            .last()
+            .is_some_and(|token| token.eq_ignore_ascii_case("and"));
+    if partial.is_empty() {
+        if trailing_and || (triples == 0 && after_where) {
+            owned(&CONSTRAINT_FIELDS)
+        } else if triples == 0 && region.is_empty() {
+            owned(&REGION_OPENERS)
+        } else {
+            owned(&AND_CONFIRM)
+        }
+    } else if partial.len() == 1 {
+        owned(&OPERATORS)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Token-aware suggestions for the `verbose`/`v` greedy tail.
+fn suggest_verbose(input: &str) -> Vec<String> {
+    const ACTIONS: [&str; 7] = ["record", "stop", "paste", "show", "clear", "on", "off"];
+    let Some(tail) = words_after_literal(input, &["verbose", "v"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    if completed.is_empty() {
+        return ACTIONS.iter().map(|item| (*item).to_owned()).collect();
+    }
+    Vec::new()
+}
+
+/// Token-aware suggestions for the `log`/`logs`/`history` greedy tail.
+fn suggest_log(input: &str, players: &[String]) -> Vec<String> {
+    const SUBCOMMANDS: [&str; 6] = [
+        "recent",
+        "search",
+        "userhistory",
+        "grouphistory",
+        "trackhistory",
+        "notify",
+    ];
+    let Some(tail) = words_after_literal(input, &["log", "logs", "history"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    match completed {
+        [] => SUBCOMMANDS.iter().map(|item| (*item).to_owned()).collect(),
+        [first] if first.eq_ignore_ascii_case("userhistory") => players.to_vec(),
+        [first] if first.eq_ignore_ascii_case("recent") => {
+            vec!["10".to_owned(), "20".to_owned(), "50".to_owned()]
+        }
+        [first] if first.eq_ignore_ascii_case("notify") => {
+            vec!["on".to_owned(), "off".to_owned()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Token-aware suggestions for the `search` greedy tail: page numbers once a query exists.
+fn suggest_search(input: &str) -> Vec<String> {
+    let Some(tail) = words_after_literal(input, &["search"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    if completed.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        "1".to_owned(),
+        "2".to_owned(),
+        "3".to_owned(),
+        "4".to_owned(),
+        "5".to_owned(),
+    ]
+}
+
+/// Token-aware suggestions for the `tree` greedy tail: the root, then online players.
+fn suggest_tree(input: &str, players: &[String]) -> Vec<String> {
+    let Some(tail) = words_after_literal(input, &["tree"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    match completed.len() {
+        0 => vec![".".to_owned()],
+        1 => players.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// Token-aware suggestions for the `export` greedy tail.
+fn suggest_export(input: &str) -> Vec<String> {
+    let Some(tail) = words_after_literal(input, &["export"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    if completed.is_empty() {
+        return vec!["backup.json".to_owned(), "backup.json.gz".to_owned()];
+    }
+    Vec::new()
+}
+
+/// Token-aware suggestions for the `import` greedy tail.
+fn suggest_import(input: &str) -> Vec<String> {
+    let Some(tail) = words_after_literal(input, &["import"]) else {
+        return Vec::new();
+    };
+    let completed = completed_tokens(input, &tail);
+    if completed.is_empty() {
+        return vec!["luckperms".to_owned()];
+    }
+    if completed
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("--replace"))
+    {
+        return Vec::new();
+    }
+    match completed {
+        [first] if first.eq_ignore_ascii_case("luckperms") => Vec::new(),
+        _ => vec!["--replace".to_owned()],
+    }
 }
 
 /// A declared command node.
@@ -344,6 +833,16 @@ fn greedy(name: &'static str) -> Spec {
     }
 }
 
+/// A greedy argument with a token-aware suggester.
+fn greedy_with(name: &'static str, kind: GreedyKind) -> Spec {
+    Spec {
+        name,
+        kind: Kind::Greedy,
+        suggestions: Suggestions::Greedy(kind),
+        children: Vec::new(),
+    }
+}
+
 /// `name <first> [rest]`, where `<rest>` is an optional greedy tail.
 fn verb(name: &'static str, first: Spec) -> Spec {
     lit_with(name, vec![first.with_child(greedy("rest"))])
@@ -362,12 +861,33 @@ fn parent_verb(name: &'static str) -> Spec {
     )
 }
 
+/// `name <group> [contexts...]` for the removal verbs, which take no duration.
+fn parent_remove_verb(name: &'static str) -> Spec {
+    lit_with(name, vec![word("group").with_child(greedy("rest"))])
+}
+
 /// Player-name suggestions, shared by every `<player>`/`<target>` argument.
 const PLAYERS: Suggestions = Suggestions::OnlinePlayers;
 /// Duration suggestions, mirroring the bridge's tab completion.
 const DURATIONS: Suggestions = Suggestions::Fixed(&["30d", "7d", "24h", "1h", "permanent"]);
 /// `clear` scopes.
 const SCOPES: Suggestions = Suggestions::Fixed(&["all", "permissions", "parents", "meta"]);
+/// Help topics and pages offered by `/stonyperms help <topic>` and `/stonyperms ? <topic>`.
+pub(crate) const HELP_TOPICS: &[&str] = &[
+    "1",
+    "2",
+    "3",
+    "4",
+    "general",
+    "user",
+    "group",
+    "track",
+    "meta",
+    "bulkupdate",
+    "editor",
+    "log",
+    "contexts",
+];
 
 fn permission_actions() -> Vec<Spec> {
     vec![
@@ -388,8 +908,8 @@ fn user_parent_actions() -> Vec<Spec> {
         parent_verb("addtemp"),
         parent_verb("accumulate"),
         parent_verb("set"),
-        parent_verb("remove"),
-        parent_verb("removetemp"),
+        parent_remove_verb("remove"),
+        parent_remove_verb("removetemp"),
         lit_with("setprimary", vec![word("group")]),
         lit_with("switchprimarygroup", vec![word("group")]),
         track_verb("settrack"),
@@ -413,8 +933,8 @@ fn group_parent_actions() -> Vec<Spec> {
         parent_verb("addtemp"),
         parent_verb("accumulate"),
         parent_verb("set"),
-        parent_verb("remove"),
-        parent_verb("removetemp"),
+        parent_remove_verb("remove"),
+        parent_remove_verb("removetemp"),
         track_verb("settrack"),
         lit_with("cleartrack", vec![word("track")]),
         lit("clear"),
@@ -462,7 +982,8 @@ fn user_tree_named(root: &'static str) -> Spec {
             lit("info"),
             lit("groups"),
             lit("parents"),
-            lit("perms"),
+            lit_with("permissions", permission_actions()),
+            lit_with("perms", permission_actions()),
             lit_with("permission", permission_actions()),
             lit_with("perm", permission_actions()),
             lit_with("p", permission_actions()),
@@ -507,6 +1028,8 @@ fn group_tree_named(root: &'static str) -> Spec {
                 lit_with("setdisplayname", vec![greedy("value")]),
                 lit("editor"),
                 lit("ed"),
+                lit_with("permissions", permission_actions()),
+                lit_with("perms", permission_actions()),
                 lit_with("permission", permission_actions()),
                 lit_with("perm", permission_actions()),
                 lit_with("p", permission_actions()),
@@ -549,7 +1072,14 @@ fn spec_tree() -> Vec<Spec> {
         lit("status"),
         lit("info"),
         lit("health"),
-        lit("help"),
+        lit_with(
+            "help",
+            vec![word_from("topic", Suggestions::Fixed(HELP_TOPICS))],
+        ),
+        lit_with(
+            "?",
+            vec![word_from("topic", Suggestions::Fixed(HELP_TOPICS))],
+        ),
         lit_with("refresh", vec![word_from("player", PLAYERS)]),
         lit_with(
             "check",
@@ -578,18 +1108,21 @@ fn spec_tree() -> Vec<Spec> {
         lit("tracks"),
         lit("editor"),
         lit("ed"),
-        lit_with("bulkupdate", vec![greedy("args")]),
-        lit_with("verbose", vec![greedy("args")]),
-        lit_with("v", vec![greedy("args")]),
-        lit_with("export", vec![greedy("name")]),
-        lit_with("import", vec![greedy("name")]),
-        lit_with("search", vec![greedy("query")]),
+        lit_with(
+            "bulkupdate",
+            vec![greedy_with("args", GreedyKind::BulkUpdate)],
+        ),
+        lit_with("verbose", vec![greedy_with("args", GreedyKind::Verbose)]),
+        lit_with("v", vec![greedy_with("args", GreedyKind::Verbose)]),
+        lit_with("export", vec![greedy_with("name", GreedyKind::Export)]),
+        lit_with("import", vec![greedy_with("name", GreedyKind::Import)]),
+        lit_with("search", vec![greedy_with("query", GreedyKind::Search)]),
         lit_with("applyedits", vec![greedy("code")]),
         lit_with("applyedit", vec![greedy("code")]),
-        lit_with("tree", vec![greedy("root")]),
-        lit_with("log", vec![greedy("filters")]),
-        lit_with("logs", vec![greedy("filters")]),
-        lit_with("history", vec![greedy("filters")]),
+        lit_with("tree", vec![greedy_with("root", GreedyKind::Tree)]),
+        lit_with("log", vec![greedy_with("filters", GreedyKind::Log)]),
+        lit_with("logs", vec![greedy_with("filters", GreedyKind::Log)]),
+        lit_with("history", vec![greedy_with("filters", GreedyKind::Log)]),
         user_tree_named("user"),
         user_tree_named("u"),
         group_tree_named("group"),
@@ -660,6 +1193,28 @@ impl CommandSuggestionHandler for Suggester {
         server: Server,
         request: SuggestionRequest,
     ) -> CommandSuggestions {
+        // Greedy tails compute their own replacement span for the final token, because the
+        // host-provided `start` points at the beginning of the whole greedy argument.
+        if let Suggestions::Greedy(kind) = self.suggestions {
+            let players: Vec<String> = server
+                .get_all_players()
+                .iter()
+                .map(pumpkin_plugin_api::Player::get_name)
+                .collect();
+            let (start, length, values) =
+                greedy_answer(kind, &request.input, &request.remaining, &players);
+            return CommandSuggestions {
+                start: u32::try_from(start).unwrap_or(0),
+                length: u32::try_from(length).unwrap_or(0),
+                values: values
+                    .into_iter()
+                    .map(|value| CommandSuggestion {
+                        value,
+                        tooltip: None,
+                    })
+                    .collect(),
+            };
+        }
         let mut values: Vec<String> = match self.suggestions {
             Suggestions::None => Vec::new(),
             Suggestions::Fixed(items) => items.iter().map(|item| (*item).to_owned()).collect(),
@@ -668,6 +1223,7 @@ impl CommandSuggestionHandler for Suggester {
                 .iter()
                 .map(pumpkin_plugin_api::Player::get_name)
                 .collect(),
+            Suggestions::Greedy(_) => Vec::new(),
         };
         let typed = request.remaining.to_ascii_lowercase();
         values.retain(|value| value.to_ascii_lowercase().starts_with(&typed));
@@ -687,7 +1243,10 @@ impl CommandSuggestionHandler for Suggester {
 
 async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
-        [] | ["help"] => admin::help(context),
+        [] | ["help"] | ["?"] => admin::help(context, ""),
+        ["help", "topic"] | ["?", "topic"] => {
+            admin::help(context, &args::word(args, "topic"));
+        }
         ["status"] | ["info"] => admin::status(context),
         ["health"] => admin::health(context).await,
         ["refresh"] => admin::refresh_all(context).await,
@@ -749,8 +1308,13 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["verbose", "args"] | ["v", "args"] => {
             admin::verbose(context, &args::greedy(args, "args")).await;
         }
+        // Bare write commands answer with their own usage plus examples instead of falling
+        // through to the general help wall.
+        ["bulkupdate"] => admin::bulk_update(context, "").await,
         ["bulkupdate", "args"] => admin::bulk_update(context, &args::greedy(args, "args")).await,
+        ["search"] => admin::search(context, "").await,
         ["search", "query"] => admin::search(context, &args::greedy(args, "query")).await,
+        ["applyedits"] | ["applyedit"] => admin::apply_edits(context, "").await,
         ["applyedits", "code"] | ["applyedit", "code"] => {
             admin::apply_edits(context, &args::greedy(args, "code")).await;
         }
@@ -759,7 +1323,7 @@ async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
         ["user", ..] | ["u", ..] => user::route(context, &path[1..], args).await,
         ["group", ..] | ["g", ..] => group::route(context, &path[1..], args).await,
         ["track", ..] | ["t", ..] => track::route(context, &path[1..], args).await,
-        _ => admin::help(context),
+        _ => admin::help(context, ""),
     }
 }
 
@@ -1136,5 +1700,248 @@ mod tests {
         let len_121 = "x".repeat(121);
         let truncated = url_hover_preview(&len_121);
         assert_eq!(truncated, format!("{}... (121 chars)", "x".repeat(116)));
+    }
+
+    #[test]
+    fn help_node_accepts_a_topic_argument() {
+        let tree = spec_tree();
+        for root in ["help", "?"] {
+            let spec = tree
+                .iter()
+                .find(|spec| spec.name == root)
+                .unwrap_or_else(|| unreachable!("missing {root} spec"));
+            let topic = spec
+                .children
+                .iter()
+                .find(|child| child.name == "topic")
+                .unwrap_or_else(|| unreachable!("{root} must accept a topic argument"));
+            assert!(matches!(topic.kind, Kind::Word), "{root} topic is a word");
+            let offers_topics = match topic.suggestions {
+                Suggestions::Fixed(items) => items == HELP_TOPICS,
+                _ => false,
+            };
+            assert!(
+                offers_topics,
+                "{root} must offer HELP_TOPICS as topic suggestions"
+            );
+        }
+    }
+
+    #[test]
+    fn greedy_bulkupdate_suggests_by_position() {
+        // Scope position offers every scope plus the confirm verb.
+        let (start, length, values) =
+            greedy_answer(GreedyKind::BulkUpdate, "sp bulkupdate ", "", &[]);
+        assert_eq!((start, length), (14, 0));
+        assert_eq!(values, vec!["all", "users", "groups", "confirm"]);
+
+        // Action position.
+        let (_, _, values) = greedy_answer(GreedyKind::BulkUpdate, "sp bulkupdate users ", "", &[]);
+        assert_eq!(values, vec!["update", "delete"]);
+
+        // Update field position.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate users update ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["permission", "server", "world"]);
+
+        // The typed prefix filters the candidates, and the span covers exactly the last token.
+        let (start, length, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate users update s",
+            "s",
+            &[],
+        );
+        assert_eq!((start, length), (27, 1));
+        assert_eq!(values, vec!["server"]);
+
+        // After the value: `where` or `--confirm`.
+        let (_, _, values) =
+            greedy_answer(GreedyKind::BulkUpdate, "sp bulkupdate all delete ", "", &[]);
+        assert_eq!(values, vec!["where", "--confirm"]);
+
+        // After `where`: constraint fields.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete where ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["permission", "value", "server", "world"]);
+
+        // After a constraint field: operators.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete where permission ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["==", "!=", "~~", "!~"]);
+
+        // After a complete constraint: `and` or `--confirm`.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete where permission == foo ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["and", "--confirm"]);
+
+        // After `and`: the next constraint's fields.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete where permission == foo and ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["permission", "value", "server", "world"]);
+
+        // Quoted constraints without `where` behave the same.
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete permission ",
+            "",
+            &[],
+        );
+        assert_eq!(values, vec!["==", "!=", "~~", "!~"]);
+
+        // A confirm code is free text, and `--confirm` ends the command.
+        let (_, _, values) =
+            greedy_answer(GreedyKind::BulkUpdate, "sp bulkupdate confirm ", "", &[]);
+        assert!(values.is_empty());
+        let (_, _, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "sp bulkupdate all delete --confirm ",
+            "",
+            &[],
+        );
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn greedy_verbose_log_import_export_suggest_by_position() {
+        let actions = vec!["record", "stop", "paste", "show", "clear", "on", "off"];
+        let (_, _, values) = greedy_answer(GreedyKind::Verbose, "sp verbose ", "", &[]);
+        assert_eq!(values, actions);
+        let (_, _, values) = greedy_answer(GreedyKind::Verbose, "sp v ", "", &[]);
+        assert_eq!(values, actions);
+        let (_, _, values) = greedy_answer(GreedyKind::Verbose, "sp verbose record ", "", &[]);
+        assert!(values.is_empty(), "recording takes no further token");
+
+        let (_, _, values) = greedy_answer(GreedyKind::Log, "sp log ", "", &[]);
+        assert_eq!(
+            values,
+            vec![
+                "recent",
+                "search",
+                "userhistory",
+                "grouphistory",
+                "trackhistory",
+                "notify"
+            ]
+        );
+        let players = vec!["Notch".to_owned()];
+        let (_, _, values) = greedy_answer(GreedyKind::Log, "sp log userhistory ", "", &players);
+        assert_eq!(values, vec!["Notch"]);
+        let (_, _, values) = greedy_answer(GreedyKind::Log, "sp history recent ", "", &[]);
+        assert_eq!(values, vec!["10", "20", "50"]);
+        let (_, _, values) = greedy_answer(GreedyKind::Log, "sp logs notify ", "", &[]);
+        assert_eq!(values, vec!["on", "off"]);
+
+        let (_, _, values) = greedy_answer(GreedyKind::Export, "sp export ", "", &[]);
+        assert_eq!(values, vec!["backup.json", "backup.json.gz"]);
+        let (_, _, values) = greedy_answer(GreedyKind::Export, "sp export backup.json ", "", &[]);
+        assert!(values.is_empty());
+
+        let (_, _, values) = greedy_answer(GreedyKind::Import, "sp import ", "", &[]);
+        assert_eq!(values, vec!["luckperms"]);
+        let (_, _, values) = greedy_answer(GreedyKind::Import, "sp import luckperms ", "", &[]);
+        assert!(values.is_empty(), "the file name is free text");
+        let (_, _, values) = greedy_answer(GreedyKind::Import, "sp import backup.json ", "", &[]);
+        assert_eq!(values, vec!["--replace"]);
+        let (_, _, values) = greedy_answer(
+            GreedyKind::Import,
+            "sp import backup.json --replace ",
+            "",
+            &[],
+        );
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn greedy_search_and_tree_suggest_by_position() {
+        let (_, _, values) = greedy_answer(GreedyKind::Search, "sp search ", "", &[]);
+        assert!(values.is_empty(), "the query is free text");
+        let (_, _, values) = greedy_answer(GreedyKind::Search, "sp search vip ", "", &[]);
+        assert_eq!(values, vec!["1", "2", "3", "4", "5"]);
+        let (start, length, values) =
+            greedy_answer(GreedyKind::Search, "sp search vip 2", "2", &[]);
+        assert_eq!((start, length), (14, 1));
+        assert_eq!(values, vec!["2"]);
+
+        let (_, _, values) = greedy_answer(GreedyKind::Tree, "sp tree ", "", &[]);
+        assert_eq!(values, vec!["."]);
+        let players = vec!["Notch".to_owned()];
+        let (_, _, values) = greedy_answer(GreedyKind::Tree, "sp tree . ", "", &players);
+        assert_eq!(values, vec!["Notch"]);
+    }
+
+    #[test]
+    fn greedy_token_span_reports_exact_replacement_offsets() {
+        assert_eq!(greedy_token_span("sp bulkupdate users"), (14, 5));
+        assert_eq!(greedy_token_span("sp bulkupdate "), (14, 0));
+        assert_eq!(greedy_token_span(""), (0, 0));
+        assert_eq!(
+            greedy_token_span("sp bulkupdate all delete where permission == foo and server"),
+            (53, 6)
+        );
+        // A trailing separator means the token being completed is empty at the end.
+        assert_eq!(greedy_token_span("sp import luckperms "), (20, 0));
+        // Multi-byte whitespace is skipped by its full UTF-8 width, so `start` lands on the
+        // next character boundary instead of splitting a character.
+        assert_eq!(greedy_token_span("sp bulkupdate\u{00A0}users"), (15, 5));
+        assert_eq!(greedy_token_span("sp export\u{3000}name"), (12, 4));
+    }
+
+    #[test]
+    fn greedy_answer_ignores_multi_token_remaining_and_completes_trailing_word() {
+        // The host reports the *entire* greedy tail in `remaining`, so the span and the filter
+        // must come from `input`'s trailing token alone — a multi-token `remaining` must not
+        // wipe out the suggestions or replace earlier tokens.
+
+        // Multi-token tail with a partial final word: "p" completes to "permission".
+        let (start, length, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "/stonyperms bulkupdate all delete where p",
+            "all delete where p",
+            &[],
+        );
+        assert_eq!((start, length), (40, 1));
+        assert_eq!(values, vec!["permission"]);
+
+        // Trailing whitespace: the token being completed is empty, so every constraint field
+        // is offered and nothing is replaced.
+        let (start, length, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "/stonyperms bulkupdate all delete where ",
+            "all delete where ",
+            &[],
+        );
+        assert_eq!((start, length), (40, 0));
+        assert_eq!(values, vec!["permission", "value", "server", "world"]);
+
+        // Multi-byte whitespace (U+00A0, two bytes) before the final token: the span start must
+        // land on the next character boundary, never mid-character.
+        let (start, length, values) = greedy_answer(
+            GreedyKind::BulkUpdate,
+            "/stonyperms bulkupdate all delete where\u{00A0}p",
+            "all delete where\u{00A0}p",
+            &[],
+        );
+        assert_eq!((start, length), (41, 1));
+        assert_eq!(values, vec!["permission"]);
     }
 }

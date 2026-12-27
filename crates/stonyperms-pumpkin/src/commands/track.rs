@@ -1,6 +1,7 @@
 //! `/stonyperms track ...` routing.
 
 use pumpkin_plugin_api::command::ConsumedArgs;
+use serde_json::Value;
 use stonyperms_core::model::MutationResponse;
 
 use super::admin;
@@ -73,14 +74,32 @@ pub(crate) async fn list(context: &Ctx<'_>) {
     }
     match context.runtime.tracks().await {
         Ok(response) => {
-            context.send_record(&records::track_list_lines(records::array(
-                &response, "tracks",
-            )));
+            let tracks = records::array(&response, "tracks");
+            if context.sender.is_player() {
+                track_list_interactive(context, tracks);
+            } else {
+                context.send_record(&records::track_list_lines(tracks));
+            }
         }
         Err(error) => context.send(format_args!(
             "{}Failed to list tracks: {error}",
             format::ERROR
         )),
+    }
+}
+
+/// Sends the track listing with clickable track names for in-game players.
+fn track_list_interactive(context: &Ctx<'_>, tracks: &[Value]) {
+    context.send(format_args!("&6StonyPerms tracks ({}):", tracks.len()));
+    for track in tracks {
+        let name = records::text(track, "name");
+        let chain = records::track_groups(track).join(" -> ");
+        let button = format::ChatButton::run(
+            &name,
+            &format!("/stonyperms track {name} info"),
+            &format!("Show track '{name}'"),
+        );
+        context.send_link_line("  ", &button, &format!("&8: &f{chain}"));
     }
 }
 

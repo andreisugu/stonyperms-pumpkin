@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::args::now_epoch_seconds;
+use super::args::{format_duration, now_epoch_seconds};
 use super::format;
 
 /// Rows shown inline before the node list is truncated, matching the bridge.
@@ -89,45 +89,43 @@ fn affixes(items: &[Value]) -> String {
         .join(", ")
 }
 
-/// Renders parent rows as `group@expiry{contexts}`, joined with commas.
+/// Renders parent rows as `group (expires in ...){contexts}`, joined with commas.
 fn parents(items: &[Value]) -> String {
     if items.is_empty() {
         return "(none)".to_owned();
     }
+    let now = now_epoch_seconds();
     items
         .iter()
         .map(|item| {
             let group = text(item, "group");
             let expiry = number(item, "expiry");
-            if expiry > 0 {
-                format!("{group}@{expiry}{}", contexts(item))
-            } else {
-                format!("{group}{}", contexts(item))
-            }
+            format!(
+                "{group}{}{}",
+                format::expiry_suffix(expiry, now),
+                contexts(item)
+            )
         })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Renders node rows as `key=value@expiry{contexts}`, truncated to [`NODE_PREVIEW`].
+/// Renders node rows as `key=value (expires in ...){contexts}`, truncated to [`NODE_PREVIEW`].
 fn nodes(items: &[Value]) -> String {
     if items.is_empty() {
         return "(none)".to_owned();
     }
+    let now = now_epoch_seconds();
     let mut rendered: Vec<String> = items
         .iter()
         .take(NODE_PREVIEW)
         .map(|item| {
             let expiry = number(item, "expiry");
-            let suffix = if expiry > 0 {
-                format!("@{expiry}")
-            } else {
-                String::new()
-            };
             format!(
-                "{}={}{suffix}{}",
+                "{}={}{}{}",
                 text(item, "key"),
                 flag(item, "value"),
+                format::expiry_suffix(expiry, now),
                 contexts(item)
             )
         })
@@ -258,10 +256,16 @@ pub(crate) fn parent_lines(subject: &str, items: &[Value]) -> Vec<String> {
     lines
 }
 
-/// Builds the `StonyPerms groups (n):` listing, sorted by descending weight.
-pub(crate) fn group_list_lines(groups: &[Value]) -> Vec<String> {
+/// Returns the groups sorted by descending weight, the order [`group_list_lines`] prints.
+pub(crate) fn sorted_by_weight(groups: &[Value]) -> Vec<&Value> {
     let mut sorted: Vec<&Value> = groups.iter().collect();
     sorted.sort_by_key(|group| std::cmp::Reverse(number(group, "weight")));
+    sorted
+}
+
+/// Builds the `StonyPerms groups (n):` listing, sorted by descending weight.
+pub(crate) fn group_list_lines(groups: &[Value]) -> Vec<String> {
+    let sorted = sorted_by_weight(groups);
     let mut lines = vec![format!("StonyPerms groups ({}):", sorted.len())];
     for group in sorted {
         lines.push(format!(
@@ -304,15 +308,22 @@ pub(crate) fn track_list_lines(tracks: &[Value]) -> Vec<String> {
 
 /// Builds the `Members of '<group>' (n):` listing.
 pub(crate) fn member_lines(group: &str, members: &[Value]) -> Vec<String> {
+    let now = now_epoch_seconds();
     let mut lines = vec![format!("Members of '{group}' ({}):", members.len())];
     for member in members {
         let uuid = text(member, "uuid");
         let username = text(member, "username");
         let name = if username.is_empty() { uuid } else { username };
-        let duration = if flag(member, "permanent") {
+        let expiry = number(member, "expiry");
+        let duration = if flag(member, "permanent") || expiry <= 0 {
             "permanent".to_owned()
         } else {
-            format!("expires@{}", number(member, "expiry"))
+            let remaining = expiry - now;
+            if remaining > 0 {
+                format!("expires in {}", format_duration(remaining))
+            } else {
+                "expired".to_owned()
+            }
         };
         lines.push(format!("  {name} [{duration}]{}", contexts(member)));
     }

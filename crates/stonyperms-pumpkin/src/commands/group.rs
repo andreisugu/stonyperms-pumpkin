@@ -68,6 +68,7 @@ fn is_shared(verb: &str) -> bool {
         "permission"
             | "perm"
             | "permissions"
+            | "perms"
             | "p"
             | "parent"
             | "parents"
@@ -84,14 +85,46 @@ pub(crate) async fn list(context: &Ctx<'_>) {
     }
     match context.runtime.groups().await {
         Ok(response) => {
-            context.send_record(&records::group_list_lines(records::array(
-                &response, "groups",
-            )));
+            let groups = records::array(&response, "groups");
+            if context.sender.is_player() {
+                group_list_interactive(context, groups);
+            } else {
+                context.send_record(&records::group_list_lines(groups));
+            }
         }
         Err(error) => context.send(format_args!(
             "{}Failed to list groups: {error}",
             format::ERROR
         )),
+    }
+}
+
+/// Sends the group listing with clickable `[Info]` / `[Members]` chips for in-game players.
+fn group_list_interactive(context: &Ctx<'_>, groups: &[Value]) {
+    let sorted = records::sorted_by_weight(groups);
+    context.send(format_args!("&6StonyPerms groups ({}):", sorted.len()));
+    for group in sorted {
+        let name = records::text(group, "name");
+        let line = format!(
+            "  &7{name} &8(weight={}, display={})",
+            records::number(group, "weight"),
+            records::text(group, "displayName")
+        );
+        context.send_button_row(&format::ButtonRowPlan::Interactive {
+            prefix: line,
+            buttons: vec![
+                format::ChatButton::run(
+                    "[Info]",
+                    &format!("/stonyperms group {name} info"),
+                    &format!("Show details for '{name}'"),
+                ),
+                format::ChatButton::run(
+                    "[Members]",
+                    &format!("/stonyperms group {name} listmembers"),
+                    &format!("List members of '{name}'"),
+                ),
+            ],
+        });
     }
 }
 

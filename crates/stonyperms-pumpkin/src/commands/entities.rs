@@ -84,6 +84,66 @@ fn contexts_only(rest: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(contexts)
 }
 
+/// Runnable examples offered with `permission settemp` usage errors.
+const PERMISSION_SETTEMP_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms user Steve permission settemp fly.use true 1h",
+        "Grant a temporary permission for one hour",
+    ),
+    (
+        "/stonyperms group vip permission settemp kit.vip true 7d accumulate server=survival",
+        "Stack a temporary group permission in one context",
+    ),
+];
+
+/// Runnable examples offered with `permission set` usage errors.
+const PERMISSION_SET_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms user Steve permission set fly.use true",
+        "Grant a permanent permission",
+    ),
+    (
+        "/stonyperms user Steve permission unset fly.use",
+        "Remove a direct permission",
+    ),
+];
+
+/// Runnable examples offered with `parent addtemp` usage errors.
+const PARENT_ADDTEMP_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms user Steve parent addtemp vip 30d",
+        "Attach a parent group for 30 days",
+    ),
+    (
+        "/stonyperms user Steve parent addtemp vip 7d accumulate server=lobby",
+        "Stack a temporary parent in one context",
+    ),
+];
+
+/// Runnable examples offered with `parent settrack` usage errors.
+const PARENT_SETTRACK_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms user Steve parent settrack staff mod",
+        "Move a user to a group on a track",
+    ),
+    (
+        "/stonyperms user Steve parent settrack donors vip server=survival",
+        "Scope a track position to one context",
+    ),
+];
+
+/// Runnable examples offered with affix (`prefix`/`suffix`) usage errors.
+const AFFIX_EXAMPLES: [(&str, &str); 2] = [
+    (
+        "/stonyperms group vip meta setprefix 100 \"&a[VIP] \"",
+        "Set a stacked group prefix at a priority",
+    ),
+    (
+        "/stonyperms user Steve meta addtempprefix 200 \"&e[EVENT] \" 2h replace",
+        "Stack a temporary prefix with an explicit modifier",
+    ),
+];
+
 /// Drops or refreshes the cache entries a user write affected.
 ///
 /// An online target is refreshed immediately, which also updates `{prefix}`/`{suffix}` derived
@@ -180,11 +240,15 @@ pub(crate) async fn permission_info(
     let page = args::parse_page(requested_page);
     if is_user {
         match context.runtime.user(target).await {
-            Ok(response) => context.send_record(&records::permission_lines(
-                &format!("User '{}'", records::text(&response.user, "username")),
-                records::array(&response.user, "nodes"),
-                page,
-            )),
+            Ok(response) => {
+                let nodes = records::array(&response.user, "nodes");
+                context.send_record(&records::permission_lines(
+                    &format!("User '{}'", records::text(&response.user, "username")),
+                    nodes,
+                    page,
+                ));
+                send_info_pagination(context, true, target, page, nodes.len());
+            }
             Err(error) => {
                 context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
             }
@@ -192,17 +256,40 @@ pub(crate) async fn permission_info(
         return;
     }
     match context.runtime.group(target).await {
-        Ok(response) => context.send_record(&records::permission_lines(
-            &format!("Group '{}'", records::text(&response.group, "name")),
-            records::array(&response.group, "nodes"),
-            page,
-        )),
+        Ok(response) => {
+            let nodes = records::array(&response.group, "nodes");
+            context.send_record(&records::permission_lines(
+                &format!("Group '{}'", records::text(&response.group, "name")),
+                nodes,
+                page,
+            ));
+            send_info_pagination(context, false, target, page, nodes.len());
+        }
         Err(error) => {
             context.send(format_args!(
                 "{}Group lookup failed: {error}",
                 format::ERROR
             ));
         }
+    }
+}
+
+/// Sends the pagination footer for `permission info` when more than one page exists.
+fn send_info_pagination(
+    context: &Ctx<'_>,
+    is_user: bool,
+    target: &str,
+    requested: usize,
+    items: usize,
+) {
+    let resolved = format::page(requested, items);
+    if resolved.total > 1 {
+        let kind = if is_user { "user" } else { "group" };
+        context.send_pagination(
+            &format!("stonyperms {kind} {target} permission info"),
+            resolved.number,
+            resolved.total,
+        );
     }
 }
 
@@ -291,18 +378,31 @@ pub(crate) async fn permission_set(
     if !context.allow_write() {
         return;
     }
+    let examples = if temporary {
+        &PERMISSION_SETTEMP_EXAMPLES[..]
+    } else {
+        &PERMISSION_SET_EXAMPLES[..]
+    };
     let (parsed, contexts) = match parse_permission_args(rest) {
         Ok(parsed) => parsed,
         Err(message) => {
-            context.send(format_args!("{}{message}", format::ERROR));
+            context.send_error_with_hint(
+                &format!("{}{message}", format::ERROR),
+                "contexts",
+                examples,
+            );
             return;
         }
     };
     if temporary && parsed.duration <= 0 {
-        context.send(format_args!(
-            "{}A positive duration is required (e.g. 30d, 1h)",
-            format::ERROR
-        ));
+        context.send_error_with_hint(
+            &format!(
+                "{}A positive duration is required (e.g. 30d, 1h)",
+                format::ERROR
+            ),
+            "contexts",
+            examples,
+        );
         return;
     }
     let actor = context.actor();
@@ -501,15 +601,23 @@ pub(crate) async fn user_parent_add(
     let (parsed, contexts) = match parse_parent_args(action, rest) {
         Ok(parsed) => parsed,
         Err(message) => {
-            context.send(format_args!("{}{message}", format::ERROR));
+            context.send_error_with_hint(
+                &format!("{}{message}", format::ERROR),
+                "contexts",
+                &PARENT_ADDTEMP_EXAMPLES,
+            );
             return;
         }
     };
     if action == "addtemp" && parsed.duration <= 0 {
-        context.send(format_args!(
-            "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
-            format::ERROR
-        ));
+        context.send_error_with_hint(
+            &format!(
+                "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
+                format::ERROR
+            ),
+            "contexts",
+            &PARENT_ADDTEMP_EXAMPLES,
+        );
         return;
     }
     let actor = context.actor();
@@ -605,15 +713,23 @@ pub(crate) async fn group_parent_add(
     let (parsed, contexts) = match parse_parent_args(action, rest) {
         Ok(parsed) => parsed,
         Err(message) => {
-            context.send(format_args!("{}{message}", format::ERROR));
+            context.send_error_with_hint(
+                &format!("{}{message}", format::ERROR),
+                "contexts",
+                &PARENT_ADDTEMP_EXAMPLES,
+            );
             return;
         }
     };
     if action == "addtemp" && parsed.duration <= 0 {
-        context.send(format_args!(
-            "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
-            format::ERROR
-        ));
+        context.send_error_with_hint(
+            &format!(
+                "{}A positive duration is required for `addtemp` (e.g. 30d, 1h)",
+                format::ERROR
+            ),
+            "contexts",
+            &PARENT_ADDTEMP_EXAMPLES,
+        );
         return;
     }
     let actor = context.actor();
@@ -804,23 +920,32 @@ pub(crate) async fn affix_set(
         return;
     }
     let Ok(priority) = args::parse_i32(priority) else {
-        context.send(format_args!("{}Priority must be an integer", format::ERROR));
+        context.send_error_with_hint(
+            &format!("{}Priority must be an integer", format::ERROR),
+            "meta",
+            &AFFIX_EXAMPLES,
+        );
         return;
     };
     // An affix value may contain spaces, so only the trailing `key=value` run is split off.
     let (value, duration, contexts) = split_value_duration_contexts(rest, temporary);
     if temporary && duration <= 0 {
-        context.send(format_args!(
-            "{}A positive duration is required (e.g. 30d, 1h)",
-            format::ERROR
-        ));
+        context.send_error_with_hint(
+            &format!(
+                "{}A positive duration is required (e.g. 30d, 1h)",
+                format::ERROR
+            ),
+            "meta",
+            &AFFIX_EXAMPLES,
+        );
         return;
     }
     if value.is_empty() {
-        context.send(format_args!(
-            "{}A prefix or suffix value is required",
-            format::ERROR
-        ));
+        context.send_error_with_hint(
+            &format!("{}A prefix or suffix value is required", format::ERROR),
+            "meta",
+            &AFFIX_EXAMPLES,
+        );
         return;
     }
     let noun = if is_prefix { "prefix" } else { "suffix" };
@@ -1042,7 +1167,7 @@ pub(crate) async fn route(
         return false;
     };
     match *group {
-        "permission" | "perm" | "permissions" | "p" => {
+        "permission" | "perm" | "permissions" | "perms" | "p" => {
             route_permission(context, is_user, target, tail, args).await;
         }
         "parent" | "parents" => {
@@ -1282,7 +1407,11 @@ async fn track_set(
     let contexts = match contexts_only(rest) {
         Ok(contexts) => contexts,
         Err(message) => {
-            context.send(format_args!("{}{message}", format::ERROR));
+            context.send_error_with_hint(
+                &format!("{}{message}", format::ERROR),
+                "track",
+                &PARENT_SETTRACK_EXAMPLES,
+            );
             return;
         }
     };
@@ -1667,10 +1796,11 @@ async fn affix_by_name(context: &Ctx<'_>, is_user: bool, target: &str, edit: Aff
     let temporary = action.contains("temp");
     if matches!(action, "set" | "add" | "settemp" | "addtemp") {
         if !has_value {
-            context.send(format_args!(
-                "{}A prefix or suffix value is required",
-                format::ERROR
-            ));
+            context.send_error_with_hint(
+                &format!("{}A prefix or suffix value is required", format::ERROR),
+                "meta",
+                &AFFIX_EXAMPLES,
+            );
             return;
         }
         let replace = action.starts_with("set");
