@@ -111,10 +111,14 @@ for req in \
     "$JAVA_DIR/docs/storefront/paper.md" \
     "$JAVA_DIR/docs/storefront/fabric.md" \
     "$JAVA_DIR/docs/storefront/neoforge.md" \
+    "$JAVA_DIR/docs/storefront/mods.md" \
+    "$JAVA_DIR/docs/storefront/hangar.md" \
     "$JAVA_DIR/docs/assets/storefront-banner-velocity.png" \
     "$JAVA_DIR/docs/assets/storefront-banner-paper.png" \
     "$JAVA_DIR/docs/assets/storefront-banner-fabric.png" \
     "$JAVA_DIR/docs/assets/storefront-banner-neoforge.png" \
+    "$JAVA_DIR/docs/assets/storefront-banner-mods.png" \
+    "$JAVA_DIR/docs/assets/storefront-banner-hangar.png" \
     "$PUMPKIN_DIR/docs/storefront/pumpkin.md" \
     "$PUMPKIN_DIR/docs/assets/storefront-banner-pumpkin.png"; do
     [[ -s "$req" ]] || fail "missing storefront file: $req"
