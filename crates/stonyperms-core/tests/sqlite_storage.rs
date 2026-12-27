@@ -1083,3 +1083,39 @@ fn rejects_newer_schema_version_on_open() {
         "expected clear schema version error, got: {message}"
     );
 }
+
+#[test]
+fn apply_batch_is_atomic_on_error_and_commits_all_changes_together() {
+    use stonyperms_core::local::storage::{BatchChanges, LocalStorage};
+    use stonyperms_core::local::{Group, LogEntry, Track};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("batch.db");
+    let storage = SqliteStorage::open(&path).unwrap();
+    storage.ensure_defaults().unwrap();
+
+    // Failing batch (empty group name) must roll back earlier writes in the same transaction.
+    let bad = BatchChanges {
+        save_groups: vec![Group::new("should_rollback", 10), Group::new("", 1)],
+        save_tracks: vec![Track::new("t_bad")],
+        append_logs: vec![LogEntry::new(100, "test", "general", "batch", "bad")],
+        ..BatchChanges::default()
+    };
+    assert!(storage.apply_batch(&bad).is_err());
+    let loaded = storage.load_all().unwrap();
+    assert!(!loaded.groups.contains_key("should_rollback"));
+    assert!(!loaded.tracks.contains_key("t_bad"));
+
+    // Valid batch commits all saves, deletes, and log rows together.
+    let good = BatchChanges {
+        save_groups: vec![Group::new("vip", 20)],
+        save_tracks: vec![Track::new("donors")],
+        append_logs: vec![LogEntry::new(101, "test", "general", "batch", "good")],
+        ..BatchChanges::default()
+    };
+    storage.apply_batch(&good).unwrap();
+    let loaded = storage.load_all().unwrap();
+    assert!(loaded.groups.contains_key("vip"));
+    assert!(loaded.tracks.contains_key("donors"));
+    assert!(loaded.logs.iter().any(|l| l.action == "good"));
+}

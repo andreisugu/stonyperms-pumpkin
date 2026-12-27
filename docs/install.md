@@ -173,8 +173,8 @@ registers with a default of **operator level 3**.
 **Upgrading:** `stonyperms.bridge.admin` is no longer accepted. It was an alias for the
 admin node, it is gone, and nothing replaces it: an operator whose groups hold
 `stonyperms.bridge.admin` loses access to `/stonyperms` until `stonyperms-pumpkin:admin`
-is granted. The same release retires the dual command name — the tree answers to
-`/stonyperms` and to nothing else.
+is granted. In bridge mode the tree answers to `/stonyperms` only (so Gate keeps `/sp`);
+in standalone mode `/sp` is registered as an alias matching the other standalone adapters.
 
 Players at permission level 3 or 4 pass the admin node and the write gate as a
 break-glass path even if StonyPerms data has no value for them; non-operator

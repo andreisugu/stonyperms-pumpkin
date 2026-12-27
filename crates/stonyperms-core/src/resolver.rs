@@ -145,17 +145,24 @@ fn synthetic_group_permission(snapshot: &Snapshot, target: &str) -> Option<Decis
     if primary.is_empty() {
         primary = "default".to_owned();
     }
-    let granted = || {
+    let primary_granted = |name: &str| {
         Some(Decision {
             value: Tri::True,
-            source: format!("synthetic:{target}"),
+            source: format!("synthetic:primarygroup:{name}"),
+            node: None,
+        })
+    };
+    let group_granted = |name: &str| {
+        Some(Decision {
+            value: Tri::True,
+            source: format!("synthetic:group:{name}"),
             node: None,
         })
     };
     if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
         let name = name.trim();
         if !name.is_empty() && primary == name {
-            return granted();
+            return primary_granted(name);
         }
         return None;
     }
@@ -172,7 +179,7 @@ fn synthetic_group_permission(snapshot: &Snapshot, target: &str) -> Option<Decis
             .iter()
             .any(|group| group.name.eq_ignore_ascii_case(name))
     {
-        return granted();
+        return group_granted(name);
     }
     None
 }
@@ -330,5 +337,23 @@ mod tests {
             resolve_at(&snapshot, "lobby.only", &BTreeMap::new(), 5).value,
             Tri::Undefined
         );
+    }
+
+    #[test]
+    fn synthetic_group_labels_match_java_and_gate() {
+        let snap = snapshot(Vec::new());
+        let ctx = BTreeMap::new();
+
+        let primary = resolve_at(&snap, "stonyperms.primarygroup.default", &ctx, 5);
+        assert_eq!(primary.value, Tri::True);
+        assert_eq!(primary.source, "synthetic:primarygroup:default");
+
+        let grp = resolve_at(&snap, "stonyperms.group.admin", &ctx, 5);
+        assert_eq!(grp.value, Tri::True);
+        assert_eq!(grp.source, "synthetic:group:admin");
+
+        let short = resolve_at(&snap, "group.admin", &ctx, 5);
+        assert_eq!(short.value, Tri::True);
+        assert_eq!(short.source, "synthetic:group:admin");
     }
 }

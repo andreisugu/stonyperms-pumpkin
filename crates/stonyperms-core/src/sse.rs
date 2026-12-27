@@ -21,6 +21,9 @@ use crate::{Config, Error, Result};
 /// Event name Gate emits immediately after a subscriber connects.
 pub const CONNECTED_EVENT: &str = "connected";
 
+/// Maximum bytes kept in [`SseParser`]'s line or frame buffer (1 MiB).
+pub const MAX_SSE_BUFFER_BYTES: usize = 1 << 20;
+
 /// One decoded `ChangeEvent` from the live change stream.
 ///
 /// Every field has a serde default and unknown members are ignored, so a Gate
@@ -98,6 +101,8 @@ pub struct SseParser {
     data: String,
     id: Option<String>,
     retry: Option<u64>,
+    dropping_line: bool,
+    dropping_frame: bool,
 }
 
 impl SseParser {
@@ -110,21 +115,56 @@ impl SseParser {
             data: String::new(),
             id: None,
             retry: None,
+            dropping_line: false,
+            dropping_frame: false,
         }
     }
 
     /// Feeds one chunk of the response body and returns every completed frame.
     ///
-    /// An incomplete trailing line stays buffered until more bytes arrive.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
-        self.buffer.extend_from_slice(chunk);
+    /// An incomplete trailing line stays buffered until more bytes arrive, capped at
+    /// [`MAX_SSE_BUFFER_BYTES`]. Oversized lines or frames are dropped and parsing recovers
+    /// at the next frame boundary.
+    pub fn push(&mut self, mut chunk: &[u8]) -> Vec<SseFrame> {
         let mut frames = Vec::new();
-        while let Some(line) = self.take_line() {
-            if let Some(frame) = self.process_line(&line) {
-                frames.push(frame);
+        while !chunk.is_empty() {
+            if self.dropping_line {
+                if let Some(pos) = chunk.iter().position(|&b| b == b'\n' || b == b'\r') {
+                    self.dropping_line = false;
+                    // Consume the terminator byte itself; if CRLF was split, the trailing LF
+                    // arrives as an empty line and cleanly resets `dropping_frame`.
+                    chunk = &chunk[pos + 1..];
+                } else {
+                    break;
+                }
+                continue;
+            }
+            let remaining = MAX_SSE_BUFFER_BYTES.saturating_sub(self.buffer.len());
+            if remaining == 0 {
+                self.overflow_line();
+                continue;
+            }
+            let take = chunk.len().min(remaining);
+            self.buffer.extend_from_slice(&chunk[..take]);
+            chunk = &chunk[take..];
+            while let Some(line) = self.take_line() {
+                if let Some(frame) = self.process_line(&line) {
+                    frames.push(frame);
+                }
+            }
+            if self.buffer.len() >= MAX_SSE_BUFFER_BYTES {
+                self.overflow_line();
             }
         }
         frames
+    }
+
+    fn overflow_line(&mut self) {
+        self.buffer.clear();
+        self.event = None;
+        self.data.clear();
+        self.dropping_line = true;
+        self.dropping_frame = true;
     }
 
     /// Flushes the stream at end of input.
@@ -199,7 +239,16 @@ impl SseParser {
 
     fn process_line(&mut self, line: &[u8]) -> Option<SseFrame> {
         if line.is_empty() {
+            if self.dropping_frame {
+                self.dropping_frame = false;
+                self.event = None;
+                self.data.clear();
+                return None;
+            }
             return self.dispatch();
+        }
+        if self.dropping_frame {
+            return None;
         }
         let text = String::from_utf8_lossy(line);
         if text.starts_with(':') {
@@ -215,6 +264,18 @@ impl SseParser {
         match name {
             "event" => self.event = Some(value.to_owned()),
             "data" => {
+                if self
+                    .data
+                    .len()
+                    .saturating_add(value.len())
+                    .saturating_add(1)
+                    > MAX_SSE_BUFFER_BYTES
+                {
+                    self.data.clear();
+                    self.event = None;
+                    self.dropping_frame = true;
+                    return None;
+                }
                 self.data.push_str(value);
                 self.data.push('\n');
             }
@@ -621,5 +682,26 @@ mod tests {
         assert_eq!(connected.event_type, "");
 
         assert!(ChangeEvent::parse("not json").is_err());
+    }
+
+    #[test]
+    fn oversized_line_and_frame_are_dropped_and_parser_recovers() {
+        let mut parser = SseParser::new();
+        let huge_line = vec![b'x'; MAX_SSE_BUFFER_BYTES + 128];
+        assert!(parser.push(&huge_line).is_empty());
+        assert!(parser.buffer.len() <= MAX_SSE_BUFFER_BYTES);
+        let frames = parser.push(b"\n\nevent: reload\ndata: {\"revision\":5}\n\n");
+        let frame = only(&frames);
+        assert_eq!(frame.event.as_deref(), Some("reload"));
+        assert_eq!(frame.data, "{\"revision\":5}");
+
+        let mut parser = SseParser::new();
+        let chunk = format!("data: {}\n", "a".repeat(300_000));
+        for _ in 0..5 {
+            assert!(parser.push(chunk.as_bytes()).is_empty());
+        }
+        assert!(parser.push(b"\n").is_empty());
+        let recovered = parser.push(b"data: ok\n\n");
+        assert_eq!(only(&recovered).data, "ok");
     }
 }

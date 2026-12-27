@@ -2,8 +2,8 @@
 
 `stonyperms-pumpkin`, `stonyperms-gate` and `stonyperms-java` ship as one family: one release
 names the same version in all three repositories. The tag is that number, and nothing else is:
-no `VERSION` file, no manifest version to edit, no copy that can fall out of step. The current
-release is the tag `v0.4.0`.
+no `VERSION` file, no manifest version to edit, no copy that can fall out of step. For example,
+a release tagged `v0.5.5` reports version `0.5.5`.
 
 ## The tag is the source of truth
 
@@ -11,8 +11,8 @@ Every build asks git what it is:
 
 | Checkout | Version |
 | :--- | :--- |
-| exactly on a tag `v0.4.0` | `0.4.0` |
-| 3 commits after `v0.4.0` | `0.4.0-dev.3+gabc1234` |
+| exactly on a tag `v0.5.5` | `0.5.5` |
+| 3 commits after `v0.5.5` | `0.5.5-dev.3+gabc1234` |
 | no reachable tag at all | `0.0.0-dev+gabc1234` |
 | any of the above with uncommitted changes | `…-dirty` |
 
@@ -87,21 +87,21 @@ The version is not bumped; it is tagged, in all three repositories, identically:
 
 ```bash
 # in each of stonyperms-pumpkin, stonyperms-java, stonyperms-gate
-git tag -a v0.4.0 -m 'StonyPerms v0.4.0'
-git push origin v0.4.0
+git tag -a v0.5.6 -m 'StonyPerms v0.5.6'
+git push origin v0.5.6
 ```
 
 Then verify the family agrees:
 
 ```bash
-scripts/check-release-parity.sh --local v0.4.0   # before the pushes, from any of the three
-scripts/check-release-parity.sh v0.4.0           # after them, against GitHub
+scripts/check-release-parity.sh --local v0.5.6   # before the pushes, from any of the three
+scripts/check-release-parity.sh v0.5.6           # after them, against GitHub
 ```
 
 A missing tag exits non-zero and names the repository. An unreachable GitHub API is skipped
 with exit 0, so an offline workstation is not a failed release. Nothing is committed to change
-the version, so there is no window in which two repositories announce `0.4.0` and the third
-still says `0.3.0`.
+the version, so there is no window in which two repositories announce `0.5.6` and the third
+still says `0.5.5`.
 
 ## Two channels
 
@@ -124,8 +124,8 @@ says why, and that is the one place the family deliberately differs.
 ### Cutting a versioned release
 
 ```bash
-git tag -a v0.4.0 -m 'StonyPerms v0.4.0'
-git push origin v0.4.0
+git tag -a v0.5.6 -m 'StonyPerms v0.5.6'
+git push origin v0.5.6
 ```
 
 [`release.yml`](../.github/workflows/release.yml) asserts the tag against the derived version,

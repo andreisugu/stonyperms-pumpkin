@@ -57,7 +57,7 @@ use crate::local::editor::{
 };
 use crate::local::engine::{EngineConfig, LocalEngine, now_unix};
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
-use crate::local::storage::{DEFAULT_GROUP, JsonStorage, LocalStorage};
+use crate::local::storage::{BatchChanges, DEFAULT_GROUP, JsonStorage, LocalStorage};
 use crate::model::{
     BulkConstraint, BulkUpdateRequest, BulkUpdateSummary, CheckResponse, CreatedSession,
     GroupRecordResponse, GroupRef, Health, MutationResponse, Revision, SearchHit, SearchResponse,
@@ -920,90 +920,165 @@ impl<S: LocalStorage> LocalBackend<S> {
         let actor = self.resolve_actor(actor);
         let _gate = self.write_gate();
         let engine = self.engine();
-        let existing_groups: Vec<String> = engine.data().groups.keys().cloned().collect();
-        let existing_tracks: Vec<String> = engine.data().tracks.keys().cloned().collect();
-        let existing_users: Vec<Uuid> = engine.data().users.keys().copied().collect();
+        let mut candidate_groups = engine.data().groups.clone();
+        let mut candidate_tracks = engine.data().tracks.clone();
+        let mut candidate_users = engine.data().users.clone();
         let default_group = engine.default_group().to_owned();
         drop(engine);
-        let had_default = existing_groups
-            .iter()
+        let had_default = candidate_groups
+            .keys()
             .any(|name| name.eq_ignore_ascii_case(&default_group));
 
-        if replace {
-            for name in existing_groups {
-                let carried = bundle
-                    .groups
-                    .iter()
-                    .any(|group| group.name.trim().eq_ignore_ascii_case(&name));
-                if !carried && !name.eq_ignore_ascii_case(&default_group) {
-                    self.storage.delete_group(&name)?;
-                }
-            }
-            for name in existing_tracks {
-                if !bundle
-                    .tracks
-                    .iter()
-                    .any(|track| track.name.eq_ignore_ascii_case(&name))
-                {
-                    self.storage.delete_track(&name)?;
-                }
-            }
-            for uuid in existing_users {
-                if !bundle.users.iter().any(|user| user.uuid == uuid) {
-                    self.storage.delete_user(uuid)?;
-                }
-            }
-        }
-
-        let mut groups = 0;
+        let mut clean_groups = Vec::new();
+        let mut imported_group_names = BTreeSet::new();
         for group in &bundle.groups {
             let mut record = group.clone();
             record.name = record.name.trim().to_ascii_lowercase();
             if record.name.is_empty() {
                 continue;
             }
-            self.storage.save_group(&record)?;
-            groups += 1;
+            let sanitized = editor::sanitize_editor_group(record)?;
+            imported_group_names.insert(sanitized.name.clone());
+            clean_groups.push(sanitized);
         }
-        // Gate recreates the configured default group only when the store is left without
-        // one, so an import that omits it must not overwrite the group that was already there.
-        if !had_default
-            && !bundle
-                .groups
-                .iter()
-                .any(|group| group.name.trim().eq_ignore_ascii_case(&default_group))
-        {
-            self.storage.save_group(&Group::new(&default_group, 0))?;
+        let add_default = !had_default && !imported_group_names.contains(&default_group);
+
+        let mut deleted_group_set = BTreeSet::new();
+        let mut batch = BatchChanges::default();
+        if replace {
+            for name in candidate_groups.keys() {
+                if !imported_group_names.contains(name)
+                    && !name.eq_ignore_ascii_case(&default_group)
+                {
+                    deleted_group_set.insert(name.clone());
+                    batch.delete_groups.push(name.clone());
+                }
+            }
+            for name in &deleted_group_set {
+                candidate_groups.remove(name);
+            }
+        }
+        for group in &clean_groups {
+            candidate_groups.insert(group.name.clone(), group.clone());
+        }
+        if add_default {
+            let fallback = Group::new(&default_group, 0);
+            candidate_groups.insert(default_group.clone(), fallback.clone());
+            batch.save_groups.push(fallback);
         }
 
-        let mut tracks = 0;
+        let final_group_names: BTreeSet<String> = candidate_groups.keys().cloned().collect();
+        let mut clean_tracks = Vec::new();
+        let mut imported_track_names = BTreeSet::new();
         for track in &bundle.tracks {
             let mut record = track.clone();
             record.name = record.name.trim().to_ascii_lowercase();
             if record.name.is_empty() {
                 continue;
             }
-            self.storage.save_track(&record)?;
-            tracks += 1;
+            let sanitized = editor::sanitize_editor_track(record, &final_group_names)?;
+            imported_track_names.insert(sanitized.name.clone());
+            clean_tracks.push(sanitized);
+        }
+        if replace {
+            for name in candidate_tracks.keys() {
+                if !imported_track_names.contains(name) {
+                    batch.delete_tracks.push(name.clone());
+                }
+            }
+            for name in &batch.delete_tracks {
+                candidate_tracks.remove(name);
+            }
+        }
+        for track in &clean_tracks {
+            candidate_tracks.insert(track.name.clone(), track.clone());
         }
 
-        let mut users = 0;
+        let mut clean_users = Vec::new();
+        let mut imported_user_ids = BTreeSet::new();
         for user in &bundle.users {
             if user.uuid.is_nil() {
                 continue;
             }
-            self.storage.save_user(user)?;
-            users += 1;
+            let sanitized =
+                editor::sanitize_editor_user_with_default(user.clone(), &default_group)?;
+            imported_user_ids.insert(sanitized.uuid);
+            clean_users.push(sanitized);
+        }
+        if replace {
+            for uuid in candidate_users.keys() {
+                if !imported_user_ids.contains(uuid) {
+                    batch.delete_users.push(*uuid);
+                }
+            }
+            for uuid in &batch.delete_users {
+                candidate_users.remove(uuid);
+            }
+        }
+        for user in &clean_users {
+            candidate_users.insert(user.uuid, user.clone());
         }
 
-        self.append_entry(
+        // Cascade any groups removed by `--replace` out of surviving groups, tracks, and users.
+        let mut cascaded_groups = Vec::new();
+        let mut cascaded_tracks = Vec::new();
+        let mut cascaded_users = Vec::new();
+        if !deleted_group_set.is_empty() {
+            (cascaded_groups, cascaded_tracks, cascaded_users) = cascade_deleted_group_refs(
+                &mut candidate_groups,
+                &mut candidate_tracks,
+                &mut candidate_users,
+                &deleted_group_set,
+                &default_group,
+            );
+        }
+
+        if detect_inheritance_cycle(&candidate_groups).is_some() {
+            return Err(inheritance_cycle());
+        }
+
+        let mut saved_groups: BTreeMap<String, Group> = BTreeMap::new();
+        for group in clean_groups {
+            saved_groups.insert(group.name.clone(), group);
+        }
+        for group in cascaded_groups {
+            saved_groups.insert(group.name.clone(), group);
+        }
+        let groups = saved_groups.len();
+        batch.save_groups.extend(saved_groups.into_values());
+
+        let mut saved_tracks: BTreeMap<String, Track> = BTreeMap::new();
+        for track in clean_tracks {
+            saved_tracks.insert(track.name.clone(), track);
+        }
+        for track in cascaded_tracks {
+            saved_tracks.insert(track.name.clone(), track);
+        }
+        let tracks = saved_tracks.len();
+        batch.save_tracks.extend(saved_tracks.into_values());
+
+        let mut saved_users: BTreeMap<Uuid, User> = BTreeMap::new();
+        for user in clean_users {
+            saved_users.insert(user.uuid, user);
+        }
+        for user in cascaded_users {
+            saved_users.insert(user.uuid, user);
+        }
+        let users = saved_users.len();
+        batch.save_users.extend(saved_users.into_values());
+
+        if let Some(entry) = self.maybe_audit_entry(
             &actor,
             "general",
             "system",
             &format!(
                 "Imported {groups} groups, {tracks} tracks, {users} users (replace={replace})"
             ),
-        )?;
+        ) {
+            batch.append_logs.push(entry);
+        }
+
+        self.storage.apply_batch(&batch)?;
         self.reload_engine()?;
         let revision = self.bump_revision();
         Ok(ImportSummary {
@@ -1876,17 +1951,19 @@ impl<S: LocalStorage> LocalBackend<S> {
         }
         drop(engine);
 
-        for group in &other_groups {
-            self.storage.save_group(group)?;
+        let mut batch = BatchChanges {
+            save_groups: other_groups,
+            save_tracks: tracks,
+            save_users: users,
+            delete_groups: vec![name.clone()],
+            ..BatchChanges::default()
+        };
+        if let Some(entry) =
+            self.maybe_audit_entry(&actor, "group", &name, &format!("Deleted group {name}"))
+        {
+            batch.append_logs.push(entry);
         }
-        for track in &tracks {
-            self.storage.save_track(track)?;
-        }
-        for user in &users {
-            self.storage.save_user(user)?;
-        }
-        self.storage.delete_group(&name)?;
-        self.append_entry(&actor, "group", &name, &format!("Deleted group {name}"))?;
+        self.storage.apply_batch(&batch)?;
         self.reload_engine()?;
         Ok(self.mutation_response())
     }
@@ -1986,27 +2063,25 @@ impl<S: LocalStorage> LocalBackend<S> {
         renamed.name.clone_from(&new_name);
         rewrite_inheritance_refs(&mut renamed.parents, &old_name, &new_name);
 
-        self.storage.save_group(&renamed)?;
-        for group in &other_groups {
-            self.storage.save_group(group)?;
-        }
-        for track in &tracks {
-            self.storage.save_track(track)?;
-        }
-        for user in &users {
-            self.storage.save_user(user)?;
-        }
-        if let Err(error) = self.storage.delete_group(&old_name) {
-            // Compensate the new copy when the old key could not be removed.
-            let _ = self.storage.delete_group(&new_name);
-            return Err(error);
-        }
-        self.append_entry(
+        let mut save_groups = Vec::with_capacity(other_groups.len() + 1);
+        save_groups.push(renamed);
+        save_groups.extend(other_groups);
+        let mut batch = BatchChanges {
+            save_groups,
+            save_tracks: tracks,
+            save_users: users,
+            delete_groups: vec![old_name.clone()],
+            ..BatchChanges::default()
+        };
+        if let Some(entry) = self.maybe_audit_entry(
             &actor,
             "group",
             &new_name,
             &format!("Renamed group '{old_name}' to '{new_name}'"),
-        )?;
+        ) {
+            batch.append_logs.push(entry);
+        }
+        self.storage.apply_batch(&batch)?;
         self.reload_engine()?;
         Ok(self.mutation_response())
     }
@@ -2721,13 +2796,17 @@ impl<S: LocalStorage> LocalBackend<S> {
         if plan.dry_run || (groups.is_empty() && users.is_empty()) {
             return Ok(summary);
         }
-        for group in &groups {
-            self.storage.save_group(group)?;
+        let mut batch = BatchChanges {
+            save_groups: groups,
+            save_users: users,
+            ..BatchChanges::default()
+        };
+        if let Some(entry) =
+            self.maybe_audit_entry(&actor, "general", "bulkupdate", &plan.audit(&summary))
+        {
+            batch.append_logs.push(entry);
         }
-        for user in &users {
-            self.storage.save_user(user)?;
-        }
-        self.append_entry(&actor, "general", "bulkupdate", &plan.audit(&summary))?;
+        self.storage.apply_batch(&batch)?;
         self.reload_engine()?;
         summary.revision = self.bump_revision();
         Ok(summary)
@@ -3191,6 +3270,18 @@ impl<S: LocalStorage> LocalBackend<S> {
     }
 
     /// Appends one audit entry to storage unless audit logging is disabled.
+    /// Builds an audit entry when audit logging is enabled.
+    fn maybe_audit_entry(
+        &self,
+        actor: &str,
+        target_type: &str,
+        target: &str,
+        action: &str,
+    ) -> Option<LogEntry> {
+        self.is_audit_log_enabled()
+            .then(|| LogEntry::new(now_unix(), actor, target_type, target, action))
+    }
+
     fn append_entry(
         &self,
         actor: &str,
@@ -3198,16 +3289,10 @@ impl<S: LocalStorage> LocalBackend<S> {
         target: &str,
         action: &str,
     ) -> Result<()> {
-        if !self.is_audit_log_enabled() {
+        let Some(entry) = self.maybe_audit_entry(actor, target_type, target, action) else {
             return Ok(());
-        }
-        self.storage.append_log(&LogEntry::new(
-            now_unix(),
-            actor,
-            target_type,
-            target,
-            action,
-        ))
+        };
+        self.storage.append_log(&entry)
     }
 
     /// Rebuilds the engine from storage and swaps it in.
@@ -4217,6 +4302,42 @@ fn push_affix(
     now: i64,
 ) -> Result<()> {
     if set_in_context {
+        if affix.expiry > 0 {
+            let has_active = affixes.iter().any(|existing| {
+                same_contexts(&existing.contexts, &affix.contexts) && !existing.is_expired(now)
+            });
+            if modifier == TempModifier::Deny && has_active {
+                return Err(temp_entry_exists());
+            }
+            let has_active_permanent = affixes.iter().any(|existing| {
+                same_contexts(&existing.contexts, &affix.contexts) && existing.expiry <= 0
+            });
+            if has_active_permanent {
+                return Err(temp_entry_exists());
+            }
+            let matching_temp_expiry = affixes
+                .iter()
+                .filter(|existing| {
+                    same_contexts(&existing.contexts, &affix.contexts)
+                        && existing.priority == affix.priority
+                        && existing.expiry > 0
+                })
+                .map(|existing| (existing.expiry, existing.is_expired(now)))
+                .max_by_key(|(expiry, _)| *expiry);
+            let expiry = match matching_temp_expiry {
+                Some((existing_expiry, expired)) => resolve_expiry_with_modifier(
+                    existing_expiry,
+                    affix.expiry,
+                    expired,
+                    modifier,
+                    now,
+                )?,
+                None => affix.expiry,
+            };
+            affixes.retain(|existing| !same_contexts(&existing.contexts, &affix.contexts));
+            affixes.push(Affix { expiry, ..affix });
+            return Ok(());
+        }
         affixes.retain(|existing| !same_contexts(&existing.contexts, &affix.contexts));
         affixes.push(affix);
         return Ok(());
@@ -4286,15 +4407,27 @@ fn set_meta_entry(
     now: i64,
 ) -> Result<()> {
     if entry.expiry <= 0 && entry.contexts.is_empty() {
+        meta.retain(|existing_key, _| !existing_key.eq_ignore_ascii_case(&entry.key));
         meta.insert(entry.key.clone(), entry.value.clone());
-        let global = entries.iter_mut().find(|existing| {
-            existing.key.eq_ignore_ascii_case(&entry.key)
+        let mut replaced = false;
+        entries.retain_mut(|existing| {
+            let is_global_match = existing.key.eq_ignore_ascii_case(&entry.key)
                 && existing.contexts.is_empty()
-                && existing.expiry <= 0
+                && existing.expiry <= 0;
+            if is_global_match {
+                if !replaced {
+                    *existing = entry.clone();
+                    replaced = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
         });
-        match global {
-            Some(existing) => *existing = entry.clone(),
-            None => entries.push(entry.clone()),
+        if !replaced {
+            entries.push(entry.clone());
         }
         return Ok(());
     }
@@ -4320,6 +4453,7 @@ fn set_meta_entry(
         let keeps_permanent_global = stored.expiry <= 0 && stored.contexts.is_empty();
         *existing = stored.clone();
         if keeps_permanent_global {
+            meta.retain(|existing_key, _| !existing_key.eq_ignore_ascii_case(&stored.key));
             meta.insert(stored.key.clone(), stored.value.clone());
         }
         return Ok(());
@@ -4342,14 +4476,9 @@ fn unset_meta_entry_if(
 ) -> bool {
     let mut removed = false;
     if !temp_only && contexts.is_empty() {
-        if meta.remove(key).is_some() {
-            removed = true;
-        } else if let Some(found) = meta
-            .keys()
-            .find(|candidate| candidate.eq_ignore_ascii_case(key))
-            .cloned()
-        {
-            meta.remove(&found);
+        let before = meta.len();
+        meta.retain(|candidate, _| !candidate.eq_ignore_ascii_case(key));
+        if meta.len() != before {
             removed = true;
         }
     }
@@ -4814,7 +4943,7 @@ impl<S: LocalStorage> LocalBackend<S> {
 
         let mut clean_users = Vec::new();
         for raw in payload.users {
-            let user = editor::sanitize_editor_user(raw)?;
+            let user = editor::sanitize_editor_user_with_default(raw, &default_group)?;
             if deleted_user_set.contains(&user.uuid) {
                 continue;
             }
@@ -4848,51 +4977,83 @@ impl<S: LocalStorage> LocalBackend<S> {
             ..EditorApplySummary::default()
         };
 
+        let mut batch = BatchChanges::default();
+        let mut saved_groups: BTreeMap<String, Group> = BTreeMap::new();
+        let mut saved_tracks: BTreeMap<String, Track> = BTreeMap::new();
+        let mut saved_users: BTreeMap<Uuid, User> = BTreeMap::new();
+
         for group in clean_groups {
             if current_groups.get(&group.name) == Some(&group) {
                 continue;
             }
-            self.storage.save_group(&group)?;
-            current_groups.insert(group.name.clone(), group);
+            current_groups.insert(group.name.clone(), group.clone());
+            saved_groups.insert(group.name.clone(), group);
             summary.groups_updated += 1;
         }
         for name in deleted_groups {
             if current_groups.remove(&name).is_none() {
                 continue;
             }
-            self.storage.delete_group(&name)?;
+            batch.delete_groups.push(name);
             summary.groups_deleted += 1;
         }
         for track in clean_tracks {
             if current_tracks.get(&track.name) == Some(&track) {
                 continue;
             }
-            self.storage.save_track(&track)?;
-            current_tracks.insert(track.name.clone(), track);
+            current_tracks.insert(track.name.clone(), track.clone());
+            saved_tracks.insert(track.name.clone(), track);
             summary.tracks_updated += 1;
         }
         for name in deleted_tracks {
             if current_tracks.remove(&name).is_none() {
                 continue;
             }
-            self.storage.delete_track(&name)?;
+            batch.delete_tracks.push(name);
             summary.tracks_deleted += 1;
         }
         for user in clean_users {
             if current_users.get(&user.uuid) == Some(&user) {
                 continue;
             }
-            self.storage.save_user(&user)?;
-            current_users.insert(user.uuid, user);
+            current_users.insert(user.uuid, user.clone());
+            saved_users.insert(user.uuid, user);
             summary.users_updated += 1;
         }
         for uuid in deleted_user_set {
             if current_users.remove(&uuid).is_none() {
                 continue;
             }
-            self.storage.delete_user(uuid)?;
+            batch.delete_users.push(uuid);
             summary.users_deleted += 1;
         }
+
+        if !deleted_group_set.is_empty() {
+            let (cascaded_groups, cascaded_tracks, cascaded_users) = cascade_deleted_group_refs(
+                &mut current_groups,
+                &mut current_tracks,
+                &mut current_users,
+                &deleted_group_set,
+                &default_group,
+            );
+            for group in cascaded_groups {
+                saved_groups.insert(group.name.clone(), group);
+            }
+            for track in cascaded_tracks {
+                saved_tracks.insert(track.name.clone(), track);
+            }
+            for user in cascaded_users {
+                saved_users.insert(user.uuid, user);
+            }
+        }
+
+        if detect_inheritance_cycle(&current_groups).is_some() {
+            return Err(inheritance_cycle());
+        }
+
+        batch.save_groups = saved_groups.into_values().collect();
+        batch.save_tracks = saved_tracks.into_values().collect();
+        batch.save_users = saved_users.into_values().collect();
 
         let total_changes = summary.groups_updated
             + summary.groups_deleted
@@ -4903,7 +5064,7 @@ impl<S: LocalStorage> LocalBackend<S> {
         if total_changes == 0 {
             return Ok(summary);
         }
-        self.append_entry(
+        if let Some(entry) = self.maybe_audit_entry(
             actor,
             "general",
             "web-editor",
@@ -4916,11 +5077,97 @@ impl<S: LocalStorage> LocalBackend<S> {
                 summary.users_updated,
                 summary.users_deleted
             ),
-        )?;
+        ) {
+            batch.append_logs.push(entry);
+        }
+        self.storage.apply_batch(&batch)?;
         self.reload_engine()?;
         summary.revision = self.bump_revision();
         Ok(summary)
     }
+}
+
+/// Detects any transitive inheritance cycle in `groups` using iterative three-color DFS.
+fn detect_inheritance_cycle(groups: &BTreeMap<String, Group>) -> Option<String> {
+    // 1 = visiting (on active stack), 2 = finished (acyclic).
+    let mut state: BTreeMap<String, u8> = BTreeMap::new();
+    for start in groups.keys() {
+        if state.contains_key(start) {
+            continue;
+        }
+        state.insert(start.clone(), 1);
+        let mut stack: Vec<(String, usize)> = vec![(start.clone(), 0)];
+        while let Some((node, next_idx)) = stack.last_mut() {
+            let parents = groups
+                .get(node.as_str())
+                .map(|g| g.parents.as_slice())
+                .unwrap_or(&[]);
+            if *next_idx >= parents.len() {
+                state.insert(node.clone(), 2);
+                stack.pop();
+                continue;
+            }
+            let next = parents[*next_idx].group.trim().to_ascii_lowercase();
+            *next_idx += 1;
+            if !groups.contains_key(&next) {
+                continue;
+            }
+            match state.get(&next).copied().unwrap_or(0) {
+                1 => return Some(next),
+                2 => continue,
+                _ => {
+                    state.insert(next.clone(), 1);
+                    stack.push((next, 0));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Strips references to deleted groups from surviving groups, tracks, and users.
+fn cascade_deleted_group_refs(
+    groups: &mut BTreeMap<String, Group>,
+    tracks: &mut BTreeMap<String, Track>,
+    users: &mut BTreeMap<Uuid, User>,
+    deleted_groups: &BTreeSet<String>,
+    default_group: &str,
+) -> (Vec<Group>, Vec<Track>, Vec<User>) {
+    let mut dirty_groups = Vec::new();
+    for group in groups.values_mut() {
+        let before = group.parents.len();
+        group
+            .parents
+            .retain(|parent| !deleted_groups.contains(&parent.group.to_ascii_lowercase()));
+        if group.parents.len() != before {
+            dirty_groups.push(group.clone());
+        }
+    }
+    let mut dirty_tracks = Vec::new();
+    for track in tracks.values_mut() {
+        let before = track.groups.len();
+        track
+            .groups
+            .retain(|name| !deleted_groups.contains(&name.to_ascii_lowercase()));
+        if track.groups.len() != before {
+            dirty_tracks.push(track.clone());
+        }
+    }
+    let mut dirty_users = Vec::new();
+    for user in users.values_mut() {
+        let primary_match = deleted_groups.contains(&user.primary_group.to_ascii_lowercase());
+        let before_parents = user.parents.len();
+        user.parents
+            .retain(|parent| !deleted_groups.contains(&parent.group.to_ascii_lowercase()));
+        let parent_match = user.parents.len() != before_parents;
+        if primary_match {
+            user.primary_group = default_group.to_owned();
+        }
+        if primary_match || parent_match {
+            dirty_users.push(user.clone());
+        }
+    }
+    (dirty_groups, dirty_tracks, dirty_users)
 }
 
 /// Reads a string request field, trimming nothing so callers decide.
@@ -5137,5 +5384,208 @@ mod tests {
             !wildcard_or_contains("essentials.home", "[a-c]"),
             "a pattern with a metacharacter is never searched for as a substring"
         );
+    }
+
+    #[test]
+    fn temp_set_affix_protects_permanent_and_deny() {
+        use super::{TempModifier, push_affix};
+        use crate::local::model::Affix;
+        use std::collections::BTreeMap;
+
+        let mut affixes = vec![Affix {
+            priority: 10,
+            value: "[Perm]".to_owned(),
+            expiry: 0,
+            contexts: BTreeMap::new(),
+        }];
+        let temp = Affix {
+            priority: 20,
+            value: "[Temp]".to_owned(),
+            expiry: 2000,
+            contexts: BTreeMap::new(),
+        };
+        assert!(
+            push_affix(
+                &mut affixes,
+                temp.clone(),
+                true,
+                TempModifier::Replace,
+                1000
+            )
+            .is_err()
+        );
+        assert!(push_affix(&mut affixes, temp.clone(), true, TempModifier::Deny, 1000).is_err());
+        assert_eq!(affixes.len(), 1);
+        assert_eq!(affixes[0].value, "[Perm]");
+        assert_eq!(affixes[0].expiry, 0);
+
+        let mut temp_only = vec![Affix {
+            priority: 10,
+            value: "[OldTemp]".to_owned(),
+            expiry: 5000,
+            contexts: BTreeMap::new(),
+        }];
+        assert!(push_affix(&mut temp_only, temp.clone(), true, TempModifier::Deny, 1000).is_err());
+        let shorter = Affix {
+            priority: 10,
+            value: "[NewTemp]".to_owned(),
+            expiry: 2000,
+            contexts: BTreeMap::new(),
+        };
+        assert!(push_affix(&mut temp_only, shorter, true, TempModifier::Replace, 1000).is_ok());
+        assert_eq!(temp_only[0].expiry, 5000);
+    }
+
+    #[test]
+    fn meta_case_dedupes_on_write_and_removes_all_variants_on_delete() {
+        use super::{TempModifier, set_meta_entry, unset_meta_entry_if};
+        use crate::local::model::MetaEntry;
+        use std::collections::BTreeMap;
+
+        let mut meta = BTreeMap::new();
+        meta.insert("Color".to_owned(), "red".to_owned());
+        meta.insert("COLOR".to_owned(), "blue".to_owned());
+        let mut entries = vec![
+            MetaEntry {
+                key: "Color".to_owned(),
+                value: "red".to_owned(),
+                priority: 0,
+                expiry: 0,
+                contexts: BTreeMap::new(),
+            },
+            MetaEntry {
+                key: "COLOR".to_owned(),
+                value: "blue".to_owned(),
+                priority: 0,
+                expiry: 0,
+                contexts: BTreeMap::new(),
+            },
+        ];
+
+        let replacement = MetaEntry {
+            key: "color".to_owned(),
+            value: "green".to_owned(),
+            priority: 0,
+            expiry: 0,
+            contexts: BTreeMap::new(),
+        };
+        assert!(
+            set_meta_entry(
+                &mut meta,
+                &mut entries,
+                &replacement,
+                TempModifier::Replace,
+                1000
+            )
+            .is_ok()
+        );
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta.get("color").map(String::as_str), Some("green"));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key, "color");
+        assert_eq!(entries[0].value, "green");
+
+        // Also ensure delete removes every pre-existing case variant.
+        meta.insert("CoLoR".to_owned(), "yellow".to_owned());
+        assert!(unset_meta_entry_if(
+            &mut meta,
+            &mut entries,
+            "color",
+            &BTreeMap::new(),
+            false
+        ));
+        assert!(meta.is_empty());
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn import_bundle_sanitizes_cascades_and_rejects_cycles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::LocalBackend;
+        use crate::local::bundle::ExportBundle;
+        use crate::local::engine::EngineConfig;
+        use crate::local::model::{Affix, Group, Inheritance, Track, User};
+        use crate::local::storage::JsonStorage;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir()?;
+        let storage = JsonStorage::new(dir.path())?;
+        let cfg = EngineConfig {
+            default_group: "member".to_owned(),
+            ..EngineConfig::default()
+        };
+        let backend = LocalBackend::new(storage, cfg, "tester")?;
+
+        // Seed a group/track/user referencing `legacy` so replace cascades it away.
+        let mut member = Group::new("member", 0);
+        let mut legacy = Group::new("legacy", 10);
+        legacy.parents.push(Inheritance {
+            group: "member".to_owned(),
+            ..Inheritance::default()
+        });
+        let mut staff = Group::new("staff", 50);
+        staff.parents.push(Inheritance {
+            group: "legacy".to_owned(),
+            ..Inheritance::default()
+        });
+        let mut track = Track::new("t1");
+        track.groups = vec!["member".to_owned(), "legacy".to_owned()];
+        let mut user = User::new(Uuid::new_v4(), "Alex");
+        user.primary_group = String::new();
+        // 256-byte affix must be allowed during import sanitization.
+        member.prefixes.push(Affix {
+            priority: 1,
+            value: "p".repeat(256),
+            ..Affix::default()
+        });
+
+        let mut initial = ExportBundle::new(100, "tester");
+        initial.groups = vec![member.clone(), legacy, staff];
+        initial.tracks = vec![track];
+        initial.users = vec![user.clone()];
+        let summary = backend.import_bundle(&initial, true, Some("tester"))?;
+        assert_eq!(summary.groups, 3);
+        let imported_user = backend.user_record("Alex")?.user;
+        assert_eq!(imported_user["primaryGroup"], "member");
+
+        // Now reject a transitive cycle (a -> b -> a) without modifying the store.
+        let mut a = Group::new("a", 1);
+        a.parents.push(Inheritance {
+            group: "b".to_owned(),
+            ..Inheritance::default()
+        });
+        let mut b = Group::new("b", 2);
+        b.parents.push(Inheritance {
+            group: "a".to_owned(),
+            ..Inheritance::default()
+        });
+        let mut cyclic = ExportBundle::new(101, "tester");
+        cyclic.groups = vec![member.clone(), a, b];
+        assert!(
+            backend
+                .import_bundle(&cyclic, false, Some("tester"))
+                .is_err()
+        );
+        assert!(backend.group_record("a").is_err());
+        assert!(backend.group_record("legacy").is_ok());
+
+        // Editor delete of `legacy` must cascade out of `staff` and `t1`.
+        let payload = crate::local::editor::EditorSavePayload {
+            deleted_groups: vec!["legacy".to_owned()],
+            ..crate::local::editor::EditorSavePayload::default()
+        };
+        let editor_summary = backend.apply_editor_payload("tester", payload)?;
+        assert_eq!(editor_summary.groups_deleted, 1);
+        let staff_after = backend.group_record("staff")?.group;
+        assert!(
+            staff_after
+                .get("parents")
+                .and_then(|v| v.as_array())
+                .is_none_or(Vec::is_empty),
+            "expected legacy parent cascaded out of staff"
+        );
+        let track_after = backend.track_record("t1")?.track;
+        assert_eq!(track_after["groups"], serde_json::json!(["member"]));
+        Ok(())
     }
 }

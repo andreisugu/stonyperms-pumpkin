@@ -90,6 +90,9 @@ fn is_shared(verb: &str) -> bool {
 }
 
 async fn info(context: &Ctx<'_>, target: &str) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.user(target).await {
         Ok(response) => context.send_record(&records::user_lines(&response.user)),
         Err(error) => context.send(format_args!("{}User lookup failed: {error}", format::ERROR)),
@@ -158,6 +161,9 @@ pub(crate) async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
 }
 
 async fn show_tracks(context: &Ctx<'_>, target: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let user = match context.runtime.user(target).await {
         Ok(resp) => resp.user,
         Err(error) => {
@@ -216,6 +222,47 @@ async fn show_tracks(context: &Ctx<'_>, target: &str) {
     context.send_record(&lines);
 }
 
+/// Validates a `user clone` target before clearing destination data.
+fn validate_user_clone_target(
+    src: &Value,
+    source: &str,
+    dest: &str,
+    dest_id: Option<&str>,
+) -> Result<(), String> {
+    let dest_trimmed = dest.trim();
+    if dest_trimmed.is_empty() {
+        return Err("Clone destination user must not be empty.".to_owned());
+    }
+    let src_uuid = records::text(src, "uuid");
+    let src_username = records::text(src, "username");
+    if dest_trimmed.eq_ignore_ascii_case(source.trim())
+        || (!src_username.is_empty() && dest_trimmed.eq_ignore_ascii_case(&src_username))
+        || (!src_uuid.is_empty() && dest_trimmed.eq_ignore_ascii_case(&src_uuid))
+    {
+        return Err("Cannot clone a user onto itself.".to_owned());
+    }
+    if let Ok(parsed) = uuid::Uuid::parse_str(dest_trimmed)
+        && parsed.is_nil()
+    {
+        return Err("Clone destination UUID must not be nil.".to_owned());
+    }
+    if let Some(resolved) = dest_id {
+        let resolved_trimmed = resolved.trim();
+        if resolved_trimmed.is_empty() {
+            return Err("Clone destination user could not be resolved.".to_owned());
+        }
+        if let Ok(parsed) = uuid::Uuid::parse_str(resolved_trimmed)
+            && parsed.is_nil()
+        {
+            return Err("Clone destination UUID must not be nil.".to_owned());
+        }
+        if !src_uuid.is_empty() && resolved_trimmed.eq_ignore_ascii_case(&src_uuid) {
+            return Err("Cannot clone a user onto itself.".to_owned());
+        }
+    }
+    Ok(())
+}
+
 async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     if !context.allow_write() {
         return;
@@ -227,8 +274,27 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
             return;
         }
     };
+    if let Err(reason) = validate_user_clone_target(&src, source, dest, None) {
+        context.send(format_args!("{}{reason}", format::ERROR));
+        return;
+    }
     let actor = context.actor();
     let dest_id = entities::resolve_user_id(context, dest).await;
+    if let Err(reason) = validate_user_clone_target(&src, source, dest, Some(&dest_id)) {
+        context.send(format_args!("{}{reason}", format::ERROR));
+        return;
+    }
+    // Verify a non-UUID offline destination actually exists before calling destructive clear.
+    if context.online_player(dest).is_none()
+        && uuid::Uuid::parse_str(dest_id.trim()).is_err()
+        && let Err(error) = context.runtime.user(&dest_id).await
+    {
+        context.send(format_args!(
+            "{}Clone target lookup failed: {error}",
+            format::ERROR
+        ));
+        return;
+    }
     let mut last_rev = match context
         .runtime
         .clear_user(&dest_id, "all", Some(&actor))
@@ -418,4 +484,47 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         format::OK
     ));
     entities::after_user_write(context, dest).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn user_clone_validation_rejects_self_nil_and_empty_targets() {
+        let src = json!({
+            "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "username": "Notch"
+        });
+        assert!(validate_user_clone_target(&src, "Notch", "Notch", None).is_err());
+        assert!(validate_user_clone_target(&src, "notch", "NOTCH", None).is_err());
+        assert!(
+            validate_user_clone_target(&src, "Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5", None)
+                .is_err()
+        );
+        assert!(
+            validate_user_clone_target(
+                &src,
+                "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+                "Alex",
+                Some("069a79f4-44e9-4726-a5be-fca90e38aaf5")
+            )
+            .is_err()
+        );
+        assert!(
+            validate_user_clone_target(&src, "Notch", "00000000-0000-0000-0000-000000000000", None)
+                .is_err()
+        );
+        assert!(validate_user_clone_target(&src, "Notch", "   ", None).is_err());
+        assert!(
+            validate_user_clone_target(
+                &src,
+                "Notch",
+                "Alex",
+                Some("ec561538-f3fd-461d-aff5-086b22154bce")
+            )
+            .is_ok()
+        );
+    }
 }

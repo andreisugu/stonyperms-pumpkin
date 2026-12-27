@@ -51,6 +51,44 @@ pub const DEFAULT_DATABASE_FILE: &str = "stonyperms.db";
 /// Table prefix Gate applies to every table when the configuration names none.
 pub const DEFAULT_TABLE_PREFIX: &str = "stonyperms_";
 
+/// Multi-entity storage mutation applied as one batch.
+///
+/// `SqliteStorage` executes every upsert, deletion, and audit log entry inside a single
+/// `BEGIN IMMEDIATE ... COMMIT` transaction. `JsonStorage` validates all records up front and
+/// writes new/updated files before removing deleted ones so readers never observe missing
+/// replacements during renames or `--replace` imports.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BatchChanges {
+    /// Users to insert or replace.
+    pub save_users: Vec<User>,
+    /// User UUIDs to remove.
+    pub delete_users: Vec<Uuid>,
+    /// Groups to insert or replace.
+    pub save_groups: Vec<Group>,
+    /// Group names to remove (lowercased).
+    pub delete_groups: Vec<String>,
+    /// Tracks to insert or replace.
+    pub save_tracks: Vec<Track>,
+    /// Track names to remove (lowercased).
+    pub delete_tracks: Vec<String>,
+    /// Audit log entries to append alongside the entity changes.
+    pub append_logs: Vec<LogEntry>,
+}
+
+impl BatchChanges {
+    /// Returns true when the batch contains no mutations or audit entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.save_users.is_empty()
+            && self.delete_users.is_empty()
+            && self.save_groups.is_empty()
+            && self.delete_groups.is_empty()
+            && self.save_tracks.is_empty()
+            && self.delete_tracks.is_empty()
+            && self.append_logs.is_empty()
+    }
+}
+
 /// The record operations a standalone backend needs from a store.
 ///
 /// [`JsonStorage`] implements the canonical flat-file layout, and `SqliteStorage` implements
@@ -84,6 +122,10 @@ pub trait LocalStorage: std::fmt::Debug {
 
     /// Appends one audit entry.
     fn append_log(&self, entry: &LogEntry) -> Result<()>;
+
+    /// Applies a multi-entity batch atomically where supported (SQLite transaction), or
+    /// saves replacements before removing deleted records (JSON files).
+    fn apply_batch(&self, changes: &BatchChanges) -> Result<()>;
 }
 
 /// Serializes `.tmp` writes across every storage handle in this process.
@@ -349,6 +391,77 @@ impl JsonStorage {
         self.write_json(&self.logs_path(), &logs)
     }
 
+    /// Applies a multi-entity batch by validating every upsert up front, writing all new/updated
+    /// records before removing deleted ones, and rewriting `groups.json`, `tracks.json`, and
+    /// `logs.json` once each.
+    pub fn apply_batch(&self, changes: &BatchChanges) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        for user in &changes.save_users {
+            if user.uuid.is_nil() {
+                return Err(Error::Storage("invalid user for save".to_owned()));
+            }
+        }
+        for group in &changes.save_groups {
+            if group.name.trim().is_empty() {
+                return Err(Error::Storage("invalid group for save".to_owned()));
+            }
+        }
+        for track in &changes.save_tracks {
+            if track.name.trim().is_empty() {
+                return Err(Error::Storage("invalid track for save".to_owned()));
+            }
+        }
+
+        // Write updated/new user records before removing deleted records or updating maps.
+        for user in &changes.save_users {
+            self.write_json(&self.user_path(user.uuid), user)?;
+        }
+
+        if !changes.save_groups.is_empty() || !changes.delete_groups.is_empty() {
+            let mut groups = self.load_groups()?;
+            for group in &changes.save_groups {
+                let name = group.name.trim().to_ascii_lowercase();
+                let mut stored = group.clone();
+                stored.name.clone_from(&name);
+                groups.insert(name, stored);
+            }
+            for name in &changes.delete_groups {
+                groups.remove(&name.trim().to_ascii_lowercase());
+            }
+            self.write_json(&self.groups_path(), &groups)?;
+        }
+
+        if !changes.save_tracks.is_empty() || !changes.delete_tracks.is_empty() {
+            let mut tracks = self.load_tracks()?;
+            for track in &changes.save_tracks {
+                let name = track.name.trim().to_ascii_lowercase();
+                let mut stored = track.clone();
+                stored.name.clone_from(&name);
+                tracks.insert(name, stored);
+            }
+            for name in &changes.delete_tracks {
+                tracks.remove(&name.trim().to_ascii_lowercase());
+            }
+            self.write_json(&self.tracks_path(), &tracks)?;
+        }
+
+        for uuid in &changes.delete_users {
+            remove_file(&self.user_path(*uuid))?;
+        }
+
+        if !changes.append_logs.is_empty() {
+            let mut logs = self.load_logs()?;
+            logs.extend(changes.append_logs.iter().cloned());
+            if logs.len() > MAX_LOG_ENTRIES {
+                logs.drain(..logs.len() - MAX_LOG_ENTRIES);
+            }
+            self.write_json(&self.logs_path(), &logs)?;
+        }
+        Ok(())
+    }
+
     /// Serializes `value` with the canonical layout and writes it atomically.
     fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<()> {
         let json = to_canonical_json(value)?;
@@ -404,6 +517,10 @@ impl LocalStorage for JsonStorage {
 
     fn append_log(&self, entry: &LogEntry) -> Result<()> {
         JsonStorage::append_log(self, entry)
+    }
+
+    fn apply_batch(&self, changes: &BatchChanges) -> Result<()> {
+        JsonStorage::apply_batch(self, changes)
     }
 }
 
@@ -492,6 +609,14 @@ impl LocalStorage for StandaloneStore {
             Self::Json(store) => LocalStorage::append_log(store, entry),
             #[cfg(feature = "sqlite")]
             Self::Sqlite(store) => LocalStorage::append_log(store, entry),
+        }
+    }
+
+    fn apply_batch(&self, changes: &BatchChanges) -> Result<()> {
+        match self {
+            Self::Json(store) => LocalStorage::apply_batch(store, changes),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(store) => LocalStorage::apply_batch(store, changes),
         }
     }
 }

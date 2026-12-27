@@ -392,9 +392,6 @@ impl LocalEngine {
                 };
             }
         }
-        if let Some(result) = self.synthetic_group_check(group, &target, contexts, now) {
-            return result;
-        }
         CheckResult::undefined()
     }
 
@@ -405,9 +402,14 @@ impl LocalEngine {
         contexts: &BTreeMap<String, String>,
         now: i64,
     ) -> Option<CheckResult> {
-        let synthetic = |name: &str| CheckResult {
+        let primary_synthetic = |name: &str| CheckResult {
             value: Tri::True,
-            source: format!("synthetic:{name}"),
+            source: format!("synthetic:primarygroup:{name}"),
+            node: None,
+        };
+        let group_synthetic = |name: &str| CheckResult {
+            value: Tri::True,
+            source: format!("synthetic:group:{name}"),
             node: None,
         };
         if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
@@ -417,7 +419,7 @@ impl LocalEngine {
                     .resolve_primary_group_at(Some(user), contexts, now)
                     .eq_ignore_ascii_case(name)
             {
-                return Some(synthetic(target));
+                return Some(primary_synthetic(name));
             }
             return None;
         }
@@ -432,50 +434,14 @@ impl LocalEngine {
             .resolve_primary_group_at(Some(user), contexts, now)
             .eq_ignore_ascii_case(name)
         {
-            return Some(synthetic(target));
+            return Some(group_synthetic(name));
         }
         if self
             .resolve_inherited_groups(user, contexts, now)
             .iter()
             .any(|group| group.name.eq_ignore_ascii_case(name))
         {
-            return Some(synthetic(target));
-        }
-        None
-    }
-
-    fn synthetic_group_check(
-        &self,
-        group: &Group,
-        target: &str,
-        contexts: &BTreeMap<String, String>,
-        now: i64,
-    ) -> Option<CheckResult> {
-        let synthetic = |name: &str| CheckResult {
-            value: Tri::True,
-            source: format!("synthetic:{name}"),
-            node: None,
-        };
-        if let Some(name) = target.strip_prefix("stonyperms.primarygroup.") {
-            let name = name.trim();
-            if !name.is_empty() && group.name.eq_ignore_ascii_case(name) {
-                return Some(synthetic(target));
-            }
-            return None;
-        }
-        let name = target
-            .strip_prefix("stonyperms.group.")
-            .or_else(|| target.strip_prefix("group."))?
-            .trim();
-        if name.is_empty() {
-            return None;
-        }
-        if self
-            .resolve_group_hierarchy(group, contexts, now)
-            .iter()
-            .any(|candidate| candidate.name.eq_ignore_ascii_case(name))
-        {
-            return Some(synthetic(target));
+            return Some(group_synthetic(name));
         }
         None
     }
@@ -1203,4 +1169,55 @@ pub fn select_best_node<'a>(
         }
     }
     best.map(|(node, exact, _)| (node, exact))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::model::Inheritance;
+
+    #[test]
+    fn synthetic_labels_match_java_and_do_not_apply_to_groups() {
+        let mut vip = Group::new("vip", 50);
+        vip.parents.push(Inheritance {
+            group: "default".to_owned(),
+            ..Inheritance::default()
+        });
+        let default = Group::new("default", 0);
+        let mut groups = BTreeMap::new();
+        groups.insert("default".to_owned(), default);
+        groups.insert("vip".to_owned(), vip.clone());
+        let engine = LocalEngine::new(
+            DataBundle {
+                groups,
+                ..DataBundle::default()
+            },
+            EngineConfig::default(),
+        );
+        let mut user = User::new(Uuid::new_v4(), "Tester");
+        user.primary_group = "vip".to_owned();
+        let ctx = BTreeMap::new();
+
+        let primary = engine.evaluate_at(Some(&user), "stonyperms.primarygroup.vip", &ctx, 1000);
+        assert_eq!(primary.value, Tri::True);
+        assert_eq!(primary.source, "synthetic:primarygroup:vip");
+
+        let grp = engine.evaluate_at(Some(&user), "stonyperms.group.default", &ctx, 1000);
+        assert_eq!(grp.value, Tri::True);
+        assert_eq!(grp.source, "synthetic:group:default");
+
+        let short_grp = engine.evaluate_at(Some(&user), "group.vip", &ctx, 1000);
+        assert_eq!(short_grp.value, Tri::True);
+        assert_eq!(short_grp.source, "synthetic:group:vip");
+
+        let group_primary =
+            engine.group_permission_value_at(Some(&vip), "stonyperms.primarygroup.vip", &ctx, 1000);
+        assert_eq!(group_primary.value, Tri::Undefined);
+        assert_eq!(group_primary.source, "default (undefined)");
+
+        let group_membership =
+            engine.group_permission_value_at(Some(&vip), "group.default", &ctx, 1000);
+        assert_eq!(group_membership.value, Tri::Undefined);
+        assert_eq!(group_membership.source, "default (undefined)");
+    }
 }

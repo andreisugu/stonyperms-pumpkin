@@ -11,6 +11,22 @@ use stonyperms_core::{Error, Result};
 #[cfg(target_os = "wasi")]
 use wstd::http::{Body, BodyExt, Client, Request};
 
+/// Maximum response body size buffered by [`WasiTransport::send`] (16 MiB).
+#[cfg(target_os = "wasi")]
+pub const MAX_RESPONSE_BODY_BYTES: usize = 16 << 20;
+
+/// Appends `chunk` to `buf`, failing before allocation if the total would exceed `max`.
+#[cfg_attr(not(any(target_os = "wasi", test)), allow(dead_code))]
+fn append_bounded(buf: &mut Vec<u8>, chunk: &[u8], max: usize) -> Result<()> {
+    if buf.len().saturating_add(chunk.len()) > max {
+        return Err(Error::Transport(format!(
+            "response body exceeded {max} bytes"
+        )));
+    }
+    buf.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// WASI HTTP transport used inside the Pumpkin component.
 #[derive(Clone, Debug)]
 pub struct WasiTransport {
@@ -75,14 +91,14 @@ impl Transport for WasiTransport {
                     String::from_utf8_lossy(value.as_bytes()).into_owned(),
                 );
             }
-            let body = response
-                .into_body()
-                .into_boxed_body()
-                .collect()
-                .await
-                .map_err(|error| Error::Transport(error.to_string()))?
-                .to_bytes()
-                .to_vec();
+            let mut body_stream = response.into_body();
+            let mut body = Vec::new();
+            while let Some(frame) = body_stream.frame().await {
+                let frame = frame.map_err(|error| Error::Transport(error.to_string()))?;
+                if let Some(data) = frame.data_ref() {
+                    append_bounded(&mut body, data, MAX_RESPONSE_BODY_BYTES)?;
+                }
+            }
             Ok(HttpResponse {
                 status,
                 headers,
@@ -154,5 +170,20 @@ impl Transport for WasiTransport {
                 "WASI HTTP is only available in the wasm32-wasip3 component".to_owned(),
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_body_append_enforces_cap() {
+        let mut buf = Vec::new();
+        assert!(append_bounded(&mut buf, b"hello", 10).is_ok());
+        assert!(append_bounded(&mut buf, b"world!", 10).is_err());
+        assert_eq!(buf, b"hello");
+        assert!(append_bounded(&mut buf, b"world", 10).is_ok());
+        assert_eq!(buf, b"helloworld");
     }
 }

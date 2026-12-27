@@ -79,6 +79,9 @@ fn is_shared(verb: &str) -> bool {
 }
 
 pub(crate) async fn list(context: &Ctx<'_>) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.groups().await {
         Ok(response) => {
             context.send_record(&records::group_list_lines(records::array(
@@ -93,6 +96,9 @@ pub(crate) async fn list(context: &Ctx<'_>) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.group(name).await {
         Ok(response) => context.send_record(&records::group_lines(&response.group)),
         Err(error) => context.send(format_args!(
@@ -103,6 +109,9 @@ async fn info(context: &Ctx<'_>, name: &str) {
 }
 
 async fn members(context: &Ctx<'_>, name: &str) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.group_members(name).await {
         Ok(response) => context.send_record(&records::member_lines(
             name,
@@ -195,6 +204,9 @@ async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
 }
 
 async fn show_tracks(context: &Ctx<'_>, name: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let lower = name.to_ascii_lowercase();
     match context.runtime.tracks().await {
         Ok(response) => {
@@ -373,11 +385,35 @@ async fn copy_group_into(
     Ok(last)
 }
 
+/// Validates source and destination names for `group clone` before mutating storage.
+fn validate_group_clone_names(source: &str, dest: &str) -> Result<String, String> {
+    let src = source.trim().to_ascii_lowercase();
+    let dst = dest.trim().to_ascii_lowercase();
+    if dst.is_empty()
+        || dst.len() > 64
+        || !dst.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'+' | b'-')
+        })
+    {
+        return Err("Group name must be 1-64 characters matching [a-z0-9_+-].".to_owned());
+    }
+    if src == dst {
+        return Err("Cannot clone a group onto itself.".to_owned());
+    }
+    Ok(dst)
+}
+
 async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
     if !context.allow_write() {
         return;
     }
-    let dest = new_name.to_ascii_lowercase();
+    let dest = match validate_group_clone_names(name, new_name) {
+        Ok(dest) => dest,
+        Err(reason) => {
+            context.send(format_args!("{}{reason}", format::ERROR));
+            return;
+        }
+    };
     let actor = context.actor();
     let src = match context.runtime.group(name).await {
         Ok(resp) => resp.group,
@@ -389,6 +425,13 @@ async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
             return;
         }
     };
+    if context.runtime.group(&dest).await.is_ok() {
+        context.send(format_args!(
+            "{}Group '{dest}' already exists.",
+            format::ERROR
+        ));
+        return;
+    }
     let result = copy_group_into(context, &src, &dest, &actor).await;
     let summary = format!("Cloned group '{name}' to '{dest}'");
     if report(context, &summary, result) {
@@ -579,5 +622,23 @@ fn report(
             context.send(format_args!("{}Operation failed: {error}", format::ERROR));
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_clone_validation_rejects_self_and_invalid_names() {
+        assert!(validate_group_clone_names("vip", "vip").is_err());
+        assert!(validate_group_clone_names("VIP", "vip").is_err());
+        assert!(validate_group_clone_names("vip", "").is_err());
+        assert!(validate_group_clone_names("vip", "bad name!").is_err());
+        assert!(validate_group_clone_names("vip", &"a".repeat(65)).is_err());
+        assert_eq!(
+            validate_group_clone_names("vip", "VIP_Plus+1"),
+            Ok("vip_plus+1".to_owned())
+        );
     }
 }

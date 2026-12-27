@@ -403,6 +403,9 @@ pub fn convert_luckperms_export(json: &[u8]) -> Result<ExportBundle> {
                 .filter(|s| !s.is_empty())
             {
                 user.primary_group = pg;
+            } else {
+                // Leave blank so import_bundle defaults it to the configured default_group.
+                user.primary_group.clear();
             }
             if let Some(nodes) = user_val.get("nodes").and_then(Value::as_array) {
                 for node_val in nodes {
@@ -865,10 +868,38 @@ pub fn write_export(dir: &Path, raw_name: &str, bundle: &ExportBundle) -> Result
     Ok(target)
 }
 
+/// Reads an export bundle file while enforcing [`MAX_IMPORT_BUNDLE_BYTES`] before buffering it.
+fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
+    let file =
+        fs::File::open(path).map_err(|error| storage_error("open the export bundle", &error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| storage_error("inspect the export bundle", &error))?;
+    if metadata.len() > MAX_IMPORT_BUNDLE_BYTES as u64 {
+        return Err(Error::api(
+            400,
+            "invalid_bundle",
+            format!("export bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_IMPORT_BUNDLE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| storage_error("read the export bundle", &error))?;
+    if bytes.len() > MAX_IMPORT_BUNDLE_BYTES {
+        return Err(Error::api(
+            400,
+            "invalid_bundle",
+            format!("export bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Reads the bundle `raw_name` resolves to under `dir`, plus the file it came from.
 pub fn read_export(dir: &Path, raw_name: &str) -> Result<(PathBuf, ExportBundle)> {
     let (path, gzip) = resolve_export_path(dir, raw_name, false)?;
-    let bytes = fs::read(&path).map_err(|error| storage_error("read the export bundle", &error))?;
+    let bytes = read_bounded_file(&path)?;
     let bundle = decode(&bytes, gzip)?;
     Ok((path, bundle))
 }
@@ -876,7 +907,7 @@ pub fn read_export(dir: &Path, raw_name: &str) -> Result<(PathBuf, ExportBundle)
 /// Reads an explicit LuckPerms export file under `dir` and converts it into a canonical bundle.
 pub fn read_luckperms_export(dir: &Path, raw_name: &str) -> Result<(PathBuf, ExportBundle)> {
     let (path, gzip) = resolve_export_path(dir, raw_name, false)?;
-    let bytes = fs::read(&path).map_err(|error| storage_error("read the export bundle", &error))?;
+    let bytes = read_bounded_file(&path)?;
     let bundle = decode_luckperms(&bytes, gzip)?;
     Ok((path, bundle))
 }
@@ -949,6 +980,18 @@ mod tests {
         assert_eq!(vip.nodes.len(), 3);
         assert_eq!(bundle.users[0].username, "Alex");
         assert_eq!(bundle.users[0].primary_group, "vip");
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_export_file_is_rejected_before_loading()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("huge.json");
+        let file = fs::File::create(&path)?;
+        file.set_len((MAX_IMPORT_BUNDLE_BYTES as u64) + 1)?;
+        let err = read_export(dir.path(), "huge.json");
+        assert!(matches!(err, Err(Error::Api { status: 400, .. })));
         Ok(())
     }
 }

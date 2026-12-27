@@ -141,6 +141,38 @@ impl Ctx<'_> {
         true
     }
 
+    /// Returns false after telling an unprivileged player that read/diagnostic access is required.
+    ///
+    /// Console and operators pass as break-glass. Non-operator players must hold either
+    /// `stonyperms-pumpkin:admin` or `stonyperms-pumpkin:write` so unprivileged players cannot
+    /// read/stop/clear/paste the global verbose stream or enumerate server permissions.
+    pub(crate) fn allow_read(&self) -> bool {
+        let name = self.sender.get_name();
+        if let Some(player) = self.online_player(&name) {
+            if crate::runtime::is_operator(&player) {
+                return true;
+            }
+            let contexts = self.runtime.contexts_for(&player);
+            let uuid = crate::runtime::uuid_of(&player);
+            let write = self
+                .runtime
+                .check_cached(uuid, crate::WRITE_PERMISSION, &contexts);
+            let admin = self
+                .runtime
+                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
+            if !read_allowed(write.value, admin.value) {
+                self.send(format_args!(
+                    "{}You do not have permission (requires {} or {}).",
+                    format::ERROR,
+                    crate::WRITE_PERMISSION,
+                    crate::ADMIN_PERMISSION
+                ));
+                return false;
+            }
+        }
+        true
+    }
+
     /// Looks up an online player by name.
     pub(crate) fn online_player(&self, name: &str) -> Option<pumpkin_plugin_api::Player> {
         self.server.get_player_by_name(name)
@@ -150,6 +182,14 @@ impl Ctx<'_> {
 /// Decides whether a non-operator player has admin access from the resolved admin node.
 fn admin_allowed(admin: Tri) -> bool {
     admin == Tri::True
+}
+
+/// Decides whether a non-operator player has read/diagnostic access.
+///
+/// Operators and console are handled before this check; non-operator players must hold either
+/// `stonyperms-pumpkin:admin` or `stonyperms-pumpkin:write`.
+fn read_allowed(write: Tri, admin: Tri) -> bool {
+    admin == Tri::True || write == Tri::True
 }
 
 /// Decides whether a player has write access from the resolved write/admin nodes.
@@ -896,6 +936,16 @@ mod tests {
         assert!(admin_allowed(Tri::True));
         assert!(!admin_allowed(Tri::False));
         assert!(!admin_allowed(Tri::Undefined));
+    }
+
+    #[test]
+    fn read_gate_requires_write_or_admin_node() {
+        assert!(read_allowed(Tri::True, Tri::Undefined));
+        assert!(read_allowed(Tri::Undefined, Tri::True));
+        assert!(read_allowed(Tri::False, Tri::True));
+        assert!(!read_allowed(Tri::False, Tri::Undefined));
+        assert!(!read_allowed(Tri::Undefined, Tri::Undefined));
+        assert!(!read_allowed(Tri::False, Tri::False));
     }
 
     #[test]

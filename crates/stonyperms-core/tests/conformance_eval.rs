@@ -368,6 +368,67 @@ fn every_eval_case_matches_the_bridge_resolver() {
                 &result.source,
             );
         }
+
+        for group_check in &case.group_checks {
+            let group = groups.get(&group_check.group.to_ascii_lowercase());
+            assert!(
+                group.is_some(),
+                "bridge case {:?} group check references unknown group {:?}",
+                case.name,
+                group_check.group
+            );
+            let group_snapshot = if let Some(group) = group {
+                let resolved = engine.resolve_group_hierarchy(group, &case.contexts, case.now);
+                let mut group_refs = Vec::new();
+                let mut nodes = Vec::new();
+                for current in &resolved {
+                    group_refs.push(GroupRef {
+                        name: current.name.clone(),
+                        display_name: current.display_name().to_owned(),
+                        weight: current.weight,
+                    });
+                    let source = format!("group:{}", current.name);
+                    for node in &current.nodes {
+                        nodes.push(Node {
+                            key: node.key.clone(),
+                            value: node.value,
+                            contexts: node.contexts.clone(),
+                            expiry: node.expiry,
+                            source: source.clone(),
+                            weight: current.weight,
+                            user: false,
+                        });
+                    }
+                }
+                Snapshot {
+                    schema_version: 1,
+                    revision: 1,
+                    groups: group_refs,
+                    nodes,
+                    ..Snapshot::default()
+                }
+            } else {
+                Snapshot::default()
+            };
+            let result = resolve_at(
+                &group_snapshot,
+                &group_check.permission,
+                &case.contexts,
+                case.now,
+            );
+            expect_result(
+                &mut failures,
+                &mut assertions,
+                &format!(
+                    "bridge case {:?} group {:?} perm {:?}",
+                    case.name, group_check.group, group_check.permission
+                ),
+                &group_check.expected,
+                &group_check.source,
+                result.value,
+                &result.source,
+            );
+        }
     }
 
     assert_eq!(executed, spec.cases.len());

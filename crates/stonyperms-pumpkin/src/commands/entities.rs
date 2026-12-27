@@ -174,6 +174,9 @@ pub(crate) async fn permission_info(
     target: &str,
     requested_page: &str,
 ) {
+    if !context.allow_read() {
+        return;
+    }
     let page = args::parse_page(requested_page);
     if is_user {
         match context.runtime.user(target).await {
@@ -388,6 +391,9 @@ pub(crate) async fn permission_unset(
 
 /// `/stonyperms <user|group> <target> parent info`
 pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) {
+    if !context.allow_read() {
+        return;
+    }
     if is_user {
         match context.runtime.user(target).await {
             Ok(response) => context.send_record(&records::parent_lines(
@@ -765,6 +771,23 @@ pub(crate) async fn meta_unset(
     }
 }
 
+/// Returns true when any existing affix entry in `items` is an active permanent affix
+/// matching `contexts`.
+fn has_active_permanent_affix(items: &[Value], contexts: &BTreeMap<String, String>) -> bool {
+    items.iter().any(|item| {
+        if records::number(item, "expiry") > 0 {
+            return false;
+        }
+        let existing_ctx = super::group::json_contexts(item);
+        existing_ctx.len() == contexts.len()
+            && existing_ctx.iter().all(|(key, value)| {
+                contexts
+                    .get(key)
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(value))
+            })
+    })
+}
+
 /// `/stonyperms <user|group> <target> prefix|suffix set|add <priority> <value> [contexts...]`
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn affix_set(
@@ -801,9 +824,21 @@ pub(crate) async fn affix_set(
         return;
     }
     let noun = if is_prefix { "prefix" } else { "suffix" };
+    let field = if is_prefix { "prefixes" } else { "suffixes" };
     let actor = context.actor();
     if is_user {
         let id = resolve_user_id(context, target).await;
+        if temporary
+            && replace
+            && let Ok(existing) = context.runtime.user(&id).await
+            && has_active_permanent_affix(records::array(&existing.user, field), &contexts)
+        {
+            context.send(format_args!(
+                "{}Cannot run temporary set: an active permanent {noun} exists in that context. Use addtemp or remove the permanent {noun} first.",
+                format::ERROR
+            ));
+            return;
+        }
         let runtime = context.runtime;
         let result = match (is_prefix, replace) {
             (true, true) => {
@@ -831,6 +866,17 @@ pub(crate) async fn affix_set(
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
+        return;
+    }
+    if temporary
+        && replace
+        && let Ok(existing) = context.runtime.group(target).await
+        && has_active_permanent_affix(records::array(&existing.group, field), &contexts)
+    {
+        context.send(format_args!(
+            "{}Cannot run temporary set: an active permanent {noun} exists in that context. Use addtemp or remove the permanent {noun} first.",
+            format::ERROR
+        ));
         return;
     }
     let runtime = context.runtime;
@@ -1045,6 +1091,9 @@ async fn route_permission(
 }
 
 async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: &str) {
+    if !context.allow_read() {
+        return;
+    }
     if is_user {
         let (uuid, contexts) = match context.online_player(target) {
             Some(player) => (
@@ -1424,6 +1473,9 @@ async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str)
 }
 
 async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let record = if is_user {
         match context.runtime.user(target).await {
             Ok(resp) => resp.user,
@@ -1712,5 +1764,19 @@ mod tests {
         assert_eq!(meta_noun("addsuffix"), Some((false, "add")));
         assert_eq!(meta_noun("addtempprefix"), Some((true, "addtemp")));
         assert_eq!(meta_noun("addtempsuffix"), Some((false, "addtemp")));
+    }
+
+    #[test]
+    fn detects_active_permanent_affix_in_matching_context() {
+        let global = BTreeMap::new();
+        let mut lobby = BTreeMap::new();
+        lobby.insert("server".to_owned(), "Lobby".to_owned());
+
+        let items = vec![
+            json!({"priority": 10, "value": "[Temp]", "expiry": 1999999999}),
+            json!({"priority": 20, "value": "[VIP]", "expiry": 0, "contexts": {"server": "lobby"}}),
+        ];
+        assert!(!has_active_permanent_affix(&items, &global));
+        assert!(has_active_permanent_affix(&items, &lobby));
     }
 }

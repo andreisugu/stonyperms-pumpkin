@@ -39,6 +39,8 @@ pub(crate) const MAX_EDITOR_USERS: usize = 500;
 const MAX_EDITOR_CONTEXTS: usize = 16;
 /// Maximum bytes in editor text fields (display name, metadata value, context value).
 const MAX_EDITOR_TEXT_LEN: usize = 128;
+/// Maximum bytes in prefix/suffix affix values (matching Gate's `maxAffixValueLen`).
+const MAX_EDITOR_AFFIX_LEN: usize = 256;
 /// Maximum bytes in a permission key.
 const MAX_EDITOR_PERM_LEN: usize = 256;
 /// Maximum bytes in a metadata key.
@@ -532,10 +534,18 @@ fn sanitize_meta_entries(
     Ok((out_entries, out_meta))
 }
 
+/// Validates affix text (max 256 bytes, no control characters).
+fn validate_affix_text(value: &str, what: &str) -> Result<()> {
+    if value.len() > MAX_EDITOR_AFFIX_LEN || !safe_text(value) {
+        return Err(invalid_payload(format!("invalid {what}")));
+    }
+    Ok(())
+}
+
 fn sanitize_affixes(raw: Vec<Affix>) -> Result<Vec<Affix>> {
     let mut out = Vec::with_capacity(raw.len());
     for affix in raw {
-        validate_editor_text(&affix.value, "affix value")?;
+        validate_affix_text(&affix.value, "affix value")?;
         let contexts = sanitize_contexts(affix.contexts)?;
         out.push(Affix {
             priority: affix.priority,
@@ -598,8 +608,9 @@ pub(crate) fn sanitize_editor_track(raw: Track, valid_groups: &BTreeSet<String>)
     Ok(Track { name, groups })
 }
 
-/// Sanitizes one user record from an editor payload.
-pub(crate) fn sanitize_editor_user(raw: User) -> Result<User> {
+/// Sanitizes one user record from an editor or import payload, falling back to `default_group`
+/// when `primaryGroup` is omitted or empty.
+pub(crate) fn sanitize_editor_user_with_default(raw: User, default_group: &str) -> Result<User> {
     let username = raw.username.trim().to_owned();
     validate_editor_text(&username, "username")?;
     let uuid = if raw.uuid.is_nil() {
@@ -611,8 +622,14 @@ pub(crate) fn sanitize_editor_user(raw: User) -> Result<User> {
         raw.uuid
     };
     let primary_group = raw.primary_group.trim().to_ascii_lowercase();
-    let primary_group = if primary_group.is_empty() {
+    let fallback = default_group.trim().to_ascii_lowercase();
+    let fallback = if fallback.is_empty() {
         "default".to_owned()
+    } else {
+        fallback
+    };
+    let primary_group = if primary_group.is_empty() {
+        fallback
     } else {
         entity_name(&primary_group).ok_or_else(|| {
             invalid_payload(format!(

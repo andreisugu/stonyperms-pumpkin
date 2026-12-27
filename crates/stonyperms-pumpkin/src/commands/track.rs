@@ -68,6 +68,9 @@ pub(crate) fn split_groups(groups: &str) -> Vec<String> {
 }
 
 pub(crate) async fn list(context: &Ctx<'_>) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.tracks().await {
         Ok(response) => {
             context.send_record(&records::track_list_lines(records::array(
@@ -82,6 +85,9 @@ pub(crate) async fn list(context: &Ctx<'_>) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.track(name).await {
         Ok(response) => {
             let groups = records::track_groups(&response.track);

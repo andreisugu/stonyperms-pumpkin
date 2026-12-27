@@ -41,7 +41,8 @@ pub use model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, Use
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    DataBundle, JsonStorage, LocalStorage, MAX_LOG_ENTRIES, StandaloneStore, to_canonical_json,
+    BatchChanges, DataBundle, JsonStorage, LocalStorage, MAX_LOG_ENTRIES, StandaloneStore,
+    to_canonical_json,
 };
 
 /// Standalone backend over whichever store `standalone.storage_type` selected.
@@ -55,10 +56,20 @@ pub type StandaloneBackend = LocalBackend<StandaloneStore>;
 /// before deriving a new identifier.
 pub fn offline_player_uuid(username: &str) -> uuid::Uuid {
     use md5::{Digest, Md5};
-    let digest = Md5::digest(format!("OfflinePlayer:{}", username.trim()).as_bytes());
+    let digest = Md5::digest(format!("OfflinePlayer:{username}").as_bytes());
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest);
     bytes[6] = (bytes[6] & 0x0f) | 0x30;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     uuid::Uuid::from_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offline_player_uuid;
+
+    #[test]
+    fn offline_player_uuid_does_not_trim_raw_bytes() {
+        assert_ne!(offline_player_uuid("Notch"), offline_player_uuid(" Notch "));
+    }
 }

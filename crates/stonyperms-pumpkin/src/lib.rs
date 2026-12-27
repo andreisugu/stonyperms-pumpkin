@@ -87,6 +87,15 @@ impl Plugin for StonyPermsPlugin {
             }
         };
 
+        if config.mode == stonyperms_core::config::Mode::Bridge
+            && stonyperms_core::config::is_non_loopback_plain_http(&config.api.base_url)
+        {
+            warn!(
+                base_url = %config.api.base_url,
+                "bridge api.base_url uses plain HTTP to a non-loopback host; bearer tokens will traverse the network unencrypted — prefer HTTPS or a loopback/tunnel endpoint"
+            );
+        }
+
         let runtime = match Runtime::new(context.get_server(), config, data_folder) {
             Ok(runtime) => Arc::new(runtime),
             Err(error) => {
@@ -232,6 +241,28 @@ impl Plugin for StonyPermsPlugin {
                 async move {
                     if let Err(error) = catalog.report_catalog().await {
                         warn!(%error, "stonyperms catalog report failed");
+                    }
+                }
+            });
+        } else if runtime.config().standalone.expiry_cleanup_seconds > 0 {
+            let cleanup = runtime.clone();
+            let cleanup_period = runtime
+                .config()
+                .standalone
+                .expiry_cleanup_seconds
+                .saturating_mul(TICKS_PER_SECOND);
+            scheduler::schedule_repeating_task(cleanup_period, cleanup_period, move |_server| {
+                let cleanup = cleanup.clone();
+                async move {
+                    match cleanup.cleanup_expired() {
+                        Ok(cleaned) if cleaned > 0 => {
+                            info!(
+                                entities = cleaned,
+                                "stonyperms expired temporary entries cleaned up"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(error) => warn!(%error, "stonyperms expiry cleanup failed"),
                     }
                 }
             });

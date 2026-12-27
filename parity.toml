@@ -405,7 +405,7 @@ evidence = [
 [[claims]]
 id = "temporary-records"
 capability = "Temporary records in standalone"
-pumpkin = "Parent links, permission nodes, metadata, and affixes all store expiry, and `unsettemp` clears temporary nodes and metadata"
+pumpkin = "Parent links, permission nodes, metadata, and affixes all store expiry, `unsettemp` clears temporary nodes and metadata, and a repeating task sweeps expired records every `standalone.expiry_cleanup_seconds` (default 60s)"
 siblings = "Stored with expiry"
 status = "parity"
 assessment = "Yes"
@@ -540,7 +540,7 @@ evidence = [
 [[claims]]
 id = "verbose"
 capability = "Verbose (`/stonyperms verbose`)"
-pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `paste` (stops recording and emits a portable StonyPermsWeb `/verbose#data=sp1_...` viewer link), `show [n]`, `clear`, rendered with source and contexts"
+pumpkin = "A local ring buffer of resolved decisions: `record`, `stop`, `paste` (stops recording and emits a portable StonyPermsWeb `/verbose#data=sp1_...` viewer link), `show [n]`, `clear`, rendered with source and contexts, gated behind `allow_read`"
 siblings = "Gate/Velocity recording plus the StonyPermsWeb verbose viewer"
 status = "parity"
 assessment = "Yes"

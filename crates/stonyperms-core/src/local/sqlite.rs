@@ -23,13 +23,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::local::engine::now_unix;
 use crate::local::model::{Affix, Group, Inheritance, LogEntry, MetaEntry, Node, Track, User};
 use crate::local::storage::{
-    DEFAULT_GROUP, DEFAULT_TABLE_PREFIX, DataBundle, LocalStorage, MAX_LOG_ENTRIES,
+    BatchChanges, DEFAULT_GROUP, DEFAULT_TABLE_PREFIX, DataBundle, LocalStorage, MAX_LOG_ENTRIES,
 };
 use crate::{Error, Result};
 
@@ -263,12 +263,11 @@ impl SqliteStorage {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs one read and collects every row, naming the read that failed.
-    fn collect<T, F>(&self, sql: &str, action: &str, map: F) -> Result<Vec<T>>
+    /// Runs one read on `connection` and collects every row, naming the read that failed.
+    fn collect_on<T, F>(connection: &Connection, sql: &str, action: &str, map: F) -> Result<Vec<T>>
     where
         F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
     {
-        let connection = self.connection();
         let mut statement = connection
             .prepare(sql)
             .map_err(|error| storage_error(action, error))?;
@@ -280,9 +279,10 @@ impl SqliteStorage {
     }
 
     /// Loads `<prefix>groups` and every child table into groups keyed by lowercase name.
-    fn load_groups(&self) -> Result<BTreeMap<String, Group>> {
+    fn load_groups_on(&self, connection: &Connection) -> Result<BTreeMap<String, Group>> {
         let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT name, display_name, weight FROM {} ORDER BY name ASC",
                 self.table_name("groups")
@@ -303,7 +303,8 @@ impl SqliteStorage {
             groups.insert(name, group);
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT group_name, perm_key, value, expiry, contexts FROM {} \
                  ORDER BY group_name ASC, position ASC",
@@ -328,7 +329,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT group_name, parent_group, expiry, contexts FROM {} \
                  ORDER BY group_name ASC, position ASC",
@@ -352,7 +354,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT group_name, kind, priority, value, expiry, contexts FROM {} \
                  ORDER BY group_name ASC, kind ASC, position ASC",
@@ -382,7 +385,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT group_name, meta_key, meta_value FROM {}",
                 self.table_name("group_meta")
@@ -402,7 +406,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT group_name, meta_key, meta_value, priority, expiry, contexts FROM {} \
                  ORDER BY group_name ASC, position ASC",
@@ -431,9 +436,10 @@ impl SqliteStorage {
     }
 
     /// Loads `<prefix>tracks` with their ordered groups.
-    fn load_tracks(&self) -> Result<BTreeMap<String, Track>> {
+    fn load_tracks_on(&self, connection: &Connection) -> Result<BTreeMap<String, Track>> {
         let mut tracks: BTreeMap<String, Track> = BTreeMap::new();
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT name FROM {} ORDER BY name ASC",
                 self.table_name("tracks")
@@ -446,7 +452,8 @@ impl SqliteStorage {
             tracks.insert(name.clone(), Track::new(name));
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT track_name, group_name FROM {} ORDER BY track_name ASC, position ASC",
                 self.table_name("track_groups")
@@ -463,9 +470,10 @@ impl SqliteStorage {
     }
 
     /// Loads `<prefix>users` and every child table into users keyed by UUID.
-    fn load_users(&self) -> Result<BTreeMap<Uuid, User>> {
+    fn load_users_on(&self, connection: &Connection) -> Result<BTreeMap<Uuid, User>> {
         let mut users: BTreeMap<Uuid, User> = BTreeMap::new();
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT uuid, username, primary_group FROM {}",
                 self.table_name("users")
@@ -491,7 +499,8 @@ impl SqliteStorage {
             users.insert(uuid, user);
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT user_uuid, perm_key, value, expiry, contexts FROM {} \
                  ORDER BY user_uuid ASC, position ASC",
@@ -516,7 +525,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT user_uuid, parent_group, expiry, contexts FROM {} \
                  ORDER BY user_uuid ASC, position ASC",
@@ -540,7 +550,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT user_uuid, kind, priority, value, expiry, contexts FROM {} \
                  ORDER BY user_uuid ASC, kind ASC, position ASC",
@@ -570,7 +581,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT user_uuid, meta_key, meta_value FROM {}",
                 self.table_name("user_meta")
@@ -590,7 +602,8 @@ impl SqliteStorage {
             }
         }
 
-        let rows = self.collect(
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT user_uuid, meta_key, meta_value, priority, expiry, contexts FROM {} \
                  ORDER BY user_uuid ASC, position ASC",
@@ -622,8 +635,9 @@ impl SqliteStorage {
     ///
     /// The table keeps every row: like Gate, this store only bounds what it *reads*, so the
     /// audit trail on disk stays complete.
-    fn load_logs(&self) -> Result<Vec<LogEntry>> {
-        let rows = self.collect(
+    fn load_logs_on(&self, connection: &Connection) -> Result<Vec<LogEntry>> {
+        let rows = Self::collect_on(
+            connection,
             &format!(
                 "SELECT timestamp, actor, target_type, target, action FROM {} \
                  ORDER BY id DESC LIMIT {MAX_LOG_ENTRIES}",
@@ -999,19 +1013,40 @@ impl SqliteStorage {
         Ok(())
     }
 
-    /// Runs `body` inside one transaction.
+    /// Runs `body` inside one `BEGIN IMMEDIATE ... COMMIT` write transaction.
     fn in_transaction<F>(&self, action: &str, body: F) -> Result<()>
     where
         F: FnOnce(&Transaction<'_>) -> Result<()>,
     {
-        let connection = self.connection();
+        let mut connection = self.connection();
         let transaction = connection
-            .unchecked_transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_error(action, error))?;
         body(&transaction)?;
         transaction
             .commit()
             .map_err(|error| storage_error(action, error))
+    }
+
+    /// Inserts one audit log row inside an existing transaction.
+    fn insert_log(&self, transaction: &Transaction<'_>, entry: &LogEntry) -> Result<()> {
+        transaction
+            .execute(
+                &format!(
+                    "INSERT INTO {} (timestamp, actor, target_type, target, action) \
+                     VALUES (?, ?, ?, ?, ?)",
+                    self.table_name("logs")
+                ),
+                params![
+                    entry.timestamp,
+                    entry.actor,
+                    entry.target_type,
+                    entry.target,
+                    entry.action
+                ],
+            )
+            .map_err(|error| storage_error("append log", error))?;
+        Ok(())
     }
 }
 
@@ -1090,12 +1125,20 @@ impl LocalStorage for SqliteStorage {
     }
 
     fn load_all(&self) -> Result<DataBundle> {
-        Ok(DataBundle {
-            users: self.load_users()?,
-            groups: self.load_groups()?,
-            tracks: self.load_tracks()?,
-            logs: self.load_logs()?,
-        })
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| storage_error("begin read transaction", error))?;
+        let bundle = DataBundle {
+            users: self.load_users_on(&transaction)?,
+            groups: self.load_groups_on(&transaction)?,
+            tracks: self.load_tracks_on(&transaction)?,
+            logs: self.load_logs_on(&transaction)?,
+        };
+        transaction
+            .commit()
+            .map_err(|error| storage_error("commit read transaction", error))?;
+        Ok(bundle)
     }
 
     fn save_user(&self, user: &User) -> Result<()> {
@@ -1213,6 +1256,97 @@ impl LocalStorage for SqliteStorage {
             )
             .map_err(|error| storage_error("append log", error))?;
         Ok(())
+    }
+
+    fn apply_batch(&self, changes: &BatchChanges) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        for user in &changes.save_users {
+            if user.uuid.is_nil() {
+                return Err(Error::Storage("invalid user for save".to_owned()));
+            }
+        }
+        for uuid in &changes.delete_users {
+            if uuid.is_nil() {
+                return Err(Error::Storage("invalid user for delete".to_owned()));
+            }
+        }
+        self.in_transaction("apply batch", |transaction| {
+            for group in &changes.save_groups {
+                self.write_group(transaction, group)?;
+            }
+            for track in &changes.save_tracks {
+                self.write_track(transaction, track)?;
+            }
+            for user in &changes.save_users {
+                self.write_user(transaction, user)?;
+            }
+            for name in &changes.delete_groups {
+                let name = normalize_key(name);
+                self.delete_children(
+                    transaction,
+                    &[
+                        "group_nodes",
+                        "group_parents",
+                        "group_affixes",
+                        "group_meta",
+                        "group_meta_entries",
+                    ],
+                    "group_name",
+                    &name,
+                )?;
+                transaction
+                    .execute(
+                        &format!("DELETE FROM {} WHERE name = ?", self.table_name("groups")),
+                        params![name],
+                    )
+                    .map_err(|error| storage_error("delete group", error))?;
+            }
+            for name in &changes.delete_tracks {
+                let name = normalize_key(name);
+                transaction
+                    .execute(
+                        &format!(
+                            "DELETE FROM {} WHERE track_name = ?",
+                            self.table_name("track_groups")
+                        ),
+                        params![name],
+                    )
+                    .map_err(|error| storage_error("delete track groups", error))?;
+                transaction
+                    .execute(
+                        &format!("DELETE FROM {} WHERE name = ?", self.table_name("tracks")),
+                        params![name],
+                    )
+                    .map_err(|error| storage_error("delete track", error))?;
+            }
+            for uuid in &changes.delete_users {
+                let id = uuid.to_string();
+                self.delete_children(
+                    transaction,
+                    &[
+                        "user_nodes",
+                        "user_parents",
+                        "user_affixes",
+                        "user_meta",
+                        "user_meta_entries",
+                    ],
+                    "user_uuid",
+                    &id,
+                )?;
+                transaction
+                    .execute(
+                        &format!("DELETE FROM {} WHERE uuid = ?", self.table_name("users")),
+                        params![id],
+                    )
+                    .map_err(|error| storage_error("delete user", error))?;
+            }
+            for entry in &changes.append_logs {
+                self.insert_log(transaction, entry)?;
+            }
+            Ok(())
+        })
     }
 }
 

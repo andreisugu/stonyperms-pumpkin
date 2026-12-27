@@ -286,6 +286,8 @@ pub struct StandaloneConfig {
     pub audit_log_enabled: bool,
     /// Fallback StonyPermsWeb origin for portable editor/tree links.
     pub web_base_url: String,
+    /// Interval in seconds between standalone expired-entry cleanup sweeps (`0` disables).
+    pub expiry_cleanup_seconds: u64,
     /// Prefix/suffix stacking.
     pub stack: StackConfig,
 }
@@ -303,6 +305,7 @@ impl Default for StandaloneConfig {
             write_enabled: true,
             audit_log_enabled: true,
             web_base_url: "https://stonyperms.192015145.xyz".to_owned(),
+            expiry_cleanup_seconds: 60,
             stack: StackConfig::default(),
         }
     }
@@ -410,6 +413,8 @@ primary_group_calculation = "stored"
 write_enabled = true
 # Record administrative mutations in the standalone audit log.
 audit_log_enabled = true
+# Interval in seconds for sweeping expired temporary entries (0 disables).
+expiry_cleanup_seconds = 60
 # Static StonyPermsWeb origin used for portable editor/tree links.
 web_base_url = "https://stonyperms.192015145.xyz"
 
@@ -625,6 +630,9 @@ impl Config {
     /// An explicitly configured token file is authoritative and fails closed when it cannot be
     /// read, even if an inline token is also present.
     pub fn resolve_tokens(&mut self, base_dir: &Path) -> Result<()> {
+        if self.mode != Mode::Bridge {
+            return Ok(());
+        }
         let env_read = env_secret(&[
             "STONYPERMS_TOKEN",
             "STONYPERMS_PUMPKIN_TOKEN",
@@ -654,11 +662,11 @@ impl Config {
     /// Validates the configuration and normalizes the base URL.
     pub fn validate(&mut self) -> Result<()> {
         self.api.base_url = self.api.base_url.trim().trim_end_matches('/').to_owned();
-        validate_base_url(&self.api.base_url)?;
         if self.server_name.trim().is_empty() {
             return Err(Error::Config("server_name must not be empty".to_owned()));
         }
         if self.mode == Mode::Bridge {
+            validate_base_url(&self.api.base_url)?;
             validate_token(&self.api.token, "bridge read token")?;
             if self.api.write_enabled {
                 validate_token(&self.api.write_token, "bridge write token")?;
@@ -825,6 +833,42 @@ impl Config {
 
 fn validate_base_url(url: &str) -> Result<()> {
     validate_base_url_named(url, "api.base_url")
+}
+
+/// Returns true when `url` uses plain `http://` to a host outside loopback
+/// (`localhost`, `127.0.0.0/8`, or `::1`).
+#[must_use]
+pub fn is_non_loopback_plain_http(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed.strip_prefix("http://").or_else(|| {
+        trimmed
+            .get(..7)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("http://"))
+            .and_then(|_| trimmed.get(7..))
+    }) else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_part)| host_part);
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket
+            .split_once(']')
+            .map_or(after_bracket, |(h, _)| h)
+    } else if let Some((h, _)) = authority.rsplit_once(':') {
+        h
+    } else {
+        authority
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    if lower == "localhost" {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return !ip.is_loopback();
+    }
+    true
 }
 
 fn validate_base_url_named(url: &str, label: &str) -> Result<()> {
@@ -1249,7 +1293,8 @@ allowed_plugins = ["speedcontrol"]
             "http://[::1",
         ] {
             let mut cfg = Config::with_defaults();
-            cfg.mode = Mode::Standalone;
+            cfg.mode = Mode::Bridge;
+            cfg.api.token = "0123456789abcdef".to_owned();
             cfg.api.base_url = bad_url.to_owned();
             assert!(
                 cfg.validate().is_err(),
@@ -1422,6 +1467,40 @@ enabled = true
                 parsed.standalone.write_enabled,
                 defaults.standalone.write_enabled
             );
+            assert_eq!(parsed.standalone.expiry_cleanup_seconds, 60);
         }
+    }
+
+    #[test]
+    fn standalone_ignores_unused_bridge_token_file_and_base_url()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+mode = "standalone"
+server_name = "pumpkin"
+[api]
+base_url = "not-a-url"
+token_file = "missing-read.token"
+"#,
+        )?;
+        let cfg = Config::load(&path)?;
+        assert_eq!(cfg.mode, Mode::Standalone);
+        assert_eq!(cfg.standalone.expiry_cleanup_seconds, 60);
+        Ok(())
+    }
+
+    #[test]
+    fn detects_non_loopback_plain_http_urls() {
+        assert!(!is_non_loopback_plain_http("http://localhost:8737"));
+        assert!(!is_non_loopback_plain_http("http://127.0.0.1:8737"));
+        assert!(!is_non_loopback_plain_http("http://127.1.2.3:8737"));
+        assert!(!is_non_loopback_plain_http("http://[::1]:8737"));
+        assert!(!is_non_loopback_plain_http("https://perms.example.com"));
+        assert!(is_non_loopback_plain_http("http://perms.example.com:8737"));
+        assert!(is_non_loopback_plain_http("http://10.0.0.5:8737"));
+        assert!(is_non_loopback_plain_http("HTTP://192.168.1.10:8737"));
     }
 }

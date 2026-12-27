@@ -2206,8 +2206,15 @@ fn set_prefix_and_suffix_replace_existing_entries_in_same_context() {
     backend
         .add_prefix(&uid.to_string(), "[S] ", 15, 0, &survival, None)
         .unwrap();
+    // Temporary mode=set must not silently overwrite active permanent affixes.
+    assert!(
+        backend
+            .set_prefix(&uid.to_string(), "[Tmp] ", 5, 3600, &contexts(&[]), None)
+            .is_err()
+    );
+    // Permanent mode=set replaces permanent affixes in the same context.
     backend
-        .set_prefix(&uid.to_string(), "[New] ", 5, 3600, &contexts(&[]), None)
+        .set_prefix(&uid.to_string(), "[New] ", 5, 0, &contexts(&[]), None)
         .unwrap();
 
     let u = user(&backend, &uid.to_string());
@@ -2227,8 +2234,13 @@ fn set_prefix_and_suffix_replace_existing_entries_in_same_context() {
     backend
         .add_suffix(&uid.to_string(), " (1)", 10, 0, &contexts(&[]), None)
         .unwrap();
+    assert!(
+        backend
+            .set_suffix(&uid.to_string(), " (Tmp)", 20, 3600, &contexts(&[]), None)
+            .is_err()
+    );
     backend
-        .set_suffix(&uid.to_string(), " (2)", 20, 3600, &contexts(&[]), None)
+        .set_suffix(&uid.to_string(), " (2)", 20, 0, &contexts(&[]), None)
         .unwrap();
     let u = user(&backend, &uid.to_string());
     assert_eq!(u.suffixes.len(), 1);

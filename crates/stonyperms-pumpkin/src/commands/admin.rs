@@ -104,6 +104,9 @@ pub(crate) fn status(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn health(context: &Ctx<'_>) {
+    if !context.allow_read() {
+        return;
+    }
     match context.runtime.health().await {
         Ok(health) => context.send(format_args!(
             "&aGate health: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
@@ -125,6 +128,9 @@ fn age_text(age: Option<std::time::Duration>) -> String {
 }
 
 pub(crate) async fn refresh_all(context: &Ctx<'_>) {
+    if !context.allow_read() {
+        return;
+    }
     if context.runtime.is_standalone() {
         match context.runtime.refresh_all(context.server).await {
             Ok(count) => context.send(format_args!(
@@ -141,6 +147,9 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
+    if !context.allow_read() {
+        return;
+    }
     if context.runtime.is_standalone() {
         if let Some(player) = context.online_player(name) {
             context.runtime.update_display_name(&player);
@@ -172,6 +181,9 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
 }
 
 pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
+    if !context.allow_read() {
+        return;
+    }
     let name = args::word(args, "player");
     let permission = args::word(args, "permission");
     let (uuid, contexts) = match context.online_player(&name) {
@@ -593,6 +605,9 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
 /// then either inspect recent checks inline (`show`) or stop recording and export a
 /// portable StonyPermsWeb `/verbose#data=sp1_...` viewer link (`paste`).
 pub(crate) fn verbose(context: &Ctx<'_>, raw: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let usage = "&cUsage: /stonyperms verbose [record|stop|paste|show [n]|clear]";
     let mut tokens = raw.split_whitespace();
     let action = tokens.next().unwrap_or("show").to_ascii_lowercase();
@@ -863,6 +878,9 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
 
 /// `/stonyperms search <query> [page]`, matching the bridge's paged hit listing.
 pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let (query, page) = split_search_args(raw);
     if query.is_empty() {
         context.send("&cUsage: /stonyperms search <permission|group.<group>> [page]");
@@ -970,6 +988,9 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
 
 /// `/stonyperms tree [root] [player]`, opening the permission tree viewer.
 pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
+    if !context.allow_read() {
+        return;
+    }
     let actor = context.actor();
     let mut parts = raw.split_whitespace();
     let root = parts.next().unwrap_or(".");
