@@ -1422,7 +1422,7 @@ impl Runtime {
                     .data()
                     .groups
                     .get(&target)
-                    .ok_or_else(|| Error::api(404, "group_not_found", "group does not exist"))?
+                    .ok_or_else(|| Error::api(404, "group_not_found", "group not found"))?
                     .clone();
                 let result = engine.group_permission_value_at(
                     Some(&group),

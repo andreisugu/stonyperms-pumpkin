@@ -4552,12 +4552,12 @@ fn matches_filter(filter: Option<&str>, value: &str) -> bool {
 
 /// Returns Gate's `404 user_not_found` API error.
 fn user_not_found() -> Error {
-    Error::api(404, "user_not_found", "user does not exist")
+    Error::api(404, "user_not_found", "user not found")
 }
 
 /// Returns Gate's `404 group_not_found` API error.
 fn group_not_found() -> Error {
-    Error::api(404, "group_not_found", "group does not exist")
+    Error::api(404, "group_not_found", "group not found")
 }
 
 /// Returns Gate's `409 temp_entry_exists` API error for a `deny` collision.
@@ -4571,7 +4571,7 @@ fn temp_entry_exists() -> Error {
 
 /// Returns Gate's `404 track_not_found` API error.
 fn track_not_found() -> Error {
-    Error::api(404, "track_not_found", "track does not exist")
+    Error::api(404, "track_not_found", "track not found")
 }
 
 /// Returns Gate's `400 invalid_group` API error for a malformed name.

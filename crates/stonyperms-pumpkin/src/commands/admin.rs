@@ -74,12 +74,12 @@ impl HelpTopic {
     pub(crate) const fn title(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::User => "User",
-            Self::Group => "Group",
-            Self::Track => "Track",
+            Self::User => "Users",
+            Self::Group => "Groups",
+            Self::Track => "Tracks",
             Self::Meta => "Meta & Affixes",
             Self::BulkUpdate => "Bulk Update",
-            Self::Editor => "Web Editor & Tools",
+            Self::Editor => "Web Editor",
             Self::Log => "Audit Log",
             Self::Contexts => "Contexts & Durations",
         }
@@ -1789,7 +1789,8 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
                 let users = records::number(body, "usersChanged");
                 let nodes = records::number(body, "nodesAffected");
                 context.send(format_args!(
-                    "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",
+                    "{}Bulk update complete &7(rev #{})&a: &f{groups} groups, {users} users, {nodes} nodes updated&r",
+                    format::OK,
                     response.revision
                 ));
             }
