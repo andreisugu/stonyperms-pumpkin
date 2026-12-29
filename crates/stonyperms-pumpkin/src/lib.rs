@@ -236,12 +236,22 @@ impl Plugin for StonyPermsPlugin {
         // autocomplete and tree viewer stay warm (the hub's catalog TTL is 30 minutes).
         if !runtime.is_standalone() {
             let catalog = runtime.clone();
-            let catalog_period = 15 * 60 * TICKS_PER_SECOND;
+            let catalog_period = 5 * 60 * TICKS_PER_SECOND;
             scheduler::schedule_repeating_task(TICKS_PER_SECOND, catalog_period, move |_server| {
                 let catalog = catalog.clone();
                 async move {
                     if let Err(error) = catalog.report_catalog().await {
                         warn!(%error, "stonyperms catalog report failed");
+                    }
+                }
+            });
+            let dirty_catalog = runtime.clone();
+            let dirty_period = 30 * TICKS_PER_SECOND;
+            scheduler::schedule_repeating_task(dirty_period, dirty_period, move |_server| {
+                let dirty_catalog = dirty_catalog.clone();
+                async move {
+                    if let Err(error) = dirty_catalog.report_catalog_if_dirty().await {
+                        warn!(%error, "stonyperms dirty catalog report failed");
                     }
                 }
             });

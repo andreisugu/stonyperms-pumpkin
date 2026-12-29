@@ -766,7 +766,11 @@ fn help_contexts(context: &Ctx<'_>) {
 pub(crate) fn status(context: &Ctx<'_>) {
     let status = context.runtime.status();
     let config = context.runtime.config();
-    context.send("&6StonyPerms status");
+    context.send("&6StonyPerms System Info");
+    context.send(format_args!(
+        "&7Version: &fv{} &8| &7Platform: &fPumpkinMC",
+        stonyperms_core::VERSION.trim_start_matches('v')
+    ));
     let source = if context.runtime.is_standalone() {
         config
             .storage_source(context.runtime.data_folder())
@@ -782,10 +786,11 @@ pub(crate) fn status(context: &Ctx<'_>) {
         source
     ));
     context.send(format_args!(
-        "&7Revision: &f{} &8| &7Write: &f{} &8| &7Cache: &f{} snapshot(s)",
+        "&7Revision: &f{} &8| &7Write: &f{} &8| &7Cache: &f{} snapshot(s) &8| &7Observed perms: &f{}",
         status.revision.max(status.polled_revision),
         context.runtime.write_enabled(),
-        status.cache_entries
+        status.cache_entries,
+        context.runtime.observed_permissions().len()
     ));
     if context.runtime.is_standalone() {
         context.send(format_args!(

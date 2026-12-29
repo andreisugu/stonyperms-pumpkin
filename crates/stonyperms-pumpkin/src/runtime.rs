@@ -205,6 +205,7 @@ pub struct Runtime {
     event_reader: Mutex<Option<BoundedSseReader>>,
     status: Mutex<Status>,
     observed_permissions: RwLock<std::collections::BTreeSet<String>>,
+    catalog_dirty: AtomicBool,
     verbose_recording: AtomicBool,
     verbose: Mutex<VecDeque<VerboseEntry>>,
     pending_bulk: Mutex<BTreeMap<String, PendingBulkUpdate>>,
@@ -258,6 +259,7 @@ impl Runtime {
             event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
             observed_permissions: RwLock::new(std::collections::BTreeSet::new()),
+            catalog_dirty: AtomicBool::new(false),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
@@ -288,6 +290,7 @@ impl Runtime {
             event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
             observed_permissions: RwLock::new(std::collections::BTreeSet::new()),
+            catalog_dirty: AtomicBool::new(false),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
@@ -310,8 +313,9 @@ impl Runtime {
         }
         if let Ok(mut guard) = self.observed_permissions.write()
             && guard.len() < MAX_OBSERVED_PERMISSIONS
+            && guard.insert(clean.to_owned())
         {
-            guard.insert(clean.to_owned());
+            self.catalog_dirty.store(true, Ordering::Release);
         }
     }
 
@@ -1443,7 +1447,18 @@ impl Runtime {
         }
     }
 
-    /// Reports this adapter's node and context vocabulary so Gate can suggest it.
+    /// Builds the sorted, deduplicated permission vocabulary sent to `POST /v1/backends/catalog`.
+    #[must_use]
+    pub fn catalog_permissions(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        set.insert(crate::ADMIN_PERMISSION.to_owned());
+        if let Ok(guard) = self.observed_permissions.read() {
+            set.extend(guard.iter().cloned());
+        }
+        set.into_iter().collect()
+    }
+
+    /// Reports this adapter's node and context vocabulary so Gate/Velocity can suggest it.
     ///
     /// The push only widens autocomplete and the tree viewer, so a local backend skips it and a
     /// failure is logged rather than fatal.
@@ -1451,7 +1466,8 @@ impl Runtime {
         let Backend::Bridge(client) = &self.backend else {
             return Ok(serde_json::Value::Null);
         };
-        let permissions = vec![crate::ADMIN_PERMISSION.to_owned()];
+        self.catalog_dirty.store(false, Ordering::Release);
+        let permissions = self.catalog_permissions();
         let mut contexts: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let server_name = self.config.server_name.trim();
         if !server_name.is_empty() {
@@ -1460,9 +1476,25 @@ impl Runtime {
         for (key, value) in &self.config.chat.contexts {
             contexts.entry(key.clone()).or_default().push(value.clone());
         }
-        client
+        let result = client
             .report_catalog(&self.config.server_name, &permissions, &contexts)
-            .await
+            .await;
+        if result.is_err() {
+            self.catalog_dirty.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    /// Pushes the catalog immediately when a newly observed permission has arrived since the last push.
+    pub async fn report_catalog_if_dirty(&self) -> stonyperms_core::Result<serde_json::Value> {
+        if !self.catalog_dirty.swap(false, Ordering::AcqRel) {
+            return Ok(serde_json::Value::Null);
+        }
+        let result = self.report_catalog().await;
+        if result.is_err() {
+            self.catalog_dirty.store(true, Ordering::Release);
+        }
+        result
     }
 
     /// Moves a user onto `group` through `track`.
@@ -3758,5 +3790,31 @@ web_paste_url = "http://insecure.example.com"
         assert!(!perms.contains(&"minecraft.command.gamemode"));
 
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn catalog_permissions_include_observed_nodes_and_dirty_flag() {
+        let config = Config {
+            mode: stonyperms_core::config::Mode::Bridge,
+            ..Config::default()
+        };
+        let runtime = Runtime::bridge(config, PathBuf::from("/tmp/sp-catalog-test"));
+        assert!(!runtime.catalog_dirty.load(Ordering::Acquire));
+        assert_eq!(
+            runtime.catalog_permissions(),
+            vec![crate::ADMIN_PERMISSION.to_owned()]
+        );
+
+        runtime.record_observed_permission("minecraft:command.advancement");
+        runtime.record_observed_permission("myplugin:fly");
+        assert!(runtime.catalog_dirty.load(Ordering::Acquire));
+        assert_eq!(
+            runtime.catalog_permissions(),
+            vec![
+                "minecraft:command.advancement".to_owned(),
+                "myplugin:fly".to_owned(),
+                crate::ADMIN_PERMISSION.to_owned(),
+            ]
+        );
     }
 }
