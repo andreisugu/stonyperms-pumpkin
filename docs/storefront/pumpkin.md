@@ -18,11 +18,11 @@
 ## What Makes StonyPerms Different
 
 - **Mixed-Platform Network Bridge (Gate & Velocity):** Unlike single-server or Pumpkin-only proxy permission managers, StonyPerms bridges live over HTTP (`ETag` caching, optional bounded `/v1/events` polling, and `fail_closed` / stale-grace policies) to **Minekube Gate** and **Velocity** proxies — sharing one live permission store across **PumpkinMC, Paper/Folia, Fabric/Quilt, and NeoForge** servers. Checks Pumpkin's native `minecraft:command.<cmd>` node first and falls back to `minecraft.command.<cmd>` when undefined so one shared network rule works across both Rust and Java servers.
-- **Port-Free, Zero-Knowledge Web Editor (`StonyPermsWeb` + `SP1E`):** Instead of exposing a local HTTP port on your Pumpkin host or shipping without a browser UI, `/sp editor` works anywhere with zero open ports. Bridge mode saves live through your proxy hub; standalone mode encrypts sessions client-side with **AES-256-GCM (`SP1E`)** so the 256-bit key stays strictly in the browser `#fragment` (short `p1_` apply codes, self-hostable relay, or automatic offline `#data=sp1_` / `.spedit` fallback).
+- **Port-Free, Zero-Knowledge Web Editor (`StonyPermsWeb` + `SP1E`):** Instead of exposing a local HTTP port on your Pumpkin host or shipping without a browser UI, `/sp editor` works anywhere with zero open ports. Bridge mode uses Live Save (`sp_` codes) through your proxy hub; standalone mode encrypts sessions client-side with **AES-256-GCM (`SP1E`)** so the 256-bit key stays strictly in the browser `#fragment` (short `p1_` apply codes, self-hostable relay, or automatic offline `sp1_`/`sp2_` + `.spedit` fallback).
 - **Web Permission Tree (`/sp tree`) & Verbose Web Paste (`/sp verbose paste`):** Goes beyond basic chat lookups by exporting observed and stored nodes into an interactive, player-color-coded browser tree and pasting live permission-check traces directly into the web viewer.
 - **Conditional Bulk Updates (`/sp bulkupdate`):** Run dry-run previews with clickable in-game confirmation for mass `update`/`delete` changes across `all`, `groups`, or `users` using `where`/`and` filters (`==`, `!=`, `~~`, `!~`).
 - **Regex (`r=...`) & Shorthand Rule Engine, Conformance-Tested Across 3 Languages:** Evaluates literal nodes, wildcards (`*`, `prefix.*`), explicit denials, brace shorthand, regex patterns, per-server/world contexts, inheritance weights, expiry, and tracks — continuously verified in CI against the same cross-language conformance spec across Go, Java, and Rust.
-- **Cross-Platform Storage Parity:** Ships pure-Rust JSON out of the box (this Market `.wasm`), plus an optional external `-sqlite.wasm` variant on [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases) (not hosted by PumpkinMarket; verify with `SHA256SUMS`) using the exact 16-table SQL schema shared with Gate and Java, alongside interchangeable `.json`/`.json.gz` backups.
+- **Cross-Platform Storage Parity:** Runs zero-dependency pure-Rust JSON out of the box with interchangeable `.json`/`.json.gz` backups across Gate, Velocity, Paper, Fabric, NeoForge, and Pumpkin (optional SQLite support sharing Gate/Java's 16-table schema is also available via the `sqlite` Cargo feature in source builds).
 
 ---
 
@@ -30,8 +30,8 @@
 
 | Mode | Best For | Storage / Source of Truth |
 | :--- | :--- | :--- |
-| **`standalone`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (pure Rust, default) or **SQLite** (optional `-sqlite.wasm` build on GitHub Releases) |
-| **`bridge`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Evaluated snapshots over Bearer HTTP with `ETag` caching, optional bounded `/v1/events` polling, and `fail_closed` / stale-grace policies |
+| **`standalone`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by pure-Rust **JSON** (default Market build) |
+| **`bridge`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Evaluated snapshots over Bearer HTTP with `ETag` caching, observed-permission catalog sync, optional bounded `/v1/events` polling, and `fail_closed` / stale-grace policies |
 
 - **Interactive `/stonyperms` & `/sp` CLI:** 4-page / 9-topic clickable help (`/sp help <topic>`), runnable error hints, inline clickable pagination & `bulkupdate` confirm buttons, token-aware tab-completion, full `user` / `group` / `track` / `log` management, and built-in chat prefix/suffix formatting with no extra chat plugin required (proxies use `/spg` on Gate and `/spv` on Velocity so `/sp` always reaches your game server).
 
@@ -39,7 +39,7 @@
 
 ## Installation & Quick Start
 
-1. Download the latest `stonyperms-pumpkin` `.wasm` artifact from the **Download / Versions** tab above (an optional, externally hosted `-sqlite.wasm` variant for standalone SQLite is also published on [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases) with `SHA256SUMS`).
+1. Download the latest `stonyperms-pumpkin` `.wasm` artifact from the **Download / Versions** tab above.
 2. Copy the `.wasm` file into your Pumpkin server's `plugins/` directory.
 3. On Pumpkin `0.3.1+` / headless servers, pre-approve the plugin's three minimal WASI capabilities in `pumpkin.toml` so startup does not pause on an interactive prompt:
 
@@ -57,8 +57,8 @@ mode = "bridge"
 server_name = "pumpkin"
 
 [bridge]
-url = "http://127.0.0.1:8737"
-token_file = "read.token" # inside plugins/data/stonyperms-pumpkin/ (or set STONYPERMS_TOKEN env var)
+url = "http://127.0.0.1:8737" # use HTTPS or a private tunnel for non-local hubs
+token_file = "read.token" # inside plugins/data/stonyperms-pumpkin/ (or set STONYPERMS_TOKEN)
 write_enabled = false
 fail_closed = true
 use_stale_on_error = true
@@ -74,8 +74,9 @@ sse_poll_seconds = 5
 mode = "standalone"
 
 [standalone]
-storage_type = "json" # or "sqlite" with the optional GitHub Releases -sqlite.wasm build
+storage_type = "json"
 storage_dir = "data"
+web_base_url = "https://stonyperms.192015145.xyz"
 web_paste_url = "https://stonyperms-paste.192015145.xyz" # set "" to disable relay and use offline #data=sp1_ URLs
 ```
 
@@ -97,9 +98,9 @@ Export from LuckPerms (`/lp export lp-migration`), copy `lp-migration.json.gz` i
 
 ## Privacy, Security & Network Access
 
-- **Open source, sandboxed & zero telemetry:** Licensed under Apache-2.0, compiled to sandboxed `wasm32-wasip3`. Requests only 3 Pumpkin host permissions (`http.outbound`, `fs.read.data`, `fs.write.data`, strictly scoped to `plugins/data/stonyperms-pumpkin/`) and reads optional `STONYPERMS_*` environment variables in bridge mode (`wasi:cli/environment`; remaining WASI/WIT imports are standard Rust `wasip3` / `pumpkin-plugin-api` runtime bindings). Zero analytics, zero background update checks, zero obfuscation, and zero dynamic code downloads.
+- **Open source, sandboxed & zero telemetry:** Licensed under Apache-2.0, compiled to sandboxed `wasm32-wasip3`. Requests only 3 Pumpkin host permissions (`http.outbound`, `fs.read.data`, `fs.write.data`, strictly scoped to `plugins/data/stonyperms-pumpkin/`) and reads only explicit bridge-token environment variables (`STONYPERMS_TOKEN`, `STONYPERMS_WRITE_TOKEN`, and `STONYPERMS_PUMPKIN_*` / `STONYPERMS_BRIDGE_*` aliases via `wasi:cli/environment`; remaining WASI/WIT imports are standard Rust `wasip3` / `pumpkin-plugin-api` bindings). Zero analytics, zero background update checks, zero obfuscation, and zero dynamic code downloads.
 - **Explicit, admin-controlled network access only:**
-  - Optional `bridge` mode connects solely to the server admin's own configured Gate or Velocity hub URL.
+  - Optional `bridge` mode connects solely to the server admin's own configured Gate or Velocity hub URL (fetching permission snapshots and periodically reporting observed permission node names for web autocomplete and tree views).
   - In standalone mode, running `/sp editor`, `/sp tree`, or `/sp verbose paste` encrypts the session payload (groups, users/UUIDs, permission/meta nodes, or recorded verbose check traces) **locally** with AES-256-GCM — the 256-bit key stays strictly in the URL `#fragment`, never sent to any server; blobs expire after 1 hour and apply payloads are deleted on apply — and uploads only ciphertext to the [open-source SP1E relay](https://github.com/andreisugu/stonyperms-gate/tree/main/relay) at `https://stonyperms-paste.192015145.xyz`. Set `[standalone] web_paste_url = ""` to opt out completely across all three commands (emitting offline `#data=sp1_` URLs instead) or point it at your own self-hosted relay.
 
 ---
