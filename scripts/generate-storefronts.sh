@@ -87,49 +87,33 @@ cat > "$STAGE/pumpkin.md" <<EOF
 [![WASM Target](https://img.shields.io/badge/Target-${WASM_TARGET//-/--}-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/LICENSE)
 
-**StonyPerms Pumpkin** is an Apache-2.0 WebAssembly permissions plugin (\`${WASM_TARGET}\`, smoke-tested on Pumpkin \`${PUMPKIN_HOST_VER}\` using v0.2 WIT / \`pumpkin-plugin-api ${PUMPKIN_API_VER}\`) for **[PumpkinMC](https://pumpkinmc.org/)** — built to scale from a single standalone server up to a mixed multi-server network with a port-free encrypted web editor.
+**StonyPerms Pumpkin** is an Apache-2.0 WebAssembly permissions plugin (\`${WASM_TARGET}\`, verified on Pumpkin \`${PUMPKIN_HOST_VER}\` / v0.2 WIT / \`pumpkin-plugin-api ${PUMPKIN_API_VER}\`) for **[PumpkinMC](https://pumpkinmc.org/)**. It runs standalone with zero proxy requirement or bridges live across mixed Pumpkin + Java server networks, paired with a port-free encrypted web editor.
+
+**Try the browser UI right now:** [Launch StonyPermsWeb Live Demo](https://stonyperms.192015145.xyz/editor?demo=1)
 
 [![StonyPermsWeb Editor](https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor.png)](https://stonyperms.192015145.xyz/editor?demo=1)
 
 ---
 
-## Why StonyPerms?
+## What Makes StonyPerms Different
 
-- **Built for mixed-platform networks (Gate & Velocity bridge):** Connect PumpkinMC in \`bridge\` mode to **Minekube Gate** or **Velocity** proxies and share one live permission store across **PumpkinMC, Paper/Folia, Fabric/Quilt, and NeoForge** servers — with \`ETag\` snapshot caching, optional bounded \`/v1/events\` polling, \`fail_closed\` / stale-grace policies, and automatic \`minecraft:command.<cmd>\` → \`minecraft.command.<cmd>\` fallback so shared rules work identically everywhere.
-- **Port-free, zero-knowledge Web Editor (\`StonyPermsWeb\` + \`SP1E\`):** Edit groups, users, tracks, contexts, and affixes in your browser without exposing any HTTP port on your Pumpkin server. Bridge mode uses **Live Save** through your proxy hub; standalone mode encrypts sessions client-side with **AES-256-GCM (\`SP1E\`)** (key stays strictly in the browser \`#fragment\`, short \`p1_\` apply codes, self-hostable relay or automatic offline \`#data=sp1_\` / \`.spedit\` fallback).
-- **Web Permission Tree (\`/sp tree\`) & Verbose Web Paste (\`/sp verbose paste\`):** Visualize observed and stored permission nodes as an interactive, player-color-coded tree in the browser, or record live permission checks and paste traces directly into the web viewer for fast debugging.
-- **Conditional Bulk Updates (\`/sp bulkupdate\`):** Run dry-run previews with clickable in-game confirmation for \`update\`/\`delete\` operations across \`all\`, \`groups\`, or \`users\` with \`where\`/\`and\` filters (\`==\`, \`!=\`, \`~~\`, \`!~\`).
-- **Regex (\`r=...\`) & Shorthand Engine with Cross-Language Conformance:** Evaluates wildcards, explicit denials, brace shorthand, regex nodes, per-server/world contexts, inheritance weights, expiry, and tracks — continuously verified in CI against a shared Go/Java/Rust conformance suite.
-- **Dual Storage, Native LuckPerms Migration & Built-in Chat Formatting:** Runs zero-dependency pure-Rust JSON out of the box (this Market \`.wasm\`) or standalone SQLite via the optional \`-sqlite.wasm\` build on GitHub Releases (sharing Gate and Java's 16-table schema), imports LuckPerms \`.json.gz\` backups natively, and formats chat prefixes/suffixes directly without requiring an extra chat plugin.
-
----
-
-## Migrating from LuckPerms
-
-Export from LuckPerms (\`/lp export lp-migration\`), copy \`lp-migration.json.gz\` into \`plugins/data/stonyperms-pumpkin/exports/\`, and run \`/stonyperms import luckperms lp-migration.json.gz --replace\`. Groups, weights, prefixes/suffixes, contexts, regex \`r=\` nodes, temporary expiries, tracks, and users import natively, and \`/stonyperms\` mirrors LuckPerms' full CLI command tree.
-
-> **Supported Versions Policy:** StonyPerms targets the modern Minecraft era: **PumpkinMC ${PUMPKIN_HOST_VER}** on \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock (following Pumpkin's host WIT version), plus **Minecraft ${PUMPKIN_MC_JAVA}+ / Java 25+** on Paper/Folia, Fabric/Quilt, and NeoForge, with Minekube Gate and Velocity following their own host versions. Legacy Minecraft \`1.8\`–\`1.21\` backports are not supported today and are not a committed roadmap item; a low-priority Paper/Folia compatibility investigation is tracked internally. If you need older versions today, LuckPerms remains the right tool for that line.
+- **Mixed-Platform Network Bridge (Gate & Velocity):** Unlike single-server or Pumpkin-only proxy permission managers, StonyPerms bridges live over HTTP (\`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies) to **Minekube Gate** and **Velocity** proxies — sharing one live permission store across **PumpkinMC, Paper/Folia, Fabric/Quilt, and NeoForge** servers. Checks Pumpkin's native \`minecraft:command.<cmd>\` node first and falls back to \`minecraft.command.<cmd>\` when undefined so one shared network rule works across both Rust and Java servers.
+- **Port-Free, Zero-Knowledge Web Editor (\`StonyPermsWeb\` + \`SP1E\`):** Instead of exposing a local HTTP port on your Pumpkin host or shipping without a browser UI, \`/sp editor\` works anywhere with zero open ports. Bridge mode saves live through your proxy hub; standalone mode encrypts sessions client-side with **AES-256-GCM (\`SP1E\`)** so the 256-bit key stays strictly in the browser \`#fragment\` (short \`p1_\` apply codes, self-hostable relay, or automatic offline \`#data=sp1_\` / \`.spedit\` fallback).
+- **Web Permission Tree (\`/sp tree\`) & Verbose Web Paste (\`/sp verbose paste\`):** Goes beyond basic chat lookups by exporting observed and stored nodes into an interactive, player-color-coded browser tree and pasting live permission-check traces directly into the web viewer.
+- **Conditional Bulk Updates (\`/sp bulkupdate\`):** Run dry-run previews with clickable in-game confirmation for mass \`update\`/\`delete\` changes across \`all\`, \`groups\`, or \`users\` using \`where\`/\`and\` filters (\`==\`, \`!=\`, \`~~\`, \`!~\`).
+- **Regex (\`r=...\`) & Shorthand Rule Engine, Conformance-Tested Across 3 Languages:** Evaluates literal nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, brace shorthand, regex patterns, per-server/world contexts, inheritance weights, expiry, and tracks — continuously verified in CI against the same cross-language conformance spec across Go, Java, and Rust.
+- **Cross-Platform Storage Parity:** Ships pure-Rust JSON out of the box (this Market \`.wasm\`) plus an optional \`-sqlite.wasm\` build on [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases) using the exact 16-table SQL schema shared with Gate and Java, alongside interchangeable \`.json\`/\`.json.gz\` backups.
 
 ---
 
-## Two Operating Modes
+## Two Operating Modes & In-Game UX
 
 | Mode | Best For | Storage / Source of Truth |
 | :--- | :--- | :--- |
-| **\`standalone\`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (default, pure Rust) or **SQLite** (optional \`stonyperms-pumpkin-<version>-sqlite.wasm\` artifact) |
-| **\`bridge\`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Fetches evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
+| **\`standalone\`** *(default)* | Single PumpkinMC servers with zero proxy requirement | Canonical in-process engine backed by **JSON** (pure Rust, default) or **SQLite** (optional \`-sqlite.wasm\` build on GitHub Releases) |
+| **\`bridge\`** | Multi-server networks behind **StonyPerms Gate** or **StonyPerms Velocity** | Evaluated snapshots over Bearer HTTP with \`ETag\` caching, optional bounded \`/v1/events\` polling, and \`fail_closed\` / stale-grace policies |
 
----
-
-## Key Features
-
-- **Native Pumpkin WASM Component:** Built cleanly for \`${WASM_TARGET}\` against \`pumpkin-plugin-api ${PUMPKIN_API_VER}\` and verified on Pumpkin \`${PUMPKIN_HOST_VER}\` (Minecraft \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock). Requests only minimal host capabilities: \`http.outbound\`, \`fs.read.data\`, and \`fs.write.data\`.
-- **Full Spec Conformance:** Evaluates exact nodes, wildcards (\`*\`, \`prefix.*\`), explicit denials, shorthand expansion, regex (\`r=...\`), per-server/world contexts, inheritance weights, expiry, and tracks — verified against the shared cross-language conformance spec in CI. Checks PumpkinMC's native \`minecraft:command.<cmd>\` node first and falls back to \`minecraft.command.<cmd>\` when undefined so shared cross-network rules work alongside Paper and Fabric \`VanillaPermissions\`.
-- **Complete \`/stonyperms\` & \`/sp\` CLI & Interactive Help:** Registers \`/stonyperms\` and \`/sp\` in both standalone and bridge modes (Gate uses \`/spg\`, Velocity uses \`/spv\`). Includes 4-page / 9-topic clickable help (\`/sp help <topic>\`), runnable error hints, inline clickable pagination & \`bulkupdate\` confirm buttons, token-aware tab-completion, diagnostics (\`status\`, \`info\`, \`health\`, \`check\`, \`verbose\`, \`search\`), full \`user\` / \`group\` / \`track\` management, \`log\` audit trail, and \`export\` / \`import\` (\`.json\` & \`.json.gz\`) interchangeable with Gate and Java.
-- **StonyPermsWeb Integration (Bridge & Standalone):** \`/sp editor\`, \`/sp tree\`, \`/sp verbose paste\`, and \`/sp applyedits\` open [StonyPermsWeb](https://stonyperms.192015145.xyz/) with clickable chat buttons — using Live Save through your Gate or Velocity hub in bridge mode, or **SP1E zero-knowledge AES-256-GCM encrypted links** (short \`p1_\` apply codes, key kept strictly in the browser \`#fragment\`, self-hostable or opt-out via \`web_paste_url = ""\`) with automatic offline \`sp1_\`/\`sp2_\` + \`.spedit\` fallback in standalone mode.
-- **Two Ready-to-Drop WASM Variants:**
-  - \`stonyperms-pumpkin-<version>.wasm\` — pure Rust, supports \`bridge\` and \`standalone\` JSON.
-  - \`stonyperms-pumpkin-<version>-sqlite.wasm\` — adds \`standalone.storage_type = "sqlite"\` using Gate's exact 16-table schema.
+- **Interactive \`/stonyperms\` & \`/sp\` CLI:** 4-page / 9-topic clickable help (\`/sp help <topic>\`), runnable error hints, inline clickable pagination & \`bulkupdate\` confirm buttons, token-aware tab-completion, full \`user\` / \`group\` / \`track\` / \`log\` management, and built-in chat prefix/suffix formatting with no extra chat plugin required (proxies use \`/spg\` on Gate and \`/spv\` on Velocity so \`/sp\` always reaches your game server).
 
 ---
 
@@ -173,6 +157,14 @@ mode = "standalone"
 storage_type = "json" # or "sqlite" with stonyperms-pumpkin-<version>-sqlite.wasm
 storage_dir = "data"
 \`\`\`
+
+---
+
+## Migrating from LuckPerms
+
+Export from LuckPerms (\`/lp export lp-migration\`), copy \`lp-migration.json.gz\` into \`plugins/data/stonyperms-pumpkin/exports/\`, and run \`/stonyperms import luckperms lp-migration.json.gz --replace\`. Groups, weights, prefixes/suffixes, contexts, regex \`r=\` nodes, temporary expiries, tracks, and users import natively.
+
+> **Supported Versions Policy:** StonyPerms targets the modern Minecraft era: **PumpkinMC ${PUMPKIN_HOST_VER}** on \`${PUMPKIN_MC_JAVA}\` Java / \`${PUMPKIN_MC_BEDROCK}\` Bedrock (following Pumpkin's host WIT version), plus **Minecraft ${PUMPKIN_MC_JAVA}+ / Java 25+** on Paper/Folia, Fabric/Quilt, and NeoForge, with Minekube Gate and Velocity following their own host versions. Legacy Minecraft \`1.8\`–\`1.21\` backports are not supported today and are not a committed roadmap item; a low-priority Paper/Folia compatibility investigation is tracked internally. If you need older versions today, LuckPerms remains the right tool for that line.
 
 ---
 
