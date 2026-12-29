@@ -270,8 +270,16 @@ jobs:
           ]
           body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
           description = "# StonyPerms for PumpkinMC\n\n" + body
+          commands = json.loads(Path(".github/market-commands.json").read_text(encoding="utf-8"))
           Path("market-metadata.json").write_text(
-              json.dumps({"translatedDescriptions": {"en-US": description}}, indent=2) + "\n",
+              json.dumps(
+                  {
+                      "translatedDescriptions": {"en-US": description},
+                      "commands": commands,
+                  },
+                  indent=2,
+              )
+              + "\n",
               encoding="utf-8",
           )
           PY
