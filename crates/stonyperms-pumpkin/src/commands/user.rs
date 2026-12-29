@@ -14,7 +14,7 @@ use super::group;
 use super::{Ctx, records};
 
 /// Usage line shown by `/stonyperms user` and `/stonyperms user <target>` without an action.
-const USAGE: &str = "&6Usage: &f/stonyperms user <player> <info|permission|parent|meta|promote|demote|showtracks|editor|clear|clone|primarygroup>";
+const USAGE: &str = "&6[SP]&r &cUsage: /stonyperms user <player> <info|permission|parent|meta|promote|demote|showtracks|editor|clear|clone|primarygroup>&r";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     let target = args::word(args, "target");
@@ -211,19 +211,26 @@ async fn show_tracks(context: &Ctx<'_>, target: &str) {
                     }
                 })
                 .collect::<Vec<_>>()
-                .join(" -> ");
-            lines.push(format!("  &7{}&8: &f{chain}", records::text(track, "name")));
+                .join(" &8-> ");
+            lines.push(format!(
+                "  &6• &b{}&7: {chain}",
+                records::text(track, "name")
+            ));
         }
     }
     let username = records::text(&user, "username");
     if lines.is_empty() {
-        context.send(format_args!("&7User '{username}' is not on any tracks."));
+        context.send(format_args!(
+            "{}User '{username}' is not on any tracks.&r",
+            format::WARNING
+        ));
         return;
     }
     lines.insert(
         0,
-        format!("&6Tracks for user '{username}' ({}):", lines.len()),
+        format::header(&format!("Tracks for '{username}' ({})", lines.len())),
     );
+    lines.push(format::SEPARATOR.to_owned());
     context.send_record(&lines);
 }
 

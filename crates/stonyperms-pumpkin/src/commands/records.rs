@@ -61,206 +61,304 @@ pub(crate) fn contexts(record: &Value) -> String {
     format!(" {{{body}}}")
 }
 
-/// Renders a `meta` object as `{key=value, ...}`.
-fn meta_text(value: &Value) -> String {
-    let Some(map) = value.as_object() else {
-        return String::new();
-    };
-    if map.is_empty() {
-        return String::new();
-    }
-    let body = map
-        .iter()
-        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or_default()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{{{body}}}")
-}
-
-/// Renders `[priority]='value'` rows for prefixes or suffixes, resetting back to label grey before
-/// the closing quote so trailing colour codes inside an affix value do not bleed into it.
-fn affixes(items: &[Value]) -> String {
-    if items.is_empty() {
-        return "(none)".to_owned();
-    }
-    items
-        .iter()
-        .map(|item| {
-            format!(
-                "[{}]='{}{}'",
-                number(item, "priority"),
-                text(item, "value"),
-                format::LABEL
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Renders parent rows as `group (expires in ...){contexts}`, joined with commas.
-fn parents(items: &[Value]) -> String {
-    if items.is_empty() {
-        return "(none)".to_owned();
-    }
-    let now = now_epoch_seconds();
-    items
-        .iter()
-        .map(|item| {
-            let group = text(item, "group");
-            let expiry = number(item, "expiry");
-            format!(
-                "{group}{}{}",
-                format::expiry_suffix(expiry, now),
-                contexts(item)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Renders node rows as `key=value (expires in ...){contexts}`, truncated to [`NODE_PREVIEW`].
-fn nodes(items: &[Value]) -> String {
-    if items.is_empty() {
-        return "(none)".to_owned();
-    }
-    let now = now_epoch_seconds();
-    let mut rendered: Vec<String> = items
-        .iter()
-        .take(NODE_PREVIEW)
-        .map(|item| {
-            let expiry = number(item, "expiry");
-            format!(
-                "{}={}{}{}",
-                text(item, "key"),
-                flag(item, "value"),
-                format::expiry_suffix(expiry, now),
-                contexts(item)
-            )
-        })
-        .collect();
-    if items.len() > NODE_PREVIEW {
-        rendered.push(format!("... +{} more", items.len() - NODE_PREVIEW));
-    }
-    rendered.join(", ")
-}
-
-/// Builds the `User: ...` listing for `/stonyperms user <target> info`.
+/// Builds the canonical framed `User Info` card for `/stonyperms user <target> info`.
 pub(crate) fn user_lines(record: &Value) -> Vec<String> {
+    let now = now_epoch_seconds();
     let parents_items = array(record, "parents");
     let nodes_items = array(record, "nodes");
     let mut lines = vec![
-        format!(
-            "User: {} ({})",
-            text(record, "username"),
-            text(record, "uuid")
-        ),
-        format!("  primaryGroup: {}", text(record, "primaryGroup")),
-        format!(
-            "  parents ({}): {}",
-            parents_items.len(),
-            parents(parents_items)
-        ),
-        format!("  nodes ({}): {}", nodes_items.len(), nodes(nodes_items)),
+        format::header(&format!("User Info: {}", text(record, "username"))),
+        format!("&bUUID:&r &7{}&r", text(record, "uuid")),
+        format!("&bPrimary Group:&r &e{}&r", text(record, "primaryGroup")),
+        format::SEPARATOR.to_owned(),
+        format::sub_header(&format!("Parents ({})", parents_items.len())),
     ];
-    let meta = meta_text(inner(record, "meta"));
-    if !meta.is_empty() {
-        lines.push(format!("  meta: {meta}"));
+    if parents_items.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for item in parents_items {
+            let exp = format::expiry_suffix(number(item, "expiry"), now);
+            let exp_fmt = if exp.is_empty() {
+                String::new()
+            } else {
+                format!("&e{exp}&r")
+            };
+            let ctx = contexts(item);
+            let ctx_fmt = if ctx.is_empty() {
+                String::new()
+            } else {
+                format!("&8{ctx}&r")
+            };
+            lines.push(format!(
+                "  &6• &e{}&r{exp_fmt}{ctx_fmt}",
+                text(item, "group")
+            ));
+        }
+    }
+    lines.push(format::sub_header(&format!(
+        "Direct Nodes ({})",
+        nodes_items.len()
+    )));
+    if nodes_items.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for item in nodes_items.iter().take(NODE_PREVIEW) {
+            let sign = if flag(item, "value") { "&a+" } else { "&c-" };
+            let exp = format::expiry_suffix(number(item, "expiry"), now);
+            let exp_fmt = if exp.is_empty() {
+                String::new()
+            } else {
+                format!("&e{exp}&r")
+            };
+            let ctx = contexts(item);
+            let ctx_fmt = if ctx.is_empty() {
+                String::new()
+            } else {
+                format!("&8{ctx}&r")
+            };
+            lines.push(format!(
+                "  &6• {sign} &f{}&r{exp_fmt}{ctx_fmt}",
+                text(item, "key")
+            ));
+        }
+        if nodes_items.len() > NODE_PREVIEW {
+            lines.push(format!(
+                "  &7... +{} more&r",
+                nodes_items.len() - NODE_PREVIEW
+            ));
+        }
     }
     let prefixes = array(record, "prefixes");
     if !prefixes.is_empty() {
-        lines.push(format!("  prefixes: {}", affixes(prefixes)));
+        lines.push(format::sub_header(&format!(
+            "Prefixes ({})",
+            prefixes.len()
+        )));
+        for item in prefixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'",
+                number(item, "priority"),
+                text(item, "value")
+            ));
+        }
     }
     let suffixes = array(record, "suffixes");
     if !suffixes.is_empty() {
-        lines.push(format!("  suffixes: {}", affixes(suffixes)));
+        lines.push(format::sub_header(&format!(
+            "Suffixes ({})",
+            suffixes.len()
+        )));
+        for item in suffixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'",
+                number(item, "priority"),
+                text(item, "value")
+            ));
+        }
     }
+    if let Some(map) = inner(record, "meta").as_object()
+        && !map.is_empty()
+    {
+        lines.push(format::sub_header(&format!("Meta ({})", map.len())));
+        for (key, value) in map {
+            lines.push(format!(
+                "  &6• &b{key} &7= &f{}&r",
+                value.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
-/// Builds the `Group: ...` listing for `/stonyperms group <name> info`.
+/// Builds the canonical framed `Group Info` card for `/stonyperms group <name> info`.
 pub(crate) fn group_lines(record: &Value) -> Vec<String> {
+    let now = now_epoch_seconds();
     let parents_items = array(record, "parents");
     let nodes_items = array(record, "nodes");
+    let name = text(record, "name");
+    let display = text(record, "displayName");
+    let effective_display = if display.is_empty() { &name } else { &display };
     let mut lines = vec![
-        format!(
-            "Group: {} (weight={}, display={})",
-            text(record, "name"),
-            number(record, "weight"),
-            text(record, "displayName")
-        ),
-        format!(
-            "  parents ({}): {}",
-            parents_items.len(),
-            parents(parents_items)
-        ),
-        format!("  nodes ({}): {}", nodes_items.len(), nodes(nodes_items)),
+        format::header(&format!("Group Info: {name}")),
+        format!("&bDisplay Name:&r &f{effective_display}&r"),
+        format!("&bWeight:&r &e{}&r", number(record, "weight")),
+        format::SEPARATOR.to_owned(),
+        format::sub_header(&format!("Parents ({})", parents_items.len())),
     ];
-    let meta = meta_text(inner(record, "meta"));
-    if !meta.is_empty() {
-        lines.push(format!("  meta: {meta}"));
+    if parents_items.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for item in parents_items {
+            let exp = format::expiry_suffix(number(item, "expiry"), now);
+            let exp_fmt = if exp.is_empty() {
+                String::new()
+            } else {
+                format!("&e{exp}&r")
+            };
+            let ctx = contexts(item);
+            let ctx_fmt = if ctx.is_empty() {
+                String::new()
+            } else {
+                format!("&8{ctx}&r")
+            };
+            lines.push(format!(
+                "  &6• &e{}&r{exp_fmt}{ctx_fmt}",
+                text(item, "group")
+            ));
+        }
+    }
+    lines.push(format::sub_header(&format!(
+        "Direct Nodes ({})",
+        nodes_items.len()
+    )));
+    if nodes_items.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for item in nodes_items.iter().take(NODE_PREVIEW) {
+            let sign = if flag(item, "value") { "&a+" } else { "&c-" };
+            let exp = format::expiry_suffix(number(item, "expiry"), now);
+            let exp_fmt = if exp.is_empty() {
+                String::new()
+            } else {
+                format!("&e{exp}&r")
+            };
+            let ctx = contexts(item);
+            let ctx_fmt = if ctx.is_empty() {
+                String::new()
+            } else {
+                format!("&8{ctx}&r")
+            };
+            lines.push(format!(
+                "  &6• {sign} &f{}&r{exp_fmt}{ctx_fmt}",
+                text(item, "key")
+            ));
+        }
+        if nodes_items.len() > NODE_PREVIEW {
+            lines.push(format!(
+                "  &7... +{} more&r",
+                nodes_items.len() - NODE_PREVIEW
+            ));
+        }
     }
     let prefixes = array(record, "prefixes");
     if !prefixes.is_empty() {
-        lines.push(format!("  prefixes: {}", affixes(prefixes)));
+        lines.push(format::sub_header(&format!(
+            "Prefixes ({})",
+            prefixes.len()
+        )));
+        for item in prefixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'",
+                number(item, "priority"),
+                text(item, "value")
+            ));
+        }
     }
     let suffixes = array(record, "suffixes");
     if !suffixes.is_empty() {
-        lines.push(format!("  suffixes: {}", affixes(suffixes)));
+        lines.push(format::sub_header(&format!(
+            "Suffixes ({})",
+            suffixes.len()
+        )));
+        for item in suffixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'",
+                number(item, "priority"),
+                text(item, "value")
+            ));
+        }
     }
+    if let Some(map) = inner(record, "meta").as_object()
+        && !map.is_empty()
+    {
+        lines.push(format::sub_header(&format!("Meta ({})", map.len())));
+        for (key, value) in map {
+            lines.push(format!(
+                "  &6• &b{key} &7= &f{}&r",
+                value.as_str().unwrap_or_default()
+            ));
+        }
+    }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
-/// Builds the paged `permissions (Page n/m - total)` listing for one entity.
+/// Builds the paged `Permissions (Page n/m - total)` card for one entity.
 pub(crate) fn permission_lines(
     subject: &str,
     items: &[Value],
     requested_page: usize,
 ) -> Vec<String> {
     let page = format::page(requested_page, items.len());
-    let mut lines = vec![format!(
-        "{subject} permissions (Page {}/{} - {} total):",
+    let mut lines = vec![format::header(&format!(
+        "{subject} Permissions (Page {}/{} - {} total)",
         page.number,
         page.total,
         items.len()
-    )];
+    ))];
     if items.is_empty() {
-        lines.push("  (none)".to_owned());
+        lines.push("  &7(none)&r".to_owned());
+        lines.push(format::SEPARATOR.to_owned());
         return lines;
     }
     let now = now_epoch_seconds();
     for item in &items[page.start..page.end] {
+        let val = flag(item, "value");
+        let sign = if val { "&a+" } else { "&c-" };
+        let exp = format::expiry_suffix(number(item, "expiry"), now);
+        let exp_fmt = if exp.is_empty() {
+            String::new()
+        } else {
+            format!("&e{exp}&r")
+        };
+        let ctx = contexts(item);
+        let ctx_fmt = if ctx.is_empty() {
+            String::new()
+        } else {
+            format!("&8{ctx}&r")
+        };
         lines.push(format!(
-            "  {} = {}{}{}",
+            "  &6• {sign} &f{}&r &7= {}{exp_fmt}{ctx_fmt}",
             text(item, "key"),
-            flag(item, "value"),
-            format::expiry_suffix(number(item, "expiry"), now),
-            contexts(item)
+            format::format_bool(val)
         ));
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
-/// Builds the parent listing for one entity.
+/// Builds the parent listing card for one entity.
 pub(crate) fn parent_lines(subject: &str, items: &[Value]) -> Vec<String> {
-    let mut lines = vec![format!("{subject} parents ({}):", items.len())];
+    let mut lines = vec![format::header(&format!(
+        "{subject} Parents ({})",
+        items.len()
+    ))];
     if items.is_empty() {
-        lines.push("  (none)".to_owned());
+        lines.push("  &7(none)&r".to_owned());
+        lines.push(format::SEPARATOR.to_owned());
         return lines;
     }
     let now = now_epoch_seconds();
     for item in items {
         let expiry = number(item, "expiry");
         let suffix = if expiry <= 0 {
-            " (permanent)".to_owned()
+            " &7(permanent)&r".to_owned()
         } else {
-            format::expiry_suffix(expiry, now)
+            format!("&e{}&r", format::expiry_suffix(expiry, now))
+        };
+        let ctx = contexts(item);
+        let ctx_fmt = if ctx.is_empty() {
+            String::new()
+        } else {
+            format!("&8{ctx}&r")
         };
         lines.push(format!(
-            "  {}{suffix}{}",
-            text(item, "group"),
-            contexts(item)
+            "  &6• &e{}&r{suffix}{ctx_fmt}",
+            text(item, "group")
         ));
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
@@ -271,18 +369,24 @@ pub(crate) fn sorted_by_weight(groups: &[Value]) -> Vec<&Value> {
     sorted
 }
 
-/// Builds the `StonyPerms groups (n):` listing, sorted by descending weight.
+/// Builds the `Groups (n)` listing, sorted by descending weight, for console senders.
 pub(crate) fn group_list_lines(groups: &[Value]) -> Vec<String> {
     let sorted = sorted_by_weight(groups);
-    let mut lines = vec![format!("StonyPerms groups ({}):", sorted.len())];
+    let mut lines = vec![format::header(&format!("Groups ({})", sorted.len()))];
+    if sorted.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    }
     for group in sorted {
+        let name = text(group, "name");
+        let display = text(group, "displayName");
+        let effective_display = if display.is_empty() { &name } else { &display };
         lines.push(format!(
-            "  {} (weight={}, display={})",
-            text(group, "name"),
+            "  {name} (weight={}, display={})",
             number(group, "weight"),
-            text(group, "displayName")
+            format::strip_legacy_codes(effective_display)
         ));
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
@@ -301,23 +405,35 @@ pub(crate) fn track_groups(record: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Builds the `StonyPerms tracks (n):` listing.
+/// Builds the `Tracks (n)` listing.
 pub(crate) fn track_list_lines(tracks: &[Value]) -> Vec<String> {
-    let mut lines = vec![format!("StonyPerms tracks ({}):", tracks.len())];
-    for track in tracks {
-        lines.push(format!(
-            "  {}: {}",
-            text(track, "name"),
-            track_groups(track).join(" -> ")
-        ));
+    let mut lines = vec![format::header(&format!("Tracks ({})", tracks.len()))];
+    if tracks.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
     }
+    for track in tracks {
+        let groups = track_groups(track);
+        let chain = if groups.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            groups.join(" -> ")
+        };
+        lines.push(format!("  {} - {chain}", text(track, "name")));
+    }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
-/// Builds the `Members of '<group>' (n):` listing.
+/// Builds the `Members of '<group>' (n)` card.
 pub(crate) fn member_lines(group: &str, members: &[Value]) -> Vec<String> {
     let now = now_epoch_seconds();
-    let mut lines = vec![format!("Members of '{group}' ({}):", members.len())];
+    let mut lines = vec![format::header(&format!(
+        "Members of '{group}' ({})",
+        members.len()
+    ))];
+    if members.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    }
     for member in members {
         let uuid = text(member, "uuid");
         let username = text(member, "username");
@@ -333,17 +449,27 @@ pub(crate) fn member_lines(group: &str, members: &[Value]) -> Vec<String> {
                 "expired".to_owned()
             }
         };
-        lines.push(format!("  {name} [{duration}]{}", contexts(member)));
+        let ctx = contexts(member);
+        let ctx_fmt = if ctx.is_empty() {
+            String::new()
+        } else {
+            format!("&8{ctx}&r")
+        };
+        lines.push(format!("  &6• &e{name} &7[{duration}]&r{ctx_fmt}"));
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
-/// Builds the `StonyPerms audit logs (n):` listing, newest entries as Gate returned them.
+/// Builds the `Audit Logs (n)` card, newest entries as Gate returned them.
 pub(crate) fn log_lines(entries: &[Value]) -> Vec<String> {
-    let mut lines = vec![format!("StonyPerms audit logs ({}):", entries.len())];
+    let mut lines = vec![format::header(&format!("Audit Logs ({})", entries.len()))];
+    if entries.is_empty() {
+        lines.push("  &7(no matching log entries)&r".to_owned());
+    }
     for entry in entries {
         lines.push(format!(
-            "  [{}] {} -> {}:{} | {}",
+            "  &6• &8[{}] &e{} &7-> &b{}:{} &8| &f{}&r",
             timestamp(number(entry, "timestamp")),
             text(entry, "actor"),
             text(entry, "targetType"),
@@ -351,6 +477,7 @@ pub(crate) fn log_lines(entries: &[Value]) -> Vec<String> {
             text(entry, "action")
         ));
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
@@ -371,7 +498,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_a_user_record_in_bridge_layout() {
+    fn renders_a_user_record_in_canonical_house_style() {
         let record = serde_json::json!({
             "uuid": "550e8400-e29b-41d4-a716-446655440000",
             "username": "InterOper",
@@ -381,21 +508,25 @@ mod tests {
             "prefixes": [{"priority": 50, "value": "&a[VIP] "}]
         });
         let lines = user_lines(&record);
-        assert_eq!(
-            lines[0],
-            "User: InterOper (550e8400-e29b-41d4-a716-446655440000)"
+        assert!(format::strip_legacy_codes(&lines[0]).contains("User Info: InterOper"));
+        assert!(
+            format::strip_legacy_codes(&lines[1]).contains("550e8400-e29b-41d4-a716-446655440000")
         );
-        assert_eq!(lines[1], "  primaryGroup: vip");
-        assert_eq!(lines[2], "  parents (1): vip");
-        assert_eq!(lines[3], "  nodes (1): essentials.fly=false");
-        assert_eq!(lines[4], "  prefixes: [50]='&a[VIP] &7'");
+        assert!(format::strip_legacy_codes(&lines[2]).contains("Primary Group: vip"));
+        assert!(lines.iter().any(|l| l.contains("&6• &evip&r")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("&6• &c- &fessentials.fly&r"))
+        );
+        assert!(lines.iter().any(|l| l.contains("'&f&a[VIP] &r'")));
     }
 
     #[test]
     fn missing_fields_render_as_empty_rather_than_failing() {
         let lines = user_lines(&Value::Null);
-        assert_eq!(lines[0], "User:  ()");
-        assert_eq!(lines[2], "  parents (0): (none)");
+        assert!(format::strip_legacy_codes(&lines[0]).contains("User Info:"));
+        assert!(lines.iter().any(|l| l.contains("(none)")));
     }
 
     #[test]
@@ -403,8 +534,9 @@ mod tests {
         let items: Vec<Value> = (0..20)
             .map(|index| serde_json::json!({"key": format!("node.{index}"), "value": true}))
             .collect();
-        let rendered = nodes(&items);
-        assert!(rendered.ends_with("... +5 more"));
+        let record = serde_json::json!({"name": "vip", "nodes": items});
+        let lines = group_lines(&record);
+        assert!(lines.iter().any(|l| l.contains("... +5 more")));
     }
 
     #[test]
@@ -414,7 +546,7 @@ mod tests {
             serde_json::json!({"name": "admin", "weight": 100, "displayName": "A"}),
         ];
         let lines = group_list_lines(&groups);
-        assert_eq!(lines[0], "StonyPerms groups (2):");
+        assert!(format::strip_legacy_codes(&lines[0]).contains("Groups (2)"));
         assert!(lines[1].contains("admin"));
         assert!(lines[2].contains("default"));
     }

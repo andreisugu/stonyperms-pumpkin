@@ -121,17 +121,10 @@ fn render_help(context: &Ctx<'_>, topic: HelpTopic) {
     let page_suffix = topic
         .page()
         .map_or(String::new(), |page| format!(" (Page {page}/{HELP_PAGES})"));
-    if context.sender.is_player() {
-        context.send(format_args!(
-            "&6&l=== StonyPerms Help: {}{page_suffix} ===",
-            topic.title()
-        ));
-    } else {
-        context.send(format_args!(
-            "=== StonyPerms Help: {}{page_suffix} ===",
-            topic.title()
-        ));
-    }
+    context.send(format::header(&format!(
+        "StonyPerms Help: {}{page_suffix}",
+        topic.title()
+    )));
     match topic {
         HelpTopic::General => help_general(context),
         HelpTopic::User => help_user(context),
@@ -143,6 +136,7 @@ fn render_help(context: &Ctx<'_>, topic: HelpTopic) {
         HelpTopic::Log => help_log(context),
         HelpTopic::Contexts => help_contexts(context),
     }
+    context.send(format::SEPARATOR);
     context.send_button_row(&format::topic_strip_plan(
         context.sender.is_player(),
         BASE,
@@ -163,7 +157,8 @@ fn unknown_help_topic(context: &Ctx<'_>, raw: &str) {
         .filter(|topic| !topic.chars().all(|character| character.is_ascii_digit()))
         .collect();
     let error = format!(
-        "&cUnknown help topic '{raw}'. Pages 1-{} or topics: {}.",
+        "{}Unknown help topic '{raw}'. Pages 1-{} or topics: {}.",
+        format::ERROR,
         HELP_PAGES,
         named.join(", ")
     );
@@ -175,7 +170,13 @@ fn help_general(context: &Ctx<'_>) {
     context.send_command_line(
         "/stonyperms info",
         "/stonyperms info",
-        "Connection, revision, cache size, and refresh age",
+        "Show system stats, mode, and write state",
+        true,
+    );
+    context.send_command_line(
+        "/stonyperms health",
+        "/stonyperms health",
+        "Check local store or hub health and revision",
         true,
     );
     context.send_command_line(
@@ -766,9 +767,9 @@ fn help_contexts(context: &Ctx<'_>) {
 pub(crate) fn status(context: &Ctx<'_>) {
     let status = context.runtime.status();
     let config = context.runtime.config();
-    context.send("&6StonyPerms System Info");
+    context.send(format::header("StonyPerms System Info"));
     context.send(format_args!(
-        "&7Version: &fv{} &8| &7Platform: &fPumpkinMC",
+        "&bVersion:&r &ev{}&r &8| &bPlatform:&r &fPumpkinMC&r",
         stonyperms_core::VERSION.trim_start_matches('v')
     ));
     let source = if context.runtime.is_standalone() {
@@ -781,26 +782,35 @@ pub(crate) fn status(context: &Ctx<'_>) {
     } else {
         config.api.base_url.clone()
     };
+    let source_label = if context.runtime.is_standalone() {
+        "Storage"
+    } else {
+        "API"
+    };
+    let server_label = if config.server_name.is_empty() {
+        "(none)"
+    } else {
+        config.server_name.as_str()
+    };
     context.send(format_args!(
-        "&7Mode: &f{} &8| &7Server: &f{} &8| &7Source: &f{}",
+        "&bMode:&r &e{}&r &8| &b{source_label}:&r &f{source}&r",
         context.runtime.mode_name(),
-        config.server_name,
-        source
     ));
     context.send(format_args!(
-        "&7Revision: &f{} &8| &7Write: &f{} &8| &7Cache: &f{} snapshot(s) &8| &7Observed perms: &f{}",
+        "&bRevision:&r &e#{}&r &8| &bWrite:&r {} &8| &bServer:&r &f{server_label}&r",
         status.revision.max(status.polled_revision),
-        context.runtime.write_enabled(),
+        format::format_bool(context.runtime.write_enabled()),
+    ));
+    context.send(format_args!(
+        "&bCache:&r &e{}&7 snapshot(s)&r &8| &bObserved Perms:&r &e{}&r",
         status.cache_entries,
         context.runtime.observed_permissions().len()
     ));
     if context.runtime.is_standalone() {
-        context.send(format_args!(
-            "&7Policy: &flocal engine &8| &7Stale grace: &fn/a"
-        ));
+        context.send("&bPolicy:&r &flocal engine&r &8| &bStale Grace:&r &7n/a&r");
     } else {
         context.send(format_args!(
-            "&7Refresh: &f{} &8| &7Poll: &f{} &8| &7Policy: &f{}",
+            "&bRefresh:&r &f{}&r &8| &bPoll:&r &f{}&r &8| &bPolicy:&r &f{}&r",
             age_text(status.refresh_age()),
             age_text(status.poll_age()),
             if config.bridge.fail_closed {
@@ -811,7 +821,7 @@ pub(crate) fn status(context: &Ctx<'_>) {
         ));
         if config.api.sse_enabled {
             context.send(format_args!(
-                "&7Events: &f{} &8| &7Last event: &f{} &8| &7Interval: &f{}s",
+                "&bSSE Events:&r &e{}&r &8| &bLast Event:&r &f{}&r &8| &bInterval:&r &e{}s&r",
                 status.events_received,
                 age_text(status.event_age()),
                 config.api.sse_poll_seconds.max(1)
@@ -819,31 +829,41 @@ pub(crate) fn status(context: &Ctx<'_>) {
         }
     }
     context.send(format_args!(
-        "&7Config: &f{}",
+        "&bConfig:&r &7{}&r",
         context.runtime.data_folder().join("config.toml").display()
     ));
-    if context.runtime.is_standalone() {
-        return;
+    if !context.runtime.is_standalone() {
+        match (status.last_error, status.last_refresh) {
+            (Some(error), _) => context.send(format_args!("&bLast Error:&r &c{error}&r")),
+            (None, Some(_)) => context.send("&bLast Refresh:&r &aok&r"),
+            (None, None) => context.send("&bLast Refresh:&r &7never&r"),
+        }
     }
-    match (status.last_error, status.last_refresh) {
-        (Some(error), _) => context.send(format_args!("&cLast error: &f{error}")),
-        (None, Some(_)) => context.send("&aLast refresh: ok"),
-        (None, None) => context.send("&7Last refresh: &fnever"),
-    }
+    context.send(format::SEPARATOR);
 }
 
 pub(crate) async fn health(context: &Ctx<'_>) {
     if !context.allow_read() {
         return;
     }
-    let label = if context.runtime.is_standalone() {
+    let standalone = context.runtime.is_standalone();
+    let label = if standalone {
         "Standalone health"
     } else {
         "Hub health"
     };
     match context.runtime.health().await {
+        Ok(health) if standalone => context.send(format_args!(
+            "{}{label}: &f{} &7| schema &f{} &7| revision &f{} &7| write &f{}&r",
+            format::OK,
+            health.status,
+            health.schema_version,
+            health.revision,
+            health.write_enabled
+        )),
         Ok(health) => context.send(format_args!(
-            "&a{label}: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
+            "{}{label}: &f{} &7| schema &f{} &7| revision &f{} &7| write &f{} &7| sse &f{}&r",
+            format::OK,
             health.status,
             health.schema_version,
             health.revision,
@@ -868,14 +888,18 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
     if context.runtime.is_standalone() {
         match context.runtime.refresh_all(context.server).await {
             Ok(count) => context.send(format_args!(
-                "&aStandalone mode evaluates the local store live; refreshed display names for &f{count}&a online player(s). Use &f/stonyperms reload&a to re-read storage."
+                "{}Standalone mode evaluates the local store live; refreshed display names for &f{count}&a online player(s). Use &b/stonyperms reload&a to re-read storage.&r",
+                format::OK
             )),
             Err(error) => context.send_err("Refresh failed", &error),
         }
         return;
     }
     match context.runtime.refresh_all(context.server).await {
-        Ok(count) => context.send(format_args!("&aRefreshed &f{count}&a player snapshots")),
+        Ok(count) => context.send(format_args!(
+            "{}Refreshed &e{count}&a player snapshots&r",
+            format::OK
+        )),
         Err(error) => context.send_err("Refresh failed", &error),
     }
 }
@@ -889,7 +913,8 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
             context.runtime.update_display_name(&player);
         }
         context.send(format_args!(
-            "&7Standalone mode evaluates the local store live; no snapshot refresh is needed for &f{name}&7. Use &f/stonyperms reload&7 to re-read storage."
+            "{}&7Standalone mode evaluates the local store live; no snapshot refresh is needed for &e{name}&7. Use &b/stonyperms reload&7 to re-read storage.&r",
+            format::PREFIX
         ));
         return;
     }
@@ -908,7 +933,10 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
             if let Some(player) = context.online_player(name) {
                 context.runtime.update_display_name(&player);
             }
-            context.send(format_args!("&aRefreshed snapshot for &f{name}"));
+            context.send(format_args!(
+                "{}Refreshed snapshot for &e{name}&r",
+                format::OK
+            ));
         }
         Err(error) => context.send_err("Refresh failed", &error),
     }
@@ -922,7 +950,10 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
     let raw_permission = args::greedy(args, "permission");
     let (permission, rest) = super::entities::split_first_token(&raw_permission);
     if permission.is_empty() || !rest.is_empty() {
-        context.send("&cUsage: /stonyperms check <player> <permission>");
+        context.send(format_args!(
+            "{}Usage: /stonyperms check <player> <permission>&r",
+            format::ERROR
+        ));
         return;
     }
     let (uuid, contexts) = match context.online_player(&name) {
@@ -940,10 +971,18 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
         .check_authoritative(uuid, permission, &contexts)
         .await
     {
-        Ok(result) => context.send(format_args!(
-            "&e{permission} &7= &f{} &8({})",
-            result.value, result.source
-        )),
+        Ok(result) => {
+            let val_colored = match result.value.as_str() {
+                "true" => "&atrue&r".to_owned(),
+                "false" => "&cfalse&r".to_owned(),
+                other => format!("&7{other}&r"),
+            };
+            context.send(format_args!(
+                "{}&f{permission} &7= {val_colored} &8({})&r",
+                format::PREFIX,
+                result.source
+            ));
+        }
         Err(error) => context.send_err("Check failed", &error),
     }
 }
@@ -973,26 +1012,30 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
                                 notes.join(", ")
                             };
                             context.send(format_args!(
-                                "&aReloaded StonyPerms standalone storage (revision {}) and config ({url_note})",
+                                "{}Reloaded StonyPerms standalone storage &7(revision {})&a and config ({url_note})&r",
+                                format::OK,
                                 response.revision
                             ));
                             if !summary.restart_required_fields.is_empty() {
                                 context.send(format_args!(
-                                    "&eNote: changes to {} still require a plugin restart.",
+                                    "{}Note: changes to {} still require a plugin restart.&r",
+                                    format::WARNING,
                                     summary.restart_required_fields.join(", ")
                                 ));
                             }
                         }
                         Err(error) => {
                             context.send(format_args!(
-                                "&eReloaded standalone storage (revision {}), but config reload failed (keeping previous web URLs): {error}",
+                                "{}Reloaded standalone storage (revision {}), but config reload failed (keeping previous web URLs): {error}&r",
+                                format::WARNING,
                                 response.revision
                             ));
                         }
                     }
                 } else {
                     context.send(format_args!(
-                        "&aReloaded StonyPerms standalone storage from disk (revision {}); use /stonyperms reloadconfig for web URL changes",
+                        "{}Reloaded StonyPerms standalone storage from disk &7(revision {})&a; use &b/stonyperms reloadconfig&a for web URL changes&r",
+                        format::OK,
                         response.revision
                     ));
                 }
@@ -1008,7 +1051,8 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
         let actor = context.actor();
         match context.runtime.reload(Some(&actor)).await {
             Ok(response) => context.send(format_args!(
-                "&aRemote StonyPerms reload triggered (revision {})",
+                "{}Remote StonyPerms reload triggered &7(revision {})&r",
+                format::OK,
                 response.revision
             )),
             Err(error) => context.send_err("Remote reload failed", &error),
@@ -1018,7 +1062,8 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
     context.runtime.invalidate_all();
     match context.runtime.refresh_all(context.server).await {
         Ok(count) => context.send(format_args!(
-            "&aStonyPerms bridge caches reloaded ({count} snapshots); config changes need a plugin reload"
+            "{}StonyPerms bridge caches reloaded ({count} snapshots); config changes need a plugin reload&r",
+            format::OK
         )),
         Err(error) => context.send_err("Reload failed", &error),
     }
@@ -1034,7 +1079,8 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
             Ok(response) => {
                 let _ = context.runtime.refresh_all(context.server).await;
                 context.send(format_args!(
-                    "&aReloaded StonyPerms standalone storage from disk (revision {})",
+                    "{}Reloaded StonyPerms standalone storage from disk &7(revision {})&r",
+                    format::OK,
                     response.revision
                 ));
             }
@@ -1047,11 +1093,13 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
             context.runtime.invalidate_all();
             match context.runtime.refresh_all(context.server).await {
                 Ok(count) => context.send(format_args!(
-                    "&aSynced StonyPerms proxy and local cache (revision {}, {count} snapshots)",
+                    "{}Synced StonyPerms proxy and local cache &7(revision {}, {count} snapshots)&r",
+                    format::OK,
                     response.revision
                 )),
                 Err(error) => context.send(format_args!(
-                    "&eHub reloaded (revision {}), but the local refresh failed: {}",
+                    "{}Hub reloaded (revision {}), but the local refresh failed: {}&r",
+                    format::WARNING,
                     response.revision,
                     context.format_error(&error)
                 )),
@@ -1084,7 +1132,10 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         }
         Some("search") => {
             let Some(term) = tokens.get(1) else {
-                context.send("&cUsage: /stonyperms log search <query> [limit]");
+                context.send(format_args!(
+                    "{}Usage: /stonyperms log search <query> [limit]&r",
+                    format::ERROR
+                ));
                 return;
             };
             search_term = Some(term.to_ascii_lowercase());
@@ -1097,7 +1148,10 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         }
         Some("userhistory" | "user") => {
             let Some(target) = tokens.get(1) else {
-                context.send("&cUsage: /stonyperms log userhistory <user> [limit]");
+                context.send(format_args!(
+                    "{}Usage: /stonyperms log userhistory <user> [limit]&r",
+                    format::ERROR
+                ));
                 return;
             };
             query.push("targetType=user".to_owned());
@@ -1111,7 +1165,10 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         }
         Some("grouphistory" | "group") => {
             let Some(target) = tokens.get(1) else {
-                context.send("&cUsage: /stonyperms log grouphistory <group> [limit]");
+                context.send(format_args!(
+                    "{}Usage: /stonyperms log grouphistory <group> [limit]&r",
+                    format::ERROR
+                ));
                 return;
             };
             query.push("targetType=group".to_owned());
@@ -1125,7 +1182,10 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         }
         Some("trackhistory" | "track") => {
             let Some(target) = tokens.get(1) else {
-                context.send("&cUsage: /stonyperms log trackhistory <track> [limit]");
+                context.send(format_args!(
+                    "{}Usage: /stonyperms log trackhistory <track> [limit]&r",
+                    format::ERROR
+                ));
                 return;
             };
             query.push("targetType=track".to_owned());
@@ -1139,7 +1199,10 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
         }
         Some("notify") => {
             let mode = tokens.get(1).copied().unwrap_or("status");
-            context.send(format_args!("&aAudit log notify acknowledged ({mode})."));
+            context.send(format_args!(
+                "{}Audit log notify acknowledged ({mode}).&r",
+                format::OK
+            ));
             return;
         }
         _ => {
@@ -1154,19 +1217,28 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
                         "limit" => match value.parse::<usize>() {
                             Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
                             _ => {
-                                context.send(format_args!("&cInvalid log limit: {value}"));
+                                context.send(format_args!(
+                                    "{}Invalid log limit: {value}&r",
+                                    format::ERROR
+                                ));
                                 return;
                             }
                         },
                         other => {
-                            context.send(format_args!("&cUnknown log filter '{other}'"));
+                            context.send(format_args!(
+                                "{}Unknown log filter '{other}'&r",
+                                format::ERROR
+                            ));
                             return;
                         }
                     },
                     None => match token.parse::<usize>() {
                         Ok(parsed) if parsed > 0 => limit = parsed.min(1000),
                         _ => {
-                            context.send(format_args!("&cInvalid log argument: {token}"));
+                            context.send(format_args!(
+                                "{}Invalid log argument: {token}&r",
+                                format::ERROR
+                            ));
                             return;
                         }
                     },
@@ -1241,14 +1313,18 @@ async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap
                 match Uuid::parse_str(&raw) {
                     Ok(uuid) => uuid,
                     Err(_) => {
-                        context.send(format_args!("&cPlayer not found: {trimmed}"));
+                        context.send(format_args!(
+                            "{}Player not found: {trimmed}&r",
+                            format::ERROR
+                        ));
                         return None;
                     }
                 }
             }
             Err(error) => {
                 context.send(format_args!(
-                    "&cPlayer not found: {trimmed} &8({})",
+                    "{}Player not found: {trimmed} &8({})&r",
+                    format::ERROR,
                     context.format_error(&error)
                 ));
                 return None;
@@ -1336,7 +1412,8 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
     };
     let (groups, tracks, users) = bundle.counts();
     context.send(format_args!(
-        "&aExported &f{groups}&a groups, &f{tracks}&a tracks, &f{users}&a users to &f{}",
+        "{}Exported &e{groups}&a groups, &e{tracks}&a tracks, &e{users}&a users to &f{}&r",
+        format::OK,
         file_label(&path)
     ));
 }
@@ -1348,7 +1425,10 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     }
     if !context.runtime.is_standalone() {
         context.send_error_with_hint(
-            "&cImport needs a local store; bridge mode keeps its data on Gate.",
+            &format!(
+                "{}Import needs a local store; bridge mode keeps its data on Gate.",
+                format::ERROR
+            ),
             "general",
             &[(
                 "/stonyperms import luckperms lp-export.json.gz --replace",
@@ -1360,7 +1440,7 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     let (name, replace, force_luckperms) = split_import_args(raw);
     if name.is_empty() {
         context.send_error_with_hint(
-            "&cUsage: /stonyperms import [luckperms] <name> [--replace] (a file in the exports folder)",
+            &format!("{}Usage: /stonyperms import [luckperms] <name> [--replace] (a file in the exports folder)", format::ERROR),
             "general",
             &[
                 ("/stonyperms import backup.json", "Import a StonyPerms export bundle"),
@@ -1387,7 +1467,8 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     let actor = context.actor();
     match context.runtime.import_bundle(&bundle, replace, Some(&actor)) {
         Ok(summary) => context.send(format_args!(
-            "&aImported &f{}&a groups, &f{}&a tracks, &f{}&a users from &f{}&8 (replace={}, rev {})",
+            "{}Imported &e{}&a groups, &e{}&a tracks, &e{}&a users from &f{} &7(replace={}, rev {})&r",
+            format::OK,
             summary.groups,
             summary.tracks,
             summary.users,
@@ -1408,20 +1489,25 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
     if !context.allow_read() {
         return;
     }
-    let usage = "&cUsage: /stonyperms verbose [record|stop|paste|show [n]|clear]";
+    let usage = format!(
+        "{}Usage: /stonyperms verbose [record|stop|paste|show [n]|clear]",
+        format::ERROR
+    );
     let mut tokens = raw.split_whitespace();
     let action = tokens.next().unwrap_or("show").to_ascii_lowercase();
     match action.as_str() {
         "record" | "on" | "start" => {
             context.runtime.start_verbose();
-            context.send(
-                "&aRecording permission decisions. Run &f/stonyperms verbose paste &aor &fstop &ato finish.",
-            );
+            context.send(format_args!(
+                "{}Recording permission decisions. Run &b/stonyperms verbose paste &aor &bstop &ato finish.&r",
+                format::OK
+            ));
         }
         "stop" | "off" => {
             let held = context.runtime.stop_verbose();
             context.send(format_args!(
-                "&7Recording stopped; &f{held} &7decision(s) held. Run &f/stonyperms verbose paste &7or &fshow&7."
+                "{}Recording stopped (&e{held} &adecision(s) held). Run &b/stonyperms verbose paste &aor &bshow&a.&r",
+                format::OK
             ));
         }
         "paste" | "upload" => {
@@ -1433,7 +1519,7 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
             };
             match context.runtime.verbose_paste_url(&actor, alias).await {
                 Ok(Some((url, count))) => {
-                    let prefix = format!("&6[StonyPerms] &fVerbose viewer ({count} checks):");
+                    let prefix = format!("{}&aVerbose log (&e{count}&a checks):&r", format::PREFIX);
                     context.send_url(
                         &prefix,
                         "Open Verbose Viewer",
@@ -1442,8 +1528,10 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
                     );
                 }
                 Ok(None) => {
-                    context
-                        .send("&7Nothing recorded yet. Start with &f/stonyperms verbose record&7.");
+                    context.send(format_args!(
+                        "{}Nothing recorded yet. Start with &b/stonyperms verbose record&e.&r",
+                        format::WARNING
+                    ));
                 }
                 Err(error) => {
                     context.send_err("Failed to build verbose viewer link", &error);
@@ -1452,7 +1540,7 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
         }
         "clear" => {
             context.runtime.clear_verbose();
-            context.send("&7Cleared the verbose buffer.");
+            context.send(format_args!("{}Cleared the verbose buffer.&r", format::OK));
         }
         "show" | "list" => {
             let limit = tokens
@@ -1462,10 +1550,16 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
                 .clamp(1, 200);
             let entries = context.runtime.verbose_entries(limit);
             if entries.is_empty() {
-                context.send("&7Nothing recorded yet. Start with &f/stonyperms verbose record&7.");
+                context.send(format_args!(
+                    "{}Nothing recorded yet. Start with &b/stonyperms verbose record&e.&r",
+                    format::WARNING
+                ));
                 return;
             }
-            let mut lines = vec![format!("&6Verbose ({} recent):", entries.len())];
+            let mut lines = vec![format::header(&format!(
+                "Verbose ({} recent)",
+                entries.len()
+            ))];
             for entry in entries {
                 let contexts: Vec<String> = entry
                     .contexts
@@ -1478,7 +1572,7 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
                     format!(" &8[{}]", contexts.join(", "))
                 };
                 lines.push(format!(
-                    "  &7{} &8{} &f{} &8= &f{}{suffix} &8({})",
+                    "  &6• &8{} &7{} &f{} &7= &f{}{suffix} &8({})&r",
                     clock(entry.at),
                     &entry.uuid.to_string()[..8],
                     entry.permission,
@@ -1486,9 +1580,10 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
                     entry.source
                 ));
             }
+            lines.push(format::SEPARATOR.to_owned());
             context.send_record(&lines);
         }
-        _ => context.send_error_with_hint(usage, "general", &VERBOSE_EXAMPLES),
+        _ => context.send_error_with_hint(&usage, "general", &VERBOSE_EXAMPLES),
     }
 }
 
@@ -1719,35 +1814,34 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
             let nodes = records::number(body, "nodesAffected");
             if body["dryRun"].as_bool().unwrap_or(!confirm) {
                 if groups == 0 && users == 0 && nodes == 0 {
-                    context.send(
-                        "&6Bulk preview&7: &f0&7 groups, &f0&7 users, &f0&7 nodes would change &8(nothing to apply).",
-                    );
+                    context.send(format_args!(
+                        "{}Bulk update preview: 0 matching nodes found; nothing to change.&r",
+                        format::WARNING
+                    ));
                     return;
                 }
                 let code = context.runtime.store_pending_bulk(&actor, request);
                 context.send(format_args!(
-                    "&6Bulk preview&7: &f{groups}&7 groups, &f{users}&7 users, &f{nodes}&7 nodes would change"
+                    "{}Bulk update preview (expires in 60s): &f{groups} groups, {users} users, {nodes} nodes matched.&r",
+                    format::WARNING
                 ));
-                let instructions = format_args!(
-                    "&7Run &f/stonyperms bulkupdate confirm {code} &7within 60s (or re-run with &f--confirm&7) to apply."
-                );
+                let confirm_cmd = format!("/{BASE} bulkupdate confirm {code}");
                 if context.sender.is_player() {
-                    // Keep the literal `confirm <code>` text visible, then offer a one-click apply.
-                    context.send(instructions);
                     context.send_button_row(&format::ButtonRowPlan::Interactive {
-                        prefix: String::new(),
+                        prefix: "&7Confirm:&r".to_owned(),
                         buttons: vec![format::ChatButton::run(
                             "[Confirm Bulk Update]",
-                            &format!("/{BASE} bulkupdate confirm {code}"),
-                            "Click to apply this bulk update",
+                            &confirm_cmd,
+                            &format!("Run {confirm_cmd} within 60s to apply."),
                         )],
                     });
                 } else {
-                    context.send(instructions);
+                    context.send(format_args!("Run {confirm_cmd} to apply."));
                 }
             } else {
                 context.send(format_args!(
-                    "&aBulk applied (rev #{}): &f{groups}&a groups, &f{users}&a users, &f{nodes}&a nodes",
+                    "{}Bulk update complete &7(rev #{})&a: &f{groups} groups, {users} users, {nodes} nodes updated&r",
+                    format::OK,
                     response.revision
                 ));
             }
@@ -1764,7 +1858,10 @@ pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
     let (query, page) = split_search_args(raw);
     if query.is_empty() {
         context.send_error_with_hint(
-            "&cUsage: /stonyperms search <permission|group.<group>> [page]",
+            &format!(
+                "{}Usage: /stonyperms search <permission|group.<group>> [page]",
+                format::ERROR
+            ),
             "general",
             &[
                 ("/stonyperms search vip", "Find nodes matching 'vip'"),
@@ -1812,37 +1909,44 @@ fn search_lines(response: &SearchResponse, requested: usize) -> Vec<String> {
         .chain(response.user_hits.iter())
         .collect();
     let page = format::page(requested, hits.len());
-    let mut lines = vec![format!(
-        "&6Search '&f{}&6' &7(Page {}/{}) &8- &f{} hits",
+    let mut lines = vec![format::header(&format!(
+        "Search '{}' (Page {}/{} - {} hits)",
         response.query,
         page.number,
         page.total,
         hits.len()
-    )];
+    ))];
     if hits.is_empty() {
-        lines.push("  &7(no matching permissions or parents found)".to_owned());
+        lines.push("  &7(no matching permissions or parents found)&r".to_owned());
+        lines.push(format::SEPARATOR.to_owned());
         return lines;
     }
     let now = args::now_epoch_seconds();
     for hit in &hits[page.start..page.end] {
-        let mut line = format!(
-            "  &7{}&8:&f{} &8{} &7= &f{}{}",
-            hit.target_type,
-            hit.target,
-            hit.node_key,
-            hit.value,
-            format::expiry_suffix(hit.expiry, now)
-        );
+        let tag = if hit.target_type.eq_ignore_ascii_case("user") {
+            format!("&b[U]&r &e{}&r", hit.target)
+        } else {
+            format!("&6[G]&r &e{}&r", hit.target)
+        };
+        let sign = if hit.value { "&a+" } else { "&c-" };
+        let exp = format::expiry_suffix(hit.expiry, now);
+        let exp_fmt = if exp.is_empty() {
+            String::new()
+        } else {
+            format!("&e{exp}&r")
+        };
+        let mut line = format!("  &6• {tag} &7-> {sign}&f{}&r{exp_fmt}", hit.node_key);
         if !hit.contexts.is_empty() {
             let contexts: Vec<String> = hit
                 .contexts
                 .iter()
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect();
-            line.push_str(&format!(" &8[{}]", contexts.join(", ")));
+            line.push_str(&format!(" &8{{{}}}&r", contexts.join(", ")));
         }
         lines.push(line);
     }
+    lines.push(format::SEPARATOR.to_owned());
     lines
 }
 
@@ -1878,13 +1982,14 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
     {
         Ok(session) => {
             context.send_url(
-                "&6[StonyPerms] &fWeb Editor:",
+                &format!("{}&aWeb Editor link:&r", format::PREFIX),
                 "Open Web Editor",
                 &session.url,
                 "Click to open StonyPermsWeb in your browser",
             );
             if !session.live_save {
-                context.send("&7After saving in the browser, run &f/stonyperms applyedits <code>");
+                context
+                    .send("&7After saving in the browser, run &b/stonyperms applyedits <code>&r");
             }
         }
         Err(error) => context.send_err("Failed to open web editor", &error),
@@ -1925,12 +2030,14 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
         Ok(session) => {
             let prefix = if player.is_empty() {
                 format!(
-                    "&6[StonyPerms] &fPermission tree ({} nodes):",
+                    "{}&aPermission tree (&e{}&a nodes):&r",
+                    format::PREFIX,
                     session.count
                 )
             } else {
                 format!(
-                    "&6[StonyPerms] &fPermission tree for &e{player}&f ({} nodes):",
+                    "{}&aPermission tree for &e{player}&a (&e{}&a nodes):&r",
+                    format::PREFIX,
                     session.count
                 )
             };
@@ -1965,7 +2072,10 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     let raw = code.trim();
     if raw.is_empty() {
         context.send_error_with_hint(
-            "&cUsage: /stonyperms applyedits <code|file <name>>",
+            &format!(
+                "{}Usage: /stonyperms applyedits <code|file <name>>",
+                format::ERROR
+            ),
             "editor",
             &APPLY_EDITS_EXAMPLES,
         );
@@ -1977,7 +2087,7 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
     let code = if first.eq_ignore_ascii_case("file") {
         if rest.is_empty() {
             context.send_error_with_hint(
-                "&cUsage: /stonyperms applyedits file <name>",
+                &format!("{}Usage: /stonyperms applyedits file <name>", format::ERROR),
                 "editor",
                 &APPLY_EDITS_EXAMPLES,
             );
@@ -1986,7 +2096,10 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
         match read_spedit_file(context.runtime.data_folder(), rest) {
             Ok(code) => code,
             Err(error) => {
-                context.send(format_args!("&cFailed to apply edits: {error}"));
+                context.send(format_args!(
+                    "{}Failed to apply edits: {error}&r",
+                    format::ERROR
+                ));
                 return;
             }
         }
@@ -1994,7 +2107,7 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
         raw.to_owned()
     };
     if code.is_empty() {
-        context.send("&cThe .spedit file is empty");
+        context.send(format_args!("{}The .spedit file is empty&r", format::ERROR));
         return;
     }
     let actor = context.actor();
@@ -2002,7 +2115,8 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
         Ok(response) => {
             let body = &response.body;
             context.send(format_args!(
-                "&aApplied web edits (rev #{}): {} groups (-{}), {} tracks (-{}), {} users (-{})",
+                "{}Applied web edits &7(rev #{})&a: &f{} groups (-{}), {} tracks (-{}), {} users (-{})&r",
+                format::OK,
                 response.revision,
                 records::number(body, "groupsUpdated"),
                 records::number(body, "groupsDeleted"),

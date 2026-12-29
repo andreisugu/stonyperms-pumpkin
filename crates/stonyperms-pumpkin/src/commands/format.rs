@@ -3,16 +3,56 @@
 //! The Pumpkin adapter keeps the legacy `&`-code convention this crate already used, while the
 //! message text, ordering, and paging follow the Paper/Fabric bridge.
 
-/// Header and title colour.
-pub(crate) const ACCENT: &str = "&6";
-/// Label and detail colour.
-pub(crate) const LABEL: &str = "&7";
-/// Success colour.
-pub(crate) const OK: &str = "&a";
-/// Advisory colour.
-pub(crate) const WARNING: &str = "&e";
-/// Failure colour.
-pub(crate) const ERROR: &str = "&c";
+/// Canonical brand prefix matching Gate and Java single-line messages.
+pub(crate) const PREFIX: &str = "&6[SP]&r ";
+/// Success prefix and colour.
+pub(crate) const OK: &str = "&6[SP]&r &a";
+/// Advisory prefix and colour.
+pub(crate) const WARNING: &str = "&6[SP]&r &e";
+/// Failure prefix and colour.
+pub(crate) const ERROR: &str = "&6[SP]&r &c";
+/// Horizontal card divider matching Gate and Java.
+pub(crate) const SEPARATOR: &str = "&8----------------------------------------&r";
+
+/// Strips legacy `&x` / `§x` formatting codes for plain console output and visible width checks.
+pub(crate) fn strip_legacy_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if (ch == '&' || ch == '§')
+            && let Some(&next) = chars.peek()
+        {
+            let lower = next.to_ascii_lowercase();
+            if lower.is_ascii_hexdigit() || matches!(lower, 'k'..='o' | 'r') {
+                let _ = chars.next();
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Centered header bar matching Gate and Java's ~48-char Minecraft chat width.
+pub(crate) fn header(title: &str) -> String {
+    let visible = strip_legacy_codes(title).chars().count();
+    let pad = 48usize
+        .saturating_sub(visible.saturating_add(2))
+        .div_euclid(2)
+        .clamp(3, 8);
+    let bars = "=".repeat(pad);
+    format!("&b{bars} &e&l{title} &b{bars}&r")
+}
+
+/// Subsection header matching Gate and Java's card chrome.
+pub(crate) fn sub_header(title: &str) -> String {
+    format!("&3> &b&l{title}:&r")
+}
+
+/// Colored boolean value matching Gate and Java's palette.
+pub(crate) const fn format_bool(value: bool) -> &'static str {
+    if value { "&atrue&r" } else { "&cfalse&r" }
+}
 
 /// Formats a core/API error for operator chat output.
 ///
@@ -332,7 +372,7 @@ pub(crate) fn topic_strip_plan(is_player: bool, base_cmd: &str, current: &str) -
         })
         .collect();
     ButtonRowPlan::Interactive {
-        prefix: "Topics:".to_owned(),
+        prefix: "&7Topics:&r".to_owned(),
         buttons,
     }
 }
@@ -567,7 +607,7 @@ mod tests {
         let ButtonRowPlan::Interactive { prefix, buttons } = plan else {
             unreachable!("players receive an interactive topic strip");
         };
-        assert_eq!(prefix, "Topics:");
+        assert_eq!(prefix, "&7Topics:&r");
         assert_eq!(buttons.len(), 9);
         let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
         assert_eq!(

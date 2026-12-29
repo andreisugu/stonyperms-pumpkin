@@ -1709,35 +1709,43 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
     let entries = records::array(&record, "metaEntries");
     let meta_obj = record.get("meta").and_then(serde_json::Value::as_object);
     let meta = meta_obj.map_or(0, serde_json::Map::len);
-    let mut lines = vec![format!("&6{kind} '{target}' metadata:")];
-    lines.push(format!(
-        "  &7Prefixes ({}): &f{}",
-        prefixes.len(),
-        prefixes
-            .iter()
-            .map(|p| format!(
-                "[{}]='{}&f'",
+    let mut lines = vec![
+        format::header(&format!("{kind} '{target}' Metadata")),
+        format::sub_header(&format!("Prefixes ({})", prefixes.len())),
+    ];
+    if prefixes.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for p in prefixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'{}",
                 records::number(p, "priority"),
-                records::text(p, "value")
-            ))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
-    lines.push(format!(
-        "  &7Suffixes ({}): &f{}",
-        suffixes.len(),
-        suffixes
-            .iter()
-            .map(|s| format!(
-                "[{}]='{}&f'",
+                records::text(p, "value"),
+                records::contexts(p)
+            ));
+        }
+    }
+    lines.push(format::sub_header(&format!(
+        "Suffixes ({})",
+        suffixes.len()
+    )));
+    if suffixes.is_empty() {
+        lines.push("  &7(none)&r".to_owned());
+    } else {
+        for s in suffixes {
+            lines.push(format!(
+                "  &6• &b(priority {})&r '&f{}&r'{}",
                 records::number(s, "priority"),
-                records::text(s, "value")
-            ))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
+                records::text(s, "value"),
+                records::contexts(s)
+            ));
+        }
+    }
     if !entries.is_empty() {
-        lines.push(format!("  &7Meta entries ({}):", entries.len()));
+        lines.push(format::sub_header(&format!(
+            "Meta Entries ({})",
+            entries.len()
+        )));
         let now = args::now_epoch_seconds();
         for entry in entries {
             let priority = records::number(entry, "priority");
@@ -1748,7 +1756,7 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
             }
             detail.push_str(&format::expiry_suffix(expiry, now));
             lines.push(format!(
-                "    &7{} &8= &f{}{detail}{}",
+                "  &6• &b{} &7= &f{}&r{detail}{}",
                 records::text(entry, "key"),
                 records::text(entry, "value"),
                 records::contexts(entry)
@@ -1756,16 +1764,21 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
         }
     }
     if !meta_obj.is_some_and(serde_json::Map::is_empty) || entries.is_empty() {
-        lines.push(format!("  &7Meta keys: &f{meta}"));
-        if let Some(map) = meta_obj {
+        lines.push(format::sub_header(&format!("Meta ({meta})")));
+        if let Some(map) = meta_obj
+            && !map.is_empty()
+        {
             for (k, v) in map {
                 lines.push(format!(
-                    "    &7{k} &8= &f{}",
+                    "  &6• &b{k} &7= &f{}&r",
                     v.as_str().unwrap_or_default()
                 ));
             }
+        } else {
+            lines.push("  &7(none)&r".to_owned());
         }
     }
+    lines.push(format::SEPARATOR.to_owned());
     context.send_record(&lines);
 }
 

@@ -11,7 +11,7 @@ use super::format;
 use super::{Ctx, records};
 
 /// Usage line shown by `/stonyperms track` and by a name without an action.
-const USAGE: &str = "&6Usage: &f/stonyperms track <list|<name> <info|create|delete|set|append|insert|remove|clear|rename|clone|editor>>";
+const USAGE: &str = "&6[SP]&r &cUsage: /stonyperms track <list|<name> <info|create|delete|set|append|insert|remove|clear|rename|clone|editor>>&r";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
@@ -87,17 +87,26 @@ pub(crate) async fn list(context: &Ctx<'_>) {
 
 /// Sends the track listing with clickable track names for in-game players.
 fn track_list_interactive(context: &Ctx<'_>, tracks: &[Value]) {
-    context.send(format_args!("&6StonyPerms tracks ({}):", tracks.len()));
+    context.send(format::header(&format!("Tracks ({})", tracks.len())));
+    if tracks.is_empty() {
+        context.send("  &7(none)&r");
+    }
     for track in tracks {
         let name = records::text(track, "name");
-        let chain = records::track_groups(track).join(" -> ");
+        let groups = records::track_groups(track);
+        let chain = if groups.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            groups.join(" -> ")
+        };
         let button = format::ChatButton::run(
             &name,
             &format!("/stonyperms track {name} info"),
             &format!("Show track '{name}'"),
         );
-        context.send_link_line("  ", &button, &format!("&8: &f{chain}"));
+        context.send_link_line("  ", &button, &format!("&7 - {chain}&r"));
     }
+    context.send(format::SEPARATOR);
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
@@ -107,16 +116,19 @@ async fn info(context: &Ctx<'_>, name: &str) {
     match context.runtime.track(name).await {
         Ok(response) => {
             let groups = records::track_groups(&response.track);
-            let chain = if groups.is_empty() {
-                "(empty)".to_owned()
-            } else {
-                groups.join(" -> ")
-            };
-            context.send(format_args!(
-                "{}Track '{}': {chain}",
-                format::ACCENT,
+            context.send(format::header(&format!(
+                "Track Info: {}",
                 records::text(&response.track, "name")
-            ));
+            )));
+            if groups.is_empty() {
+                context.send("  &7(empty)&r");
+            } else {
+                context.send(format_args!(
+                    "  &bGroups:&r &e{}&r",
+                    groups.join(" &7-> &e")
+                ));
+            }
+            context.send(format::SEPARATOR);
         }
         Err(error) => context.send_err("Track lookup failed", &error),
     }

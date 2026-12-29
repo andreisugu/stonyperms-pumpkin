@@ -44,13 +44,16 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Sends one legacy-formatted line to the sender.
+    /// Sends one legacy-formatted line to the sender (rich color for players, plain text for console).
     pub(crate) fn send(&self, message: impl std::fmt::Display) {
-        self.sender
-            .send_message(TextComponent::from_legacy_string_with_code(
-                &message.to_string(),
-                '&',
-            ));
+        let rendered = message.to_string();
+        if self.sender.is_player() {
+            self.sender
+                .send_message(TextComponent::from_legacy_string_with_code(&rendered, '&'));
+        } else {
+            self.sender
+                .send_message(TextComponent::text(&format::strip_legacy_codes(&rendered)));
+        }
     }
 
     /// Formats a core/API error for operator chat output, stripping bridge HTTP jargon in
@@ -75,8 +78,13 @@ impl Ctx<'_> {
         let plan = url_display_plan(self.sender.is_player(), button_label, url, hover_hint);
         match plan {
             UrlDisplayPlan::ConsoleRaw => {
-                self.send(prefix);
-                self.send(format_args!("&b{url}"));
+                let plain_prefix = format::strip_legacy_codes(prefix);
+                if plain_prefix.is_empty() {
+                    self.sender.send_message(TextComponent::text(url));
+                } else {
+                    self.sender
+                        .send_message(TextComponent::text(&format!("{plain_prefix} {url}")));
+                }
             }
             UrlDisplayPlan::Interactive {
                 open_label,
@@ -115,14 +123,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// Sends a multi-line record: header in the accent colour, detail lines in grey.
+    /// Sends a pre-formatted multi-line card or record.
     pub(crate) fn send_record(&self, lines: &[String]) {
-        for (index, line) in lines.iter().enumerate() {
-            if index == 0 {
-                self.send(format_args!("{}{line}", format::ACCENT));
-            } else {
-                self.send(format_args!("{}{line}", format::LABEL));
-            }
+        for line in lines {
+            self.send(line);
         }
     }
 
@@ -169,14 +173,13 @@ impl Ctx<'_> {
                 } else {
                     line.click_suggest_command(&command)
                 };
-                let root = if description.trim().is_empty() {
-                    line
-                } else {
-                    line.add_child(TextComponent::from_legacy_string_with_code(
-                        &format!(" &8- &7{description}"),
+                let mut root = TextComponent::text("  ").add_child(line);
+                if !description.trim().is_empty() {
+                    root = root.add_child(TextComponent::from_legacy_string_with_code(
+                        &format!("&7 - {description}"),
                         '&',
-                    ))
-                };
+                    ));
+                }
                 self.sender.send_message(root);
             }
         }
@@ -214,9 +217,16 @@ impl Ctx<'_> {
     /// Sends an error line with clickable example suggestions and a help chip for in-game
     /// players, or the error plus plain `Try:` / `See:` lines for console.
     pub(crate) fn send_error_with_hint(&self, error: &str, topic: &str, examples: &[(&str, &str)]) {
+        let normalized_error = if error.starts_with(format::PREFIX) {
+            error.to_owned()
+        } else if error.starts_with("&c") {
+            format!("{}{error}", format::PREFIX)
+        } else {
+            format!("{}{error}", format::ERROR)
+        };
         let plan = format::error_hint_plan(
             self.sender.is_player(),
-            error,
+            &normalized_error,
             crate::COMMAND_NAMES[0],
             topic,
             examples,
@@ -238,7 +248,7 @@ impl Ctx<'_> {
                 self.send(error);
                 for example in &examples {
                     self.send_button_row(&format::ButtonRowPlan::Interactive {
-                        prefix: "&7Try: &8".to_owned(),
+                        prefix: "  &7Try:&r".to_owned(),
                         buttons: vec![example.clone()],
                     });
                 }

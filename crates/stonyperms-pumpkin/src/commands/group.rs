@@ -14,7 +14,7 @@ use super::format;
 use super::{Ctx, records};
 
 /// Usage line shown by `/stonyperms group` and by a name without an action.
-const USAGE: &str = "&6Usage: &f/stonyperms group <list|<name> <info|listmembers|showtracks|create|delete|rename|clone|clear|setweight|setdisplayname|permission|parent|meta|prefix|suffix|editor>>";
+const USAGE: &str = "&6[SP]&r &cUsage: /stonyperms group <list|<name> <info|listmembers|showtracks|create|delete|rename|clone|clear|setweight|setdisplayname|permission|parent|meta|prefix|suffix|editor>>&r";
 
 pub(crate) async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
     match path {
@@ -99,13 +99,16 @@ pub(crate) async fn list(context: &Ctx<'_>) {
 /// Sends the group listing with clickable `[Info]` / `[Members]` chips for in-game players.
 fn group_list_interactive(context: &Ctx<'_>, groups: &[Value]) {
     let sorted = records::sorted_by_weight(groups);
-    context.send(format_args!("&6StonyPerms groups ({}):", sorted.len()));
+    context.send(format::header(&format!("Groups ({})", sorted.len())));
+    if sorted.is_empty() {
+        context.send("  &7(none)&r");
+    }
     for group in sorted {
         let name = records::text(group, "name");
+        let node_count = records::array(group, "nodes").len();
         let line = format!(
-            "  &7{name} &8(weight={}, display={})",
+            "  &6• &e{name} &7(weight: &b{}&7, nodes: &a{node_count}&7)&r",
             records::number(group, "weight"),
-            records::text(group, "displayName")
         );
         context.send_button_row(&format::ButtonRowPlan::Interactive {
             prefix: line,
@@ -123,6 +126,7 @@ fn group_list_interactive(context: &Ctx<'_>, groups: &[Value]) {
             ],
         });
     }
+    context.send(format::SEPARATOR);
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
@@ -248,18 +252,25 @@ async fn show_tracks(context: &Ctx<'_>, name: &str) {
                             }
                         })
                         .collect::<Vec<_>>()
-                        .join(" -> ");
-                    lines.push(format!("  &7{}&8: &f{chain}", records::text(track, "name")));
+                        .join(" &8-> ");
+                    lines.push(format!(
+                        "  &6• &b{}&7: {chain}",
+                        records::text(track, "name")
+                    ));
                 }
             }
             if lines.is_empty() {
-                context.send(format_args!("&7Group '{name}' is not on any tracks."));
+                context.send(format_args!(
+                    "{}Group '{name}' is not on any tracks.&r",
+                    format::WARNING
+                ));
                 return;
             }
             lines.insert(
                 0,
-                format!("&6Tracks containing group '{name}' ({}):", lines.len()),
+                format::header(&format!("Tracks for group '{name}' ({})", lines.len())),
             );
+            lines.push(format::SEPARATOR.to_owned());
             context.send_record(&lines);
         }
         Err(error) => context.send_err("Showtracks failed", &error),
