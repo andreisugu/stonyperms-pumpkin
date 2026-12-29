@@ -57,7 +57,7 @@ server_name = "pumpkin"
 
 [bridge]
 url = "http://127.0.0.1:8737"
-token_file = "/etc/stonyperms/read.token"
+token_file = "read.token" # inside plugins/data/stonyperms-pumpkin/ (or set STONYPERMS_TOKEN env var)
 write_enabled = false
 fail_closed = true
 use_stale_on_error = true
