@@ -379,7 +379,14 @@ fn every_mutation_conformance_vector_matches_spec() {
         "gate.command.ping",
     ] {
         bulk_backend
-            .group_set_permission("default", key, true, 0, &BTreeMap::new(), Some("conformance"))
+            .group_set_permission(
+                "default",
+                key,
+                true,
+                0,
+                &BTreeMap::new(),
+                Some("conformance"),
+            )
             .expect("seed conformance fixture node");
     }
     let bs = &doc.bulk_and_search;

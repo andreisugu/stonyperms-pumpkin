@@ -3663,16 +3663,22 @@ web_paste_url = "http://insecure.example.com"
 
     #[test]
     fn observed_permissions_flow_into_editor_and_tree_sessions_without_foreign_defaults() {
-        let directory = std::env::temp_dir().join(format!("sp-obs-sessions-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).expect("create temp dir");
-        let mut config = Config::default();
-        config.mode = stonyperms_core::config::Mode::Standalone;
+        let directory =
+            std::env::temp_dir().join(format!("sp-obs-sessions-{}", uuid::Uuid::new_v4()));
+        assert!(std::fs::create_dir_all(&directory).is_ok());
+        let mut config = Config {
+            mode: stonyperms_core::config::Mode::Standalone,
+            ..Config::default()
+        };
         config.standalone.storage_type = "json".to_owned();
         config.standalone.storage_dir = "data".to_owned();
         config.standalone.web_base_url = "https://editor.example.com".to_owned();
         config.standalone.web_paste_url = String::new();
-        let runtime = Runtime::standalone(config, directory.clone())
-            .expect("standalone runtime");
+        let runtime = Runtime::standalone(config, directory.clone());
+        assert!(runtime.is_ok(), "standalone runtime init failed");
+        let Ok(runtime) = runtime else {
+            return;
+        };
         runtime.record_observed_permission("minecraft:command.teleport");
         runtime.record_observed_permission("myplugin:fly");
 
@@ -3685,38 +3691,64 @@ web_paste_url = "http://insecure.example.com"
             runtime.merge_observed_permissions(obj);
         }
         let Backend::Standalone(local) = &runtime.backend else {
-            panic!("expected standalone backend");
+            assert!(matches!(runtime.backend, Backend::Standalone(_)));
+            return;
         };
-        let editor_json: serde_json::Value = serde_json::from_slice(
-            &local
-                .prepare_editor_session(&editor_req, Some("Tester"))
-                .expect("prepare editor")
-                .payload_json,
-        )
-        .expect("editor json");
-        let known: Vec<&str> = editor_json["knownPermissions"]
-            .as_array()
-            .expect("knownPermissions array")
+        let prepared_editor = local.prepare_editor_session(&editor_req, Some("Tester"));
+        assert!(prepared_editor.is_ok(), "prepare_editor_session failed");
+        let Ok(prepared_editor) = prepared_editor else {
+            return;
+        };
+        let editor_json: Result<serde_json::Value, _> =
+            serde_json::from_slice(&prepared_editor.payload_json);
+        assert!(editor_json.is_ok(), "editor payload json invalid");
+        let Ok(editor_json) = editor_json else {
+            return;
+        };
+        let Some(known_arr) = editor_json["knownPermissions"].as_array() else {
+            assert!(editor_json["knownPermissions"].is_array());
+            return;
+        };
+        let known: Vec<&str> = known_arr
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        for want in ["declared.node", "minecraft:command.teleport", "myplugin:fly", "stonyperms-pumpkin:admin"] {
+        for want in [
+            "declared.node",
+            "minecraft:command.teleport",
+            "myplugin:fly",
+            "stonyperms-pumpkin:admin",
+        ] {
             assert!(known.contains(&want), "missing {want} in {known:?}");
         }
-        for forbidden in ["gate.*", "gate.command.server", "gate.command.ping", "minecraft.command.gamemode"] {
-            assert!(!known.contains(&forbidden), "unexpected {forbidden} in {known:?}");
+        for forbidden in [
+            "gate.*",
+            "gate.command.server",
+            "gate.command.ping",
+            "minecraft.command.gamemode",
+        ] {
+            assert!(
+                !known.contains(&forbidden),
+                "unexpected {forbidden} in {known:?}"
+            );
         }
 
-        let tree_json: serde_json::Value = serde_json::from_slice(
-            &local
-                .prepare_tree_session(&tree_req, Some("Tester"))
-                .expect("prepare tree")
-                .payload_json,
-        )
-        .expect("tree json");
-        let perms: Vec<&str> = tree_json["permissions"]
-            .as_array()
-            .expect("permissions array")
+        let prepared_tree = local.prepare_tree_session(&tree_req, Some("Tester"));
+        assert!(prepared_tree.is_ok(), "prepare_tree_session failed");
+        let Ok(prepared_tree) = prepared_tree else {
+            return;
+        };
+        let tree_json: Result<serde_json::Value, _> =
+            serde_json::from_slice(&prepared_tree.payload_json);
+        assert!(tree_json.is_ok(), "tree payload json invalid");
+        let Ok(tree_json) = tree_json else {
+            return;
+        };
+        let Some(perms_arr) = tree_json["permissions"].as_array() else {
+            assert!(tree_json["permissions"].is_array());
+            return;
+        };
+        let perms: Vec<&str> = perms_arr
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();

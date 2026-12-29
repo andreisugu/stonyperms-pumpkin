@@ -334,7 +334,10 @@ mod tests {
             nodes: vec![node("minecraft.command.gamemode", true)],
             ..Group::default()
         }];
-        assert_eq!(eval(groups, vec![], "minecraft:command.gamemode"), Some(true));
+        assert_eq!(
+            eval(groups, vec![], "minecraft:command.gamemode"),
+            Some(true)
+        );
 
         let wildcard_groups = vec![Group {
             name: "default".to_owned(),

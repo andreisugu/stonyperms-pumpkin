@@ -1216,7 +1216,10 @@ async fn route_permission(
                 return;
             }
             if !rest.is_empty() {
-                context.send(format_args!("{}Unexpected argument '{rest}'", format::ERROR));
+                context.send(format_args!(
+                    "{}Unexpected argument '{rest}'",
+                    format::ERROR
+                ));
                 return;
             }
             permission_check(context, is_user, target, node).await;
@@ -1951,7 +1954,10 @@ mod tests {
             split_first_token("  rtp:admin false  "),
             ("rtp:admin", "false")
         );
-        assert_eq!(split_first_token("pveinminer:reload"), ("pveinminer:reload", ""));
+        assert_eq!(
+            split_first_token("pveinminer:reload"),
+            ("pveinminer:reload", "")
+        );
         assert_eq!(split_first_token("   "), ("", ""));
     }
 }

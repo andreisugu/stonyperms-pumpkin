@@ -2021,8 +2021,10 @@ mod tests {
 
     #[test]
     fn suggest_permissions_returns_only_declared_and_observed_nodes() {
-        let mut cfg = stonyperms_core::Config::default();
-        cfg.mode = stonyperms_core::config::Mode::Bridge;
+        let cfg = stonyperms_core::Config {
+            mode: stonyperms_core::config::Mode::Bridge,
+            ..stonyperms_core::Config::default()
+        };
         let rt = Runtime::bridge(cfg, std::path::PathBuf::from("/tmp/sp-obs-test"));
         let initial = rt.known_permissions();
         assert!(initial.contains(&"stonyperms-pumpkin:admin".to_owned()));
