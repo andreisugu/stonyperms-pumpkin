@@ -367,12 +367,21 @@ fn every_mutation_conformance_vector_matches_spec() {
         }
     }
 
-    // Bulk update & search on fresh default storage
+    // Bulk update & search on fresh default storage with fixture gate.command.* nodes
     let bulk_dir = TempDir::new("stonyperms-conformance-bulk");
     let bulk_storage = JsonStorage::new(bulk_dir.path()).expect("open json storage");
     bulk_storage.ensure_defaults().expect("seed defaults");
     let bulk_backend = LocalBackend::new(bulk_storage, EngineConfig::default(), "conformance")
         .expect("init bulk backend");
+    for key in [
+        "gate.command.server",
+        "gate.command.glist",
+        "gate.command.ping",
+    ] {
+        bulk_backend
+            .group_set_permission("default", key, true, 0, &BTreeMap::new(), Some("conformance"))
+            .expect("seed conformance fixture node");
+    }
     let bs = &doc.bulk_and_search;
     let search = bulk_backend.search(&bs.search_query);
     assert_eq!(

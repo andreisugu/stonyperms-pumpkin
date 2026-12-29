@@ -1067,11 +1067,6 @@ impl LocalStorage for SqliteStorage {
         self.in_transaction("seed defaults", |transaction| {
             let mut default = Group::new(DEFAULT_GROUP, 0);
             default.display_name = "&7Member".to_owned();
-            default.nodes = vec![
-                granted("gate.command.server"),
-                granted("gate.command.glist"),
-                granted("gate.command.ping"),
-            ];
             default.prefixes = vec![affix(10, "&7[Member] ")];
             self.write_group(transaction, &default)?;
 

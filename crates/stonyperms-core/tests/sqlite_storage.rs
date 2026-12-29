@@ -1118,4 +1118,8 @@ fn apply_batch_is_atomic_on_error_and_commits_all_changes_together() {
     assert!(loaded.groups.contains_key("vip"));
     assert!(loaded.tracks.contains_key("donors"));
     assert!(loaded.logs.iter().any(|l| l.action == "good"));
+    assert!(
+        loaded.groups["default"].nodes.is_empty(),
+        "default group must start with no seeded permission nodes"
+    );
 }

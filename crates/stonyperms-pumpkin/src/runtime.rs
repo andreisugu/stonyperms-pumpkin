@@ -187,6 +187,11 @@ pub struct ConfigReloadSummary {
     pub restart_required_fields: Vec<&'static str>,
 }
 
+/// Maximum distinct runtime-observed permissions retained for autocomplete and sessions.
+const MAX_OBSERVED_PERMISSIONS: usize = 20_000;
+/// Maximum byte length of a single observed permission node.
+const MAX_OBSERVED_PERM_LEN: usize = 256;
+
 /// Shared adapter state.
 pub struct Runtime {
     config: Config,
@@ -199,6 +204,7 @@ pub struct Runtime {
     /// lock is ever held across an await.
     event_reader: Mutex<Option<BoundedSseReader>>,
     status: Mutex<Status>,
+    observed_permissions: RwLock<std::collections::BTreeSet<String>>,
     verbose_recording: AtomicBool,
     verbose: Mutex<VecDeque<VerboseEntry>>,
     pending_bulk: Mutex<BTreeMap<String, PendingBulkUpdate>>,
@@ -251,6 +257,7 @@ impl Runtime {
             cache: Mutex::new(SnapshotCache::new()),
             event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
+            observed_permissions: RwLock::new(std::collections::BTreeSet::new()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
@@ -280,10 +287,74 @@ impl Runtime {
             cache: Mutex::new(SnapshotCache::new()),
             event_reader: Mutex::new(None),
             status: Mutex::new(Status::default()),
+            observed_permissions: RwLock::new(std::collections::BTreeSet::new()),
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Records a permission node checked at runtime by PumpkinMC or an installed plugin.
+    pub fn record_observed_permission(&self, permission: &str) {
+        let clean = permission.trim();
+        if clean.is_empty()
+            || clean.len() > MAX_OBSERVED_PERM_LEN
+            || !clean.bytes().all(|byte| byte >= 0x20 && byte != 0x7f)
+        {
+            return;
+        }
+        if let Ok(guard) = self.observed_permissions.read()
+            && (guard.contains(clean) || guard.len() >= MAX_OBSERVED_PERMISSIONS)
+        {
+            return;
+        }
+        if let Ok(mut guard) = self.observed_permissions.write()
+            && guard.len() < MAX_OBSERVED_PERMISSIONS
+        {
+            guard.insert(clean.to_owned());
+        }
+    }
+
+    fn merge_observed_permissions(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
+        let observed = self.observed_permissions();
+        if observed.is_empty() {
+            return;
+        }
+        let mut extras: Vec<String> = obj
+            .get("extraPermissions")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        extras.extend(observed);
+        obj.insert("extraPermissions".to_owned(), serde_json::json!(extras));
+    }
+
+    /// Returns a sorted snapshot of runtime-observed permission nodes only.
+    #[must_use]
+    pub fn observed_permissions(&self) -> Vec<String> {
+        self.observed_permissions
+            .read()
+            .map(|guard| guard.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns StonyPerms' own nodes merged with runtime-observed permissions.
+    #[must_use]
+    pub fn known_permissions(&self) -> Vec<String> {
+        let mut set: std::collections::BTreeSet<String> =
+            stonyperms_core::local::DEFAULT_KNOWN_PERMISSIONS
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect();
+        if let Ok(guard) = self.observed_permissions.read() {
+            set.extend(guard.iter().cloned());
+        }
+        set.into_iter().collect()
     }
 
     /// Returns the active configuration.
@@ -1543,6 +1614,7 @@ impl Runtime {
                             .collect();
                         obj.insert("extraContexts".to_owned(), serde_json::json!(extras));
                     }
+                    self.merge_observed_permissions(obj);
                 }
                 let prepared = local.prepare_editor_session(&request, actor)?;
                 let route = if prepared.target_query.is_empty() {
@@ -1582,12 +1654,15 @@ impl Runtime {
     /// so it remains available when `standalone.write_enabled = false`.
     pub async fn create_tree_session(
         &self,
-        request: serde_json::Value,
+        mut request: serde_json::Value,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<CreatedSession> {
         match &self.backend {
             Backend::Bridge(client) => client.create_tree_session(request, actor).await,
             Backend::Standalone(local) => {
+                if let Some(obj) = request.as_object_mut() {
+                    self.merge_observed_permissions(obj);
+                }
                 let prepared = local.prepare_tree_session(&request, actor)?;
                 let web_base_url = self.web_base_url();
                 let web_paste_url = self.web_paste_url();
@@ -3582,6 +3657,73 @@ web_paste_url = "http://insecure.example.com"
         assert!(std::fs::write(&config_path, invalid_toml).is_ok());
         assert!(runtime.reload_standalone_config().is_err());
         assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn observed_permissions_flow_into_editor_and_tree_sessions_without_foreign_defaults() {
+        let directory = std::env::temp_dir().join(format!("sp-obs-sessions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        let mut config = Config::default();
+        config.mode = stonyperms_core::config::Mode::Standalone;
+        config.standalone.storage_type = "json".to_owned();
+        config.standalone.storage_dir = "data".to_owned();
+        config.standalone.web_base_url = "https://editor.example.com".to_owned();
+        config.standalone.web_paste_url = String::new();
+        let runtime = Runtime::standalone(config, directory.clone())
+            .expect("standalone runtime");
+        runtime.record_observed_permission("minecraft:command.teleport");
+        runtime.record_observed_permission("myplugin:fly");
+
+        let mut editor_req = serde_json::json!({"extraPermissions": ["declared.node"]});
+        if let Some(obj) = editor_req.as_object_mut() {
+            runtime.merge_observed_permissions(obj);
+        }
+        let mut tree_req = serde_json::json!({"root": "."});
+        if let Some(obj) = tree_req.as_object_mut() {
+            runtime.merge_observed_permissions(obj);
+        }
+        let Backend::Standalone(local) = &runtime.backend else {
+            panic!("expected standalone backend");
+        };
+        let editor_json: serde_json::Value = serde_json::from_slice(
+            &local
+                .prepare_editor_session(&editor_req, Some("Tester"))
+                .expect("prepare editor")
+                .payload_json,
+        )
+        .expect("editor json");
+        let known: Vec<&str> = editor_json["knownPermissions"]
+            .as_array()
+            .expect("knownPermissions array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for want in ["declared.node", "minecraft:command.teleport", "myplugin:fly", "stonyperms-pumpkin:admin"] {
+            assert!(known.contains(&want), "missing {want} in {known:?}");
+        }
+        for forbidden in ["gate.*", "gate.command.server", "gate.command.ping", "minecraft.command.gamemode"] {
+            assert!(!known.contains(&forbidden), "unexpected {forbidden} in {known:?}");
+        }
+
+        let tree_json: serde_json::Value = serde_json::from_slice(
+            &local
+                .prepare_tree_session(&tree_req, Some("Tester"))
+                .expect("prepare tree")
+                .payload_json,
+        )
+        .expect("tree json");
+        let perms: Vec<&str> = tree_json["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(perms.contains(&"minecraft:command.teleport"));
+        assert!(perms.contains(&"myplugin:fly"));
+        assert!(!perms.contains(&"gate.command.server"));
+        assert!(!perms.contains(&"minecraft.command.gamemode"));
 
         std::fs::remove_dir_all(&directory).ok();
     }

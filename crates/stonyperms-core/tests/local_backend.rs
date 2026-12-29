@@ -1799,7 +1799,7 @@ fn bulk_delete_removes_the_targeted_nodes() {
     assert!(group(&backend, "vip").nodes.is_empty());
     assert_eq!(
         group(&backend, "default").nodes.len(),
-        3,
+        0,
         "the seeded groups keep their nodes"
     );
     assert_eq!(

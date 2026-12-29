@@ -1181,6 +1181,16 @@ pub(crate) async fn route(
     true
 }
 
+/// Splits a greedy `<node> [rest...]` argument into its first whitespace-delimited token and
+/// the trimmed remainder so colon-containing permission nodes work unquoted.
+pub(crate) fn split_first_token(raw: &str) -> (&str, &str) {
+    let trimmed = raw.trim();
+    match trimmed.find(char::is_whitespace) {
+        Some(index) => (&trimmed[..index], trimmed[index..].trim_start()),
+        None => (trimmed, ""),
+    }
+}
+
 async fn route_permission(
     context: &Ctx<'_>,
     is_user: bool,
@@ -1194,7 +1204,22 @@ async fn route_permission(
             permission_info(context, is_user, target, &args::word(args, "page")).await;
         }
         ["check", "node"] => {
-            permission_check(context, is_user, target, &args::word(args, "node")).await;
+            let raw = args::greedy(args, "node");
+            let (node, rest) = split_first_token(&raw);
+            if node.is_empty() {
+                context.send(format_args!(
+                    "{}Usage: /stonyperms {} {} permission check <node>",
+                    format::ERROR,
+                    if is_user { "user" } else { "group" },
+                    target
+                ));
+                return;
+            }
+            if !rest.is_empty() {
+                context.send(format_args!("{}Unexpected argument '{rest}'", format::ERROR));
+                return;
+            }
+            permission_check(context, is_user, target, node).await;
         }
         ["clear"] => {
             if is_user {
@@ -1203,10 +1228,17 @@ async fn route_permission(
                 super::group::clear(context, target, "permissions").await;
             }
         }
-        [action, "node"] => permission_verb(context, is_user, target, action, args, "").await,
-        [action, "node", "rest"] => {
-            let rest = args::greedy(args, "rest");
-            permission_verb(context, is_user, target, action, args, &rest).await;
+        [action, "node"] => {
+            let raw = args::greedy(args, "node");
+            let (node, rest) = split_first_token(&raw);
+            if node.is_empty() {
+                context.send(format_args!(
+                    "{}Expected a permission node for '{action}'",
+                    format::ERROR
+                ));
+                return;
+            }
+            permission_verb(context, is_user, target, action, node, rest).await;
         }
         _ => context.send(format_args!(
             "{}Expected info|check|set|settemp|unset|unsettemp|clear",
@@ -1267,15 +1299,14 @@ async fn permission_verb(
     is_user: bool,
     target: &str,
     action: &str,
-    args: &ConsumedArgs,
+    node: &str,
     rest: &str,
 ) {
-    let node = args::word(args, "node");
     match action {
-        "set" => permission_set(context, is_user, target, &node, rest, false).await,
-        "settemp" => permission_set(context, is_user, target, &node, rest, true).await,
-        "unset" => permission_unset(context, is_user, target, &node, rest, false).await,
-        "unsettemp" => permission_unset(context, is_user, target, &node, rest, true).await,
+        "set" => permission_set(context, is_user, target, node, rest, false).await,
+        "settemp" => permission_set(context, is_user, target, node, rest, true).await,
+        "unset" => permission_unset(context, is_user, target, node, rest, false).await,
+        "unsettemp" => permission_unset(context, is_user, target, node, rest, true).await,
         other => context.send(format_args!(
             "{}Unknown permission action '{other}'. Expected info|set|settemp|unset|unsettemp",
             format::ERROR
@@ -1908,5 +1939,19 @@ mod tests {
         ];
         assert!(!has_active_permanent_affix(&items, &global));
         assert!(has_active_permanent_affix(&items, &lobby));
+    }
+
+    #[test]
+    fn split_first_token_handles_unquoted_colon_nodes() {
+        assert_eq!(
+            split_first_token("minecraft:command.teleport true server=lobby"),
+            ("minecraft:command.teleport", "true server=lobby")
+        );
+        assert_eq!(
+            split_first_token("  rtp:admin false  "),
+            ("rtp:admin", "false")
+        );
+        assert_eq!(split_first_token("pveinminer:reload"), ("pveinminer:reload", ""));
+        assert_eq!(split_first_token("   "), ("", ""));
     }
 }

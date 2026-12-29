@@ -907,7 +907,12 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
         return;
     }
     let name = args::word(args, "player");
-    let permission = args::word(args, "permission");
+    let raw_permission = args::greedy(args, "permission");
+    let (permission, rest) = super::entities::split_first_token(&raw_permission);
+    if permission.is_empty() || !rest.is_empty() {
+        context.send("&cUsage: /stonyperms check <player> <permission>");
+        return;
+    }
     let (uuid, contexts) = match context.online_player(&name) {
         Some(player) => (
             crate::runtime::uuid_of(&player),
@@ -920,7 +925,7 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
     };
     match context
         .runtime
-        .check_authoritative(uuid, &permission, &contexts)
+        .check_authoritative(uuid, permission, &contexts)
         .await
     {
         Ok(result) => context.send(format_args!(

@@ -320,7 +320,7 @@ fn new_storage_seeds_the_gate_defaults() {
     );
     let default = &bundle.groups["default"];
     assert_eq!(default.display_name, "&7Member");
-    assert_eq!(default.nodes.len(), 3);
+    assert_eq!(default.nodes.len(), 0);
     assert_eq!(default.prefixes.len(), 1);
 
     assert_eq!(bundle.tracks["ranks"].groups, ["default", "admin"]);

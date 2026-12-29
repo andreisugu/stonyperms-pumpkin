@@ -821,15 +821,8 @@ pub(crate) fn collect_potential_contexts(
 }
 
 /// Core vocabulary offered to the portable tree viewer when a store has few nodes.
-pub(crate) const DEFAULT_KNOWN_PERMISSIONS: &[&str] = &[
+pub const DEFAULT_KNOWN_PERMISSIONS: &[&str] = &[
     "*",
-    "gate.*",
-    "gate.command.alert",
-    "gate.command.find",
-    "gate.command.glist",
-    "gate.command.ping",
-    "gate.command.send",
-    "gate.command.server",
     "stonyperms.*",
     "stonyperms.admin",
     "stonyperms.applyedits",

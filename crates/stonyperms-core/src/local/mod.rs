@@ -35,8 +35,9 @@ pub use bundle::{
     resolve_export_path, write_export,
 };
 pub use editor::{
-    MAX_PORTABLE_CODE_BYTES, PortableVerboseEntry, build_portable_verbose_url,
-    build_verbose_session_json, encode_portable_json, join_web_path, url_escape_simple,
+    DEFAULT_KNOWN_PERMISSIONS, MAX_PORTABLE_CODE_BYTES, PortableVerboseEntry,
+    build_portable_verbose_url, build_verbose_session_json, encode_portable_json, join_web_path,
+    url_escape_simple,
 };
 pub use engine::{
     CheckResult, EngineConfig, LocalEngine, PrimaryGroupMode, StackConfig, evaluate_node_match,

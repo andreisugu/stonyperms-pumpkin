@@ -27,6 +27,9 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         let Ok(mut check) = event.get() else {
             return;
         };
+        // Record every permission PumpkinMC or an installed plugin actually asks about,
+        // before break-glass / OP bypass returns, so autocomplete mirrors real runtime checks.
+        self.runtime.record_observed_permission(&check.permission);
         let config = self.runtime.config();
 
         // Break-glass: operators always pass the admin and write nodes so a misconfigured snapshot
@@ -62,15 +65,52 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
             let _ = event.set(check);
             return;
         }
-        let decision = self
-            .runtime
-            .check_cached(uuid, &check.permission, &contexts);
+        let resolved = resolve_event_permission(&check.permission, |node| {
+            self.runtime
+                .check_cached(uuid, node, &contexts)
+                .value
+                .as_bool()
+        });
         // `undefined` leaves Pumpkin's own default in place rather than guessing a value.
-        if let Some(value) = decision.value.as_bool() {
+        if let Some(value) = resolved {
             check.permission_result = value;
             let _ = event.set(check);
         }
     }
+}
+
+/// Returns the dot-notation fallback node for a PumpkinMC vanilla command permission.
+///
+/// PumpkinMC checks built-in command permissions with a colon (`minecraft:command.<name>`),
+/// and omits hyphens on `banip`/`pardonip`, whereas Paper and Fabric `VanillaPermissions`
+/// use dots (`minecraft.command.<name>`, `ban-ip`, `pardon-ip`).
+pub(crate) fn vanilla_command_fallback(permission: &str) -> Option<String> {
+    let lower = permission.trim().to_ascii_lowercase();
+    let rest = lower.strip_prefix("minecraft:command.")?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mapped = match rest {
+        "banip" => "ban-ip",
+        "pardonip" => "pardon-ip",
+        other => other,
+    };
+    Some(format!("minecraft.command.{mapped}"))
+}
+
+/// Evaluates `permission` first, falling back to `minecraft.command.<name>` only when an
+/// exact PumpkinMC `minecraft:command.<name>` query evaluates to `None` (`Undefined`).
+pub(crate) fn resolve_event_permission(
+    permission: &str,
+    mut check: impl FnMut(&str) -> Option<bool>,
+) -> Option<bool> {
+    if let Some(value) = check(permission) {
+        return Some(value);
+    }
+    if let Some(fallback) = vanilla_command_fallback(permission) {
+        return check(&fallback);
+    }
+    None
 }
 
 /// Warms the snapshot cache shortly after a player joins, then applies the display name.
@@ -230,4 +270,119 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
 
 fn uuid_of_id(id: pumpkin_plugin_api::uuid::Uuid) -> uuid::Uuid {
     uuid::Uuid::from_u64_pair(id.high, id.low)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_event_permission, vanilla_command_fallback};
+    use std::collections::BTreeMap;
+    use stonyperms_core::local::{DataBundle, EngineConfig, Group, LocalEngine, Node, User};
+    use uuid::Uuid;
+
+    fn node(key: &str, value: bool) -> Node {
+        Node {
+            key: key.to_owned(),
+            value,
+            ..Node::default()
+        }
+    }
+
+    fn eval(groups: Vec<Group>, user_nodes: Vec<Node>, perm: &str) -> Option<bool> {
+        let user = User {
+            uuid: Uuid::from_u128(1),
+            username: "Steve".to_owned(),
+            primary_group: "default".to_owned(),
+            nodes: user_nodes,
+            ..User::default()
+        };
+        let bundle = DataBundle {
+            groups: groups.into_iter().map(|g| (g.name.clone(), g)).collect(),
+            ..DataBundle::default()
+        };
+        let engine = LocalEngine::new(bundle, EngineConfig::default());
+        resolve_event_permission(perm, |n| {
+            engine
+                .evaluate_at(Some(&user), n, &BTreeMap::new(), 1_000)
+                .value
+                .as_bool()
+        })
+    }
+
+    #[test]
+    fn vanilla_command_fallback_only_maps_colon_command_nodes() {
+        assert_eq!(
+            vanilla_command_fallback("minecraft:command.gamemode"),
+            Some("minecraft.command.gamemode".to_owned())
+        );
+        assert_eq!(
+            vanilla_command_fallback("  Minecraft:Command.BanIP "),
+            Some("minecraft.command.ban-ip".to_owned())
+        );
+        assert_eq!(
+            vanilla_command_fallback("minecraft:command.pardonip"),
+            Some("minecraft.command.pardon-ip".to_owned())
+        );
+        assert_eq!(vanilla_command_fallback("minecraft:command."), None);
+        assert_eq!(vanilla_command_fallback("minecraft.command.gamemode"), None);
+        assert_eq!(vanilla_command_fallback("stonyperms-pumpkin:admin"), None);
+    }
+
+    #[test]
+    fn pumpkin_colon_node_falls_back_to_dot_node_and_wildcard() {
+        let groups = vec![Group {
+            name: "default".to_owned(),
+            nodes: vec![node("minecraft.command.gamemode", true)],
+            ..Group::default()
+        }];
+        assert_eq!(eval(groups, vec![], "minecraft:command.gamemode"), Some(true));
+
+        let wildcard_groups = vec![Group {
+            name: "default".to_owned(),
+            nodes: vec![node("minecraft.command.*", true)],
+            ..Group::default()
+        }];
+        assert_eq!(
+            eval(wildcard_groups, vec![], "minecraft:command.teleport"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn explicit_pumpkin_colon_node_overrides_dot_fallback() {
+        let deny_exact = vec![Group {
+            name: "default".to_owned(),
+            nodes: vec![
+                node("minecraft.command.*", true),
+                node("minecraft:command.gamemode", false),
+            ],
+            ..Group::default()
+        }];
+        assert_eq!(
+            eval(deny_exact, vec![], "minecraft:command.gamemode"),
+            Some(false)
+        );
+
+        let allow_exact = vec![Group {
+            name: "default".to_owned(),
+            nodes: vec![
+                node("minecraft.command.gamemode", false),
+                node("minecraft:command.gamemode", true),
+            ],
+            ..Group::default()
+        }];
+        assert_eq!(
+            eval(allow_exact, vec![], "minecraft:command.gamemode"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn undefined_when_neither_colon_nor_dot_node_matches() {
+        let groups = vec![Group {
+            name: "default".to_owned(),
+            nodes: vec![node("minecraft.command.kick", true)],
+            ..Group::default()
+        }];
+        assert_eq!(eval(groups, vec![], "minecraft:command.ban"), None);
+    }
 }

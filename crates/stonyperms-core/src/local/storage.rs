@@ -210,11 +210,6 @@ impl JsonStorage {
             let mut groups = BTreeMap::new();
             let mut default = Group::new(DEFAULT_GROUP, 0);
             default.display_name = "&7Member".to_owned();
-            default.nodes = vec![
-                node("gate.command.server"),
-                node("gate.command.glist"),
-                node("gate.command.ping"),
-            ];
             default.prefixes = vec![affix(10, "&7[Member] ")];
             groups.insert(default.name.clone(), default);
 

@@ -165,6 +165,18 @@ The adapter subscribes to no Gate-owned files and never reads StonyPerms storage
 in bridge mode. It caches evaluated snapshots per **player UUID + context set**
 (`server`, `world`) and overrides Pumpkin's `PlayerPermissionCheckEvent` only for
 nodes with a defined value. Unmanaged nodes keep Pumpkin's own defaults.
+For PumpkinMC's built-in command nodes (`minecraft:command.<cmd>`, using a colon,
+and `banip`/`pardonip` without hyphens), StonyPerms checks the exact
+`minecraft:command.<cmd>` node first and falls back to `minecraft.command.<cmd>`
+(dot, mapping `banip` → `ban-ip` and `pardonip` → `pardon-ip`) only when the exact
+node evaluates to `undefined`, so shared cross-network rules work seamlessly
+alongside Paper and Fabric `VanillaPermissions`. Because Pumpkin's WIT v0.2 host
+API has no permission-registry listing method, autocomplete suggests only StonyPerms'
+own nodes, nodes stored in your groups/users, and nodes actually observed in
+`PlayerPermissionCheckEvent` (use `/sp verbose record` to discover checks that have
+not fired yet). Pumpkin's WIT v0.2 API also exposes no `send_commands`/`update_commands`
+method to WASM plugins, so permission checks update immediately while client-side command
+suggestions refresh on reconnect.
 
 ## Standalone mode
 

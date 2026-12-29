@@ -439,6 +439,8 @@ enum Suggestions {
     Fixed(&'static [&'static str]),
     /// Names of the players currently online.
     OnlinePlayers,
+    /// Declared, stored, and runtime-observed permission nodes.
+    Permissions,
     /// Token-aware suggestions for a greedy tail, computed per position.
     Greedy(GreedyKind),
 }
@@ -833,14 +835,19 @@ fn greedy(name: &'static str) -> Spec {
     }
 }
 
-/// A greedy argument with a token-aware suggester.
-fn greedy_with(name: &'static str, kind: GreedyKind) -> Spec {
+/// A greedy argument with a custom suggester.
+fn greedy_from(name: &'static str, suggestions: Suggestions) -> Spec {
     Spec {
         name,
         kind: Kind::Greedy,
-        suggestions: Suggestions::Greedy(kind),
+        suggestions,
         children: Vec::new(),
     }
+}
+
+/// A greedy argument with a token-aware suggester.
+fn greedy_with(name: &'static str, kind: GreedyKind) -> Spec {
+    greedy_from(name, Suggestions::Greedy(kind))
 }
 
 /// `name <first> [rest]`, where `<rest>` is an optional greedy tail.
@@ -890,13 +897,21 @@ pub(crate) const HELP_TOPICS: &[&str] = &[
 ];
 
 fn permission_actions() -> Vec<Spec> {
+    // Use greedy tails for `<node>` so Brigadier accepts colons (`minecraft:command.*`,
+    // `pumpkin:command.*`, `stonyperms-pumpkin:*`) without requiring quotes.
     vec![
         lit_with("info", vec![word("page")]),
-        lit_with("check", vec![word("node")]),
-        verb("set", word("node")),
-        verb("settemp", word("node")),
-        verb("unset", word("node")),
-        verb("unsettemp", word("node")),
+        lit_with("check", vec![greedy_from("node", Suggestions::Permissions)]),
+        lit_with("set", vec![greedy_from("node", Suggestions::Permissions)]),
+        lit_with(
+            "settemp",
+            vec![greedy_from("node", Suggestions::Permissions)],
+        ),
+        lit_with("unset", vec![greedy_from("node", Suggestions::Permissions)]),
+        lit_with(
+            "unsettemp",
+            vec![greedy_from("node", Suggestions::Permissions)],
+        ),
         lit("clear"),
     ]
 }
@@ -1083,7 +1098,10 @@ fn spec_tree() -> Vec<Spec> {
         lit_with("refresh", vec![word_from("player", PLAYERS)]),
         lit_with(
             "check",
-            vec![word_from("player", PLAYERS).with_child(word("permission"))],
+            vec![
+                word_from("player", PLAYERS)
+                    .with_child(greedy_from("permission", Suggestions::Permissions)),
+            ],
         ),
         lit_with(
             "reload",
@@ -1148,7 +1166,10 @@ fn build_node(spec: &Spec, runtime: &Arc<Runtime>, path: &mut Vec<&'static str>)
     });
     let mut node = match spec.suggestions {
         Suggestions::None => node,
-        suggestions => node.suggest(Suggester { suggestions }),
+        suggestions => node.suggest(Suggester {
+            runtime: runtime.clone(),
+            suggestions,
+        }),
     };
 
     for child in &spec.children {
@@ -1183,6 +1204,7 @@ impl CommandHandler for SubCommand {
 
 /// Server-side suggestions for one argument node.
 struct Suggester {
+    runtime: Arc<Runtime>,
     suggestions: Suggestions,
 }
 
@@ -1223,6 +1245,22 @@ impl CommandSuggestionHandler for Suggester {
                 .iter()
                 .map(pumpkin_plugin_api::Player::get_name)
                 .collect(),
+            Suggestions::Permissions => {
+                let all = self.runtime.known_permissions();
+                let (start, length, values) =
+                    permission_answer(&all, &request.input, &request.remaining);
+                return CommandSuggestions {
+                    start: u32::try_from(start).unwrap_or(0),
+                    length: u32::try_from(length).unwrap_or(0),
+                    values: values
+                        .into_iter()
+                        .map(|value| CommandSuggestion {
+                            value,
+                            tooltip: None,
+                        })
+                        .collect(),
+                };
+            }
             Suggestions::Greedy(_) => Vec::new(),
         };
         let typed = request.remaining.to_ascii_lowercase();
@@ -1239,6 +1277,42 @@ impl CommandSuggestionHandler for Suggester {
                 .collect(),
         }
     }
+}
+
+/// Suggestion answer for a greedy `<node>`/`<permission>` tail.
+///
+/// Only the first token is completed as a permission node; once whitespace follows the node,
+/// suggestions stop so trailing `[true|false] [duration] [contexts...]` arguments are never
+/// overwritten.
+fn permission_answer(all: &[String], input: &str, remaining: &str) -> (usize, usize, Vec<String>) {
+    if remaining.trim_start().contains(char::is_whitespace) {
+        return (input.len(), 0, Vec::new());
+    }
+    let (start, length) = greedy_token_span(input);
+    let typed = &input[start..start + length];
+    (start, length, suggest_permissions_from(all, typed))
+}
+
+/// Filters and ranks permission suggestions (prefix matches first, then substring).
+pub(crate) fn suggest_permissions_from(all: &[String], typed: &str) -> Vec<String> {
+    const LIMIT: usize = 50;
+    let q = typed.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return all.iter().take(LIMIT).cloned().collect();
+    }
+    let mut prefix = Vec::new();
+    let mut contains = Vec::new();
+    for perm in all {
+        let lower = perm.to_ascii_lowercase();
+        if lower.starts_with(&q) {
+            prefix.push(perm.clone());
+        } else if lower.contains(&q) {
+            contains.push(perm.clone());
+        }
+    }
+    prefix.extend(contains);
+    prefix.truncate(LIMIT);
+    prefix
 }
 
 async fn route(context: &Ctx<'_>, path: &[&'static str], args: &ConsumedArgs) {
@@ -1943,5 +2017,61 @@ mod tests {
         );
         assert_eq!((start, length), (41, 1));
         assert_eq!(values, vec!["permission"]);
+    }
+
+    #[test]
+    fn suggest_permissions_returns_only_declared_and_observed_nodes() {
+        let mut cfg = stonyperms_core::Config::default();
+        cfg.mode = stonyperms_core::config::Mode::Bridge;
+        let rt = Runtime::bridge(cfg, std::path::PathBuf::from("/tmp/sp-obs-test"));
+        let initial = rt.known_permissions();
+        assert!(initial.contains(&"stonyperms-pumpkin:admin".to_owned()));
+        assert!(!initial.iter().any(|p| p.starts_with("gate.")));
+        assert!(!initial.iter().any(|p| p.starts_with("minecraft:")));
+        assert!(!initial.iter().any(|p| p.starts_with("minecraft.")));
+
+        rt.record_observed_permission("minecraft:command.gamemode");
+        rt.record_observed_permission("myplugin:fly");
+        rt.record_observed_permission("   ");
+        rt.record_observed_permission(&"x".repeat(257));
+        assert_eq!(
+            rt.observed_permissions(),
+            vec!["minecraft:command.gamemode", "myplugin:fly"]
+        );
+
+        let all = rt.known_permissions();
+        assert_eq!(
+            suggest_permissions_from(&all, "gamemode"),
+            vec!["minecraft:command.gamemode"]
+        );
+        assert_eq!(
+            suggest_permissions_from(&all, "myplugin"),
+            vec!["myplugin:fly"]
+        );
+
+        let (start, length, values) = permission_answer(
+            &all,
+            "/sp group default permission set minecraft:command.ga",
+            "minecraft:command.ga",
+        );
+        assert_eq!((start, length), (33, 20));
+        assert_eq!(values, vec!["minecraft:command.gamemode"]);
+
+        let (start, length, values) = permission_answer(
+            &all,
+            "/sp group default permission set minecraft:command.gamemode ",
+            "minecraft:command.gamemode ",
+        );
+        assert_eq!((start, length), (60, 0));
+        assert!(values.is_empty());
+
+        let (start, length, values) = permission_answer(
+            &all,
+            "/sp check ProbePlayer stonyperms-pumpkin:",
+            "stonyperms-pumpkin:",
+        );
+        assert_eq!((start, length), (22, 19));
+        assert!(values.contains(&"stonyperms-pumpkin:admin".to_owned()));
+        assert!(values.contains(&"stonyperms-pumpkin:write".to_owned()));
     }
 }
