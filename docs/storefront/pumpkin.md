@@ -6,9 +6,20 @@
 [![WASM Target](https://img.shields.io/badge/Target-wasm32--wasip3-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/LICENSE)
 
-**StonyPerms Pumpkin** is a WebAssembly permissions plugin (`wasm32-wasip3`, smoke-tested on Pumpkin `0.3.1+26.4.1-26.70` using v0.2 WIT / `pumpkin-plugin-api 0.3.0+26.4-26.70`) for **[PumpkinMC](https://pumpkinmc.org/)**. Run it **standalone** with canonical JSON or SQLite storage, or connect it in **bridge mode** to **StonyPerms Gate** or **StonyPerms Velocity** over HTTP.
+**StonyPerms Pumpkin** is an Apache-2.0 WebAssembly permissions plugin (`wasm32-wasip3`, smoke-tested on Pumpkin `0.3.1+26.4.1-26.70` using v0.2 WIT / `pumpkin-plugin-api 0.3.0+26.4-26.70`) for **[PumpkinMC](https://pumpkinmc.org/)** — built to scale from a single standalone server up to a mixed multi-server network with a port-free encrypted web editor.
 
 [![StonyPermsWeb Editor](https://raw.githubusercontent.com/andreisugu/stonyperms-gate/main/docs/assets/stonyperms-web-editor.png)](https://stonyperms.192015145.xyz/editor?demo=1)
+
+---
+
+## Why StonyPerms?
+
+- **Built for mixed-platform networks (Gate & Velocity bridge):** Connect PumpkinMC in `bridge` mode to **Minekube Gate** or **Velocity** proxies and share one live permission store across **PumpkinMC, Paper/Folia, Fabric/Quilt, and NeoForge** servers — with `ETag` snapshot caching, optional bounded `/v1/events` polling, `fail_closed` / stale-grace policies, and automatic `minecraft:command.<cmd>` → `minecraft.command.<cmd>` fallback so shared rules work identically everywhere.
+- **Port-free, zero-knowledge Web Editor (`StonyPermsWeb` + `SP1E`):** Edit groups, users, tracks, contexts, and affixes in your browser without exposing any HTTP port on your Pumpkin server. Bridge mode uses **Live Save** through your proxy hub; standalone mode encrypts sessions client-side with **AES-256-GCM (`SP1E`)** (key stays strictly in the browser `#fragment`, short `p1_` apply codes, self-hostable relay or automatic offline `#data=sp1_` / `.spedit` fallback).
+- **Web Permission Tree (`/sp tree`) & Verbose Web Paste (`/sp verbose paste`):** Visualize observed and stored permission nodes as an interactive, player-color-coded tree in the browser, or record live permission checks and paste traces directly into the web viewer for fast debugging.
+- **Conditional Bulk Updates (`/sp bulkupdate`):** Run dry-run previews with clickable in-game confirmation for `update`/`delete` operations across `all`, `groups`, or `users` with `where`/`and` filters (`==`, `!=`, `~~`, `!~`).
+- **Regex (`r=...`) & Shorthand Engine with Cross-Language Conformance:** Evaluates wildcards, explicit denials, brace shorthand, regex nodes, per-server/world contexts, inheritance weights, expiry, and tracks — continuously verified in CI against a shared Go/Java/Rust conformance suite.
+- **Dual Storage, Native LuckPerms Migration & Built-in Chat Formatting:** Runs zero-dependency pure-Rust JSON out of the box (this Market `.wasm`) or standalone SQLite via the optional `-sqlite.wasm` build on GitHub Releases (sharing Gate and Java's 16-table schema), imports LuckPerms `.json.gz` backups natively, and formats chat prefixes/suffixes directly without requiring an extra chat plugin.
 
 ---
 
@@ -43,7 +54,7 @@ Export from LuckPerms (`/lp export lp-migration`), copy `lp-migration.json.gz` i
 
 ## Installation & Quick Start
 
-1. Download the latest `stonyperms-pumpkin` `.wasm` artifact (or the `-sqlite.wasm` variant for standalone SQLite) from the **Versions / Files** tab above.
+1. Download the latest `stonyperms-pumpkin` `.wasm` artifact from the **Download / Versions** tab above (or grab the optional `-sqlite.wasm` variant for standalone SQLite from [GitHub Releases](https://github.com/andreisugu/stonyperms-pumpkin/releases)).
 2. Copy the `.wasm` file into your Pumpkin server's `plugins/` directory.
 3. On Pumpkin `0.3.1+` / headless servers, pre-approve the plugin's three minimal WASI capabilities in `pumpkin.toml` so startup does not pause on an interactive prompt:
 
