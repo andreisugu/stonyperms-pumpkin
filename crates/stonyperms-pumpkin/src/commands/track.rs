@@ -81,10 +81,7 @@ pub(crate) async fn list(context: &Ctx<'_>) {
                 context.send_record(&records::track_list_lines(tracks));
             }
         }
-        Err(error) => context.send(format_args!(
-            "{}Failed to list tracks: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err("Failed to list tracks", &error),
     }
 }
 
@@ -121,10 +118,7 @@ async fn info(context: &Ctx<'_>, name: &str) {
                 records::text(&response.track, "name")
             ));
         }
-        Err(error) => context.send(format_args!(
-            "{}Track lookup failed: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err("Track lookup failed", &error),
     }
 }
 
@@ -182,10 +176,7 @@ async fn append(context: &Ctx<'_>, name: &str, group: &str) {
     let mut groups = match context.runtime.track(name).await {
         Ok(resp) => records::track_groups(&resp.track),
         Err(error) => {
-            context.send(format_args!(
-                "{}Track lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Track lookup failed", &error);
             return;
         }
     };
@@ -224,10 +215,7 @@ async fn insert(context: &Ctx<'_>, name: &str, group: &str, pos_raw: &str) {
     let mut groups = match context.runtime.track(name).await {
         Ok(resp) => records::track_groups(&resp.track),
         Err(error) => {
-            context.send(format_args!(
-                "{}Track lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Track lookup failed", &error);
             return;
         }
     };
@@ -256,10 +244,7 @@ async fn remove(context: &Ctx<'_>, name: &str, group: &str) {
     let mut groups = match context.runtime.track(name).await {
         Ok(resp) => records::track_groups(&resp.track),
         Err(error) => {
-            context.send(format_args!(
-                "{}Track lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Track lookup failed", &error);
             return;
         }
     };
@@ -300,10 +285,7 @@ async fn clone_track(context: &Ctx<'_>, name: &str, new_name: &str) {
     let groups = match context.runtime.track(name).await {
         Ok(resp) => records::track_groups(&resp.track),
         Err(error) => {
-            context.send(format_args!(
-                "{}Track lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Track lookup failed", &error);
             return;
         }
     };
@@ -349,7 +331,7 @@ fn report(
             true
         }
         Err(error) => {
-            context.send(format_args!("{}Operation failed: {error}", format::ERROR));
+            context.send_err("Operation failed", &error);
             false
         }
     }

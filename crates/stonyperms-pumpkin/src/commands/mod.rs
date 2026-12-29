@@ -53,6 +53,21 @@ impl Ctx<'_> {
             ));
     }
 
+    /// Formats a core/API error for operator chat output, stripping bridge HTTP jargon in
+    /// standalone mode while preserving status and code in bridge mode.
+    pub(crate) fn format_error(&self, error: &stonyperms_core::Error) -> String {
+        format::friendly_error(error, self.runtime.is_standalone())
+    }
+
+    /// Sends a formatted core/API failure line (`&c<prefix>: <error>`).
+    pub(crate) fn send_err(&self, prefix: &str, error: &stonyperms_core::Error) {
+        self.send(format_args!(
+            "{}{prefix}: {}",
+            format::ERROR,
+            self.format_error(error)
+        ));
+    }
+
     /// Sends a clickable URL line for in-game players (compact `[Open ...]` + `[Copy URL]`
     /// buttons for long portable `#data=sp1_...` links, clickable short URL + `[Copy]` for
     /// live-session links) or prints the raw URL for console senders.

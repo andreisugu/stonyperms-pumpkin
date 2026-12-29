@@ -77,14 +77,22 @@ fn meta_text(value: &Value) -> String {
     format!("{{{body}}}")
 }
 
-/// Renders `[priority]='value'` rows for prefixes or suffixes.
+/// Renders `[priority]='value'` rows for prefixes or suffixes, resetting back to label grey before
+/// the closing quote so trailing colour codes inside an affix value do not bleed into it.
 fn affixes(items: &[Value]) -> String {
     if items.is_empty() {
         return "(none)".to_owned();
     }
     items
         .iter()
-        .map(|item| format!("[{}]='{}'", number(item, "priority"), text(item, "value")))
+        .map(|item| {
+            format!(
+                "[{}]='{}{}'",
+                number(item, "priority"),
+                text(item, "value"),
+                format::LABEL
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -380,7 +388,7 @@ mod tests {
         assert_eq!(lines[1], "  primaryGroup: vip");
         assert_eq!(lines[2], "  parents (1): vip");
         assert_eq!(lines[3], "  nodes (1): essentials.fly=false");
-        assert_eq!(lines[4], "  prefixes: [50]='&a[VIP] '");
+        assert_eq!(lines[4], "  prefixes: [50]='&a[VIP] &7'");
     }
 
     #[test]

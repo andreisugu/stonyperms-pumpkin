@@ -92,10 +92,7 @@ pub(crate) async fn list(context: &Ctx<'_>) {
                 context.send_record(&records::group_list_lines(groups));
             }
         }
-        Err(error) => context.send(format_args!(
-            "{}Failed to list groups: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err("Failed to list groups", &error),
     }
 }
 
@@ -134,10 +131,7 @@ async fn info(context: &Ctx<'_>, name: &str) {
     }
     match context.runtime.group(name).await {
         Ok(response) => context.send_record(&records::group_lines(&response.group)),
-        Err(error) => context.send(format_args!(
-            "{}Group lookup failed: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err("Group lookup failed", &error),
     }
 }
 
@@ -150,10 +144,7 @@ async fn members(context: &Ctx<'_>, name: &str) {
             name,
             records::array(&response, "members"),
         )),
-        Err(error) => context.send(format_args!(
-            "{}Group members lookup failed: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err("Group members lookup failed", &error),
     }
 }
 
@@ -271,7 +262,7 @@ async fn show_tracks(context: &Ctx<'_>, name: &str) {
             );
             context.send_record(&lines);
         }
-        Err(error) => context.send(format_args!("{}Showtracks failed: {error}", format::ERROR)),
+        Err(error) => context.send_err("Showtracks failed", &error),
     }
 }
 
@@ -451,10 +442,7 @@ async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
     let src = match context.runtime.group(name).await {
         Ok(resp) => resp.group,
         Err(error) => {
-            context.send(format_args!(
-                "{}Group lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Group lookup failed", &error);
             return;
         }
     };
@@ -507,10 +495,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
     let src = match context.runtime.group(name).await {
         Ok(resp) => resp.group,
         Err(error) => {
-            context.send(format_args!(
-                "{}Group lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Group lookup failed", &error);
             return;
         }
     };
@@ -526,7 +511,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
                 {
                     Ok(resp) => last = Some(resp),
                     Err(error) => {
-                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        context.send_err("Clear failed", &error);
                         return;
                     }
                 }
@@ -544,7 +529,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
                 {
                     Ok(resp) => last = Some(resp),
                     Err(error) => {
-                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        context.send_err("Clear failed", &error);
                         return;
                     }
                 }
@@ -565,7 +550,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
                 {
                     Ok(resp) => last = Some(resp),
                     Err(error) => {
-                        context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                        context.send_err("Clear failed", &error);
                         return;
                     }
                 }
@@ -583,7 +568,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
             {
                 Ok(resp) => last = Some(resp),
                 Err(error) => {
-                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    context.send_err("Clear failed", &error);
                     return;
                 }
             }
@@ -603,7 +588,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
             {
                 Ok(resp) => last = Some(resp),
                 Err(error) => {
-                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    context.send_err("Clear failed", &error);
                     return;
                 }
             }
@@ -623,7 +608,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
             {
                 Ok(resp) => last = Some(resp),
                 Err(error) => {
-                    context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                    context.send_err("Clear failed", &error);
                     return;
                 }
             }
@@ -652,7 +637,7 @@ fn report(
             true
         }
         Err(error) => {
-            context.send(format_args!("{}Operation failed: {error}", format::ERROR));
+            context.send_err("Operation failed", &error);
             false
         }
     }

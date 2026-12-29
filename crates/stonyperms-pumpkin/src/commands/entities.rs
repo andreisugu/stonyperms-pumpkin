@@ -39,10 +39,7 @@ fn report_user(
             true
         }
         Err(error) => {
-            context.send(format_args!(
-                "{}Operation failed for {target}: {error}",
-                format::ERROR
-            ));
+            context.send_err(&format!("Operation failed for {target}"), &error);
             false
         }
     }
@@ -60,7 +57,7 @@ fn report_group(context: &Ctx<'_>, summary: &str, result: Result<MutationRespons
             true
         }
         Err(error) => {
-            context.send(format_args!("{}Operation failed: {error}", format::ERROR));
+            context.send_err("Operation failed", &error);
             false
         }
     }
@@ -171,10 +168,7 @@ pub(crate) async fn after_user_write(context: &Ctx<'_>, target: &str) {
 pub(crate) async fn after_global_write(context: &Ctx<'_>) {
     context.runtime.invalidate_all();
     if let Err(error) = context.runtime.refresh_all(context.server).await {
-        context.send(format_args!(
-            "{}Cache rebuild after write failed: {error}",
-            format::ERROR
-        ));
+        context.send_err("Cache rebuild after write failed", &error);
     }
 }
 
@@ -250,7 +244,7 @@ pub(crate) async fn permission_info(
                 send_info_pagination(context, true, target, page, nodes.len());
             }
             Err(error) => {
-                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                context.send_err("User lookup failed", &error);
             }
         }
         return;
@@ -266,10 +260,7 @@ pub(crate) async fn permission_info(
             send_info_pagination(context, false, target, page, nodes.len());
         }
         Err(error) => {
-            context.send(format_args!(
-                "{}Group lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Group lookup failed", &error);
         }
     }
 }
@@ -335,8 +326,19 @@ fn parse_permission_args(rest: &str) -> Result<(PermissionArgs, BTreeMap<String,
             parsed.modifier = modifier;
             index += 1;
         } else {
-            let duration =
-                parse_duration_seconds(token).map_err(|_| leftover_token_error(token))?;
+            let duration = parse_duration_seconds(token).map_err(|_| {
+                if token.contains('=') {
+                    leftover_token_error(token)
+                } else if index == 0 {
+                    format!(
+                        "Invalid value or duration '{token}': expected true, false, or a duration like 30m, 1h, 7d"
+                    )
+                } else {
+                    format!(
+                        "Invalid duration '{token}': expected a duration like 30m, 2h, 7d, or permanent"
+                    )
+                }
+            })?;
             parsed.duration = duration;
             index += 1;
             if let Some(next) = positional.get(index)
@@ -420,7 +422,10 @@ pub(crate) async fn permission_set(
                 Some(&actor),
             )
             .await;
-        let summary = permission_summary(node, parsed.value, parsed.duration);
+        let summary = format!(
+            "Set permission {}",
+            permission_summary(node, parsed.value, parsed.duration)
+        );
         if report_user(context, target, &summary, result) {
             after_user_write(context, target).await;
         }
@@ -505,7 +510,7 @@ pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) 
                 records::array(&response.user, "parents"),
             )),
             Err(error) => {
-                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                context.send_err("User lookup failed", &error);
             }
         }
         return;
@@ -516,10 +521,7 @@ pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) 
             records::array(&response.group, "parents"),
         )),
         Err(error) => {
-            context.send(format_args!(
-                "{}Group lookup failed: {error}",
-                format::ERROR
-            ));
+            context.send_err("Group lookup failed", &error);
         }
     }
 }
@@ -560,8 +562,15 @@ fn parse_parent_args(
             parsed.mode = mode;
             index = 1;
         } else {
-            let duration =
-                parse_duration_seconds(token).map_err(|_| leftover_token_error(token))?;
+            let duration = parse_duration_seconds(token).map_err(|_| {
+                if token.contains('=') {
+                    leftover_token_error(token)
+                } else {
+                    format!(
+                        "Invalid duration '{token}': expected a duration like 30m, 2h, 7d, or permanent"
+                    )
+                }
+            })?;
             parsed.duration = duration;
             index = 1;
         }
@@ -1203,6 +1212,17 @@ async fn route_permission(
         ["info", "page"] => {
             permission_info(context, is_user, target, &args::word(args, "page")).await;
         }
+        ["check"] => {
+            let kind = if is_user { "user" } else { "group" };
+            context.send_error_with_hint(
+                &format!(
+                    "{}Usage: /stonyperms {kind} {target} permission check <node>",
+                    format::ERROR
+                ),
+                kind,
+                &PERMISSION_SET_EXAMPLES,
+            );
+        }
         ["check", "node"] => {
             let raw = args::greedy(args, "node");
             let (node, rest) = split_first_token(&raw);
@@ -1230,6 +1250,33 @@ async fn route_permission(
             } else {
                 super::group::clear(context, target, "permissions").await;
             }
+        }
+        [action @ ("set" | "settemp" | "unset" | "unsettemp")] => {
+            let kind = if is_user { "user" } else { "group" };
+            let (usage, examples) = match *action {
+                "settemp" => (
+                    format!(
+                        "{}Usage: /stonyperms {kind} {target} permission settemp <node> [true|false] <duration> [contexts...]",
+                        format::ERROR
+                    ),
+                    &PERMISSION_SETTEMP_EXAMPLES[..],
+                ),
+                "set" => (
+                    format!(
+                        "{}Usage: /stonyperms {kind} {target} permission set <node> [true|false] [duration] [contexts...]",
+                        format::ERROR
+                    ),
+                    &PERMISSION_SET_EXAMPLES[..],
+                ),
+                _ => (
+                    format!(
+                        "{}Usage: /stonyperms {kind} {target} permission {action} <node> [contexts...]",
+                        format::ERROR
+                    ),
+                    &PERMISSION_SET_EXAMPLES[..],
+                ),
+            };
+            context.send_error_with_hint(&usage, kind, examples);
         }
         [action, "node"] => {
             let raw = args::greedy(args, "node");
@@ -1269,7 +1316,7 @@ async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: 
                     }
                 },
                 Err(error) => {
-                    context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                    context.send_err("User lookup failed", &error);
                     return;
                 }
             },
@@ -1283,7 +1330,7 @@ async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: 
                 "&f{node} &7= &f{} &8({})",
                 result.value, result.source
             )),
-            Err(error) => context.send(format_args!("{}Check failed: {error}", format::ERROR)),
+            Err(error) => context.send_err("Check failed", &error),
         }
         return;
     }
@@ -1293,7 +1340,7 @@ async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: 
             "&f{node} &7= &f{} &8({})",
             result.value, result.source
         )),
-        Err(error) => context.send(format_args!("{}Group check failed: {error}", format::ERROR)),
+        Err(error) => context.send_err("Group check failed", &error),
     }
 }
 
@@ -1594,7 +1641,7 @@ async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str)
     let src = match context.runtime.user(&id).await {
         Ok(response) => response.user,
         Err(error) => {
-            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            context.send_err("User lookup failed", &error);
             return;
         }
     };
@@ -1621,7 +1668,7 @@ async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str)
         match result {
             Ok(response) => last = Some(response),
             Err(error) => {
-                context.send(format_args!("{}Clear failed: {error}", format::ERROR));
+                context.send_err("Clear failed", &error);
                 return;
             }
         }
@@ -1643,7 +1690,7 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
         match context.runtime.user(target).await {
             Ok(resp) => resp.user,
             Err(error) => {
-                context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+                context.send_err("User lookup failed", &error);
                 return;
             }
         }
@@ -1651,10 +1698,7 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
         match context.runtime.group(target).await {
             Ok(resp) => resp.group,
             Err(error) => {
-                context.send(format_args!(
-                    "{}Group lookup failed: {error}",
-                    format::ERROR
-                ));
+                context.send_err("Group lookup failed", &error);
                 return;
             }
         }
@@ -1672,7 +1716,7 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
         prefixes
             .iter()
             .map(|p| format!(
-                "[{}]='{}'",
+                "[{}]='{}&f'",
                 records::number(p, "priority"),
                 records::text(p, "value")
             ))
@@ -1685,7 +1729,7 @@ async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
         suffixes
             .iter()
             .map(|s| format!(
-                "[{}]='{}'",
+                "[{}]='{}&f'",
                 records::number(s, "priority"),
                 records::text(s, "value")
             ))
@@ -1879,6 +1923,44 @@ mod tests {
             parse_permission_args("replace").unwrap_or_else(|err| unreachable!("{err}"));
         assert_eq!(parsed.modifier, TempModifier::Replace);
         assert_eq!(parsed.duration, 0);
+    }
+
+    #[test]
+    fn parse_permission_args_reports_clear_value_and_duration_errors() {
+        let Err(bad_value) = parse_permission_args("notabool") else {
+            unreachable!("expected error for non-boolean value");
+        };
+        assert!(
+            bad_value.contains("Invalid value or duration 'notabool'"),
+            "unexpected message: {bad_value}"
+        );
+
+        let Err(bad_duration) = parse_permission_args("true notaduration") else {
+            unreachable!("expected error for invalid duration");
+        };
+        assert!(
+            bad_duration.contains("Invalid duration 'notaduration'"),
+            "unexpected message: {bad_duration}"
+        );
+
+        let Err(bad_context) = parse_permission_args("true =broken") else {
+            unreachable!("expected error for malformed context");
+        };
+        assert!(
+            bad_context.contains("Invalid context '=broken'"),
+            "unexpected message: {bad_context}"
+        );
+    }
+
+    #[test]
+    fn parse_parent_args_reports_clear_duration_error() {
+        let Err(bad_duration) = parse_parent_args("addtemp", "notaduration") else {
+            unreachable!("expected error for invalid parent duration");
+        };
+        assert!(
+            bad_duration.contains("Invalid duration 'notaduration'"),
+            "unexpected message: {bad_duration}"
+        );
     }
 
     #[test]

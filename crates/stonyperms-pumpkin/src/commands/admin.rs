@@ -772,10 +772,12 @@ pub(crate) fn status(context: &Ctx<'_>) {
         stonyperms_core::VERSION.trim_start_matches('v')
     ));
     let source = if context.runtime.is_standalone() {
-        config
-            .storage_source(context.runtime.data_folder())
-            .display()
-            .to_string()
+        let resolved = config.storage_source(context.runtime.data_folder());
+        format::standalone_storage_source(
+            &config.standalone.storage_type,
+            context.runtime.data_folder(),
+            &resolved,
+        )
     } else {
         config.api.base_url.clone()
     };
@@ -834,16 +836,21 @@ pub(crate) async fn health(context: &Ctx<'_>) {
     if !context.allow_read() {
         return;
     }
+    let label = if context.runtime.is_standalone() {
+        "Standalone health"
+    } else {
+        "Hub health"
+    };
     match context.runtime.health().await {
         Ok(health) => context.send(format_args!(
-            "&aGate health: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
+            "&a{label}: &f{} &7schema &f{} &7revision &f{} &7write &f{} &7sse &f{}",
             health.status,
             health.schema_version,
             health.revision,
             health.write_enabled,
             health.sse_enabled
         )),
-        Err(error) => context.send(format_args!("&cHealth failed: {error}")),
+        Err(error) => context.send_err("Health failed", &error),
     }
 }
 
@@ -863,13 +870,13 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
             Ok(count) => context.send(format_args!(
                 "&aStandalone mode evaluates the local store live; refreshed display names for &f{count}&a online player(s). Use &f/stonyperms reload&a to re-read storage."
             )),
-            Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
+            Err(error) => context.send_err("Refresh failed", &error),
         }
         return;
     }
     match context.runtime.refresh_all(context.server).await {
         Ok(count) => context.send(format_args!("&aRefreshed &f{count}&a player snapshots")),
-        Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
+        Err(error) => context.send_err("Refresh failed", &error),
     }
 }
 
@@ -903,7 +910,7 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
             }
             context.send(format_args!("&aRefreshed snapshot for &f{name}"));
         }
-        Err(error) => context.send(format_args!("&cRefresh failed: {error}")),
+        Err(error) => context.send_err("Refresh failed", &error),
     }
 }
 
@@ -937,7 +944,7 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
             "&e{permission} &7= &f{} &8({})",
             result.value, result.source
         )),
-        Err(error) => context.send(format_args!("&cCheck failed: {error}")),
+        Err(error) => context.send_err("Check failed", &error),
     }
 }
 
@@ -990,7 +997,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
                     ));
                 }
             }
-            Err(error) => context.send(format_args!("&cReload failed: {error}")),
+            Err(error) => context.send_err("Reload failed", &error),
         }
         return;
     }
@@ -1004,7 +1011,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
                 "&aRemote StonyPerms reload triggered (revision {})",
                 response.revision
             )),
-            Err(error) => context.send(format_args!("&cRemote reload failed: {error}")),
+            Err(error) => context.send_err("Remote reload failed", &error),
         }
         return;
     }
@@ -1013,7 +1020,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
         Ok(count) => context.send(format_args!(
             "&aStonyPerms bridge caches reloaded ({count} snapshots); config changes need a plugin reload"
         )),
-        Err(error) => context.send(format_args!("&cReload failed: {error}")),
+        Err(error) => context.send_err("Reload failed", &error),
     }
 }
 
@@ -1031,7 +1038,7 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
                     response.revision
                 ));
             }
-            Err(error) => context.send(format_args!("&cSync failed: {error}")),
+            Err(error) => context.send_err("Sync failed", &error),
         }
         return;
     }
@@ -1044,12 +1051,13 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
                     response.revision
                 )),
                 Err(error) => context.send(format_args!(
-                    "&eGate reloaded (revision {}), but the local refresh failed: {error}",
-                    response.revision
+                    "&eHub reloaded (revision {}), but the local refresh failed: {}",
+                    response.revision,
+                    context.format_error(&error)
                 )),
             }
         }
-        Err(error) => context.send(format_args!("&cSync failed: {error}")),
+        Err(error) => context.send_err("Sync failed", &error),
     }
 }
 
@@ -1201,7 +1209,7 @@ pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
                 context.send_record(&records::log_lines(all));
             }
         }
-        Err(error) => context.send(format_args!("&cFailed to fetch logs: {error}")),
+        Err(error) => context.send_err("Failed to fetch logs", &error),
     }
 }
 
@@ -1239,7 +1247,10 @@ async fn offline_target(context: &Ctx<'_>, name: &str) -> Option<(Uuid, BTreeMap
                 }
             }
             Err(error) => {
-                context.send(format_args!("&cPlayer not found: {trimmed} &8({error})"));
+                context.send(format_args!(
+                    "&cPlayer not found: {trimmed} &8({})",
+                    context.format_error(&error)
+                ));
                 return None;
             }
         },
@@ -1312,14 +1323,14 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
     let bundle = match context.runtime.export_bundle(Some(&actor)) {
         Ok(bundle) => bundle,
         Err(error) => {
-            context.send(format_args!("&cExport failed: {error}"));
+            context.send_err("Export failed", &error);
             return;
         }
     };
     let path = match bundle::write_export(&exports_dir(context), &target, &bundle) {
         Ok(path) => path,
         Err(error) => {
-            context.send(format_args!("&cExport failed: {error}"));
+            context.send_err("Export failed", &error);
             return;
         }
     };
@@ -1369,7 +1380,7 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
     let (path, bundle) = match loaded {
         Ok(found) => found,
         Err(error) => {
-            context.send(format_args!("&cImport failed: {error}"));
+            context.send_err("Import failed", &error);
             return;
         }
     };
@@ -1384,7 +1395,7 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
             summary.replaced,
             summary.revision
         )),
-        Err(error) => context.send(format_args!("&cImport failed: {error}")),
+        Err(error) => context.send_err("Import failed", &error),
     }
 }
 
@@ -1435,9 +1446,7 @@ pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
                         .send("&7Nothing recorded yet. Start with &f/stonyperms verbose record&7.");
                 }
                 Err(error) => {
-                    context.send(format_args!(
-                        "&cFailed to build verbose viewer link: {error}"
-                    ));
+                    context.send_err("Failed to build verbose viewer link", &error);
                 }
             }
         }
@@ -1689,7 +1698,7 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
                     response.revision
                 ));
             }
-            Err(error) => context.send(format_args!("&cBulk update failed: {error}")),
+            Err(error) => context.send_err("Bulk update failed", &error),
         }
         return;
     }
@@ -1709,6 +1718,12 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
             let users = records::number(body, "usersChanged");
             let nodes = records::number(body, "nodesAffected");
             if body["dryRun"].as_bool().unwrap_or(!confirm) {
+                if groups == 0 && users == 0 && nodes == 0 {
+                    context.send(
+                        "&6Bulk preview&7: &f0&7 groups, &f0&7 users, &f0&7 nodes would change &8(nothing to apply).",
+                    );
+                    return;
+                }
                 let code = context.runtime.store_pending_bulk(&actor, request);
                 context.send(format_args!(
                     "&6Bulk preview&7: &f{groups}&7 groups, &f{users}&7 users, &f{nodes}&7 nodes would change"
@@ -1737,7 +1752,7 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
                 ));
             }
         }
-        Err(error) => context.send(format_args!("&cBulk update failed: {error}")),
+        Err(error) => context.send_err("Bulk update failed", &error),
     }
 }
 
@@ -1774,7 +1789,7 @@ pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
                 );
             }
         }
-        Err(error) => context.send(format_args!("&cSearch failed: {error}")),
+        Err(error) => context.send_err("Search failed", &error),
     }
 }
 
@@ -1872,7 +1887,7 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
                 context.send("&7After saving in the browser, run &f/stonyperms applyedits <code>");
             }
         }
-        Err(error) => context.send(format_args!("&cFailed to open web editor: {error}")),
+        Err(error) => context.send_err("Failed to open web editor", &error),
     }
 }
 
@@ -1926,9 +1941,7 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
                 "Click to open Permission Tree Viewer",
             );
         }
-        Err(error) => context.send(format_args!(
-            "&cFailed to generate permission tree: {error}"
-        )),
+        Err(error) => context.send_err("Failed to generate permission tree", &error),
     }
 }
 
@@ -1999,7 +2012,7 @@ pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
                 records::number(body, "usersDeleted"),
             ));
         }
-        Err(error) => context.send(format_args!("&cFailed to apply edits: {error}")),
+        Err(error) => context.send_err("Failed to apply edits", &error),
     }
 }
 

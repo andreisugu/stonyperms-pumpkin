@@ -106,7 +106,7 @@ async fn info(context: &Ctx<'_>, target: &str) {
     }
     match context.runtime.user(target).await {
         Ok(response) => context.send_record(&records::user_lines(&response.user)),
-        Err(error) => context.send(format_args!("{}User lookup failed: {error}", format::ERROR)),
+        Err(error) => context.send_err("User lookup failed", &error),
     }
 }
 
@@ -137,10 +137,7 @@ async fn track_move(context: &Ctx<'_>, target: &str, direction: &str, args: &Con
             ));
             entities::after_user_write(context, target).await;
         }
-        Err(error) => context.send(format_args!(
-            "{}Operation failed for {target}: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err(&format!("Operation failed for {target}"), &error),
     }
 }
 
@@ -164,10 +161,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
             ));
             entities::after_user_write(context, target).await;
         }
-        Err(error) => context.send(format_args!(
-            "{}Operation failed for {target}: {error}",
-            format::ERROR
-        )),
+        Err(error) => context.send_err(&format!("Operation failed for {target}"), &error),
     }
 }
 
@@ -178,14 +172,14 @@ async fn show_tracks(context: &Ctx<'_>, target: &str) {
     let user = match context.runtime.user(target).await {
         Ok(resp) => resp.user,
         Err(error) => {
-            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            context.send_err("User lookup failed", &error);
             return;
         }
     };
     let tracks_resp = match context.runtime.tracks().await {
         Ok(resp) => resp,
         Err(error) => {
-            context.send(format_args!("{}Showtracks failed: {error}", format::ERROR));
+            context.send_err("Showtracks failed", &error);
             return;
         }
     };
@@ -281,7 +275,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     let src = match context.runtime.user(source).await {
         Ok(resp) => resp.user,
         Err(error) => {
-            context.send(format_args!("{}User lookup failed: {error}", format::ERROR));
+            context.send_err("User lookup failed", &error);
             return;
         }
     };
@@ -300,10 +294,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         && uuid::Uuid::parse_str(dest_id.trim()).is_err()
         && let Err(error) = context.runtime.user(&dest_id).await
     {
-        context.send(format_args!(
-            "{}Clone target lookup failed: {error}",
-            format::ERROR
-        ));
+        context.send_err("Clone target lookup failed", &error);
         return;
     }
     let mut last_rev = match context
@@ -313,7 +304,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
     {
         Ok(resp) => resp.revision,
         Err(error) => {
-            context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+            context.send_err("Clone failed", &error);
             return;
         }
     };
@@ -338,7 +329,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
             {
                 Ok(resp) => last_rev = resp.revision,
                 Err(error) => {
-                    context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                    context.send_err("Clone failed", &error);
                     return;
                 }
             }
@@ -353,7 +344,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         {
             Ok(resp) => last_rev = resp.revision,
             Err(error) => {
-                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                context.send_err("Clone failed", &error);
                 return;
             }
         }
@@ -378,7 +369,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
             {
                 Ok(resp) => last_rev = resp.revision,
                 Err(error) => {
-                    context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                    context.send_err("Clone failed", &error);
                     return;
                 }
             }
@@ -415,7 +406,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         {
             Ok(resp) => last_rev = resp.revision,
             Err(error) => {
-                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                context.send_err("Clone failed", &error);
                 return;
             }
         }
@@ -433,7 +424,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
                 {
                     Ok(resp) => last_rev = resp.revision,
                     Err(error) => {
-                        context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                        context.send_err("Clone failed", &error);
                         return;
                     }
                 }
@@ -460,7 +451,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         {
             Ok(resp) => last_rev = resp.revision,
             Err(error) => {
-                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                context.send_err("Clone failed", &error);
                 return;
             }
         }
@@ -485,7 +476,7 @@ async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
         {
             Ok(resp) => last_rev = resp.revision,
             Err(error) => {
-                context.send(format_args!("{}Clone failed: {error}", format::ERROR));
+                context.send_err("Clone failed", &error);
                 return;
             }
         }

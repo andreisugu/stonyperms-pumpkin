@@ -14,6 +14,46 @@ pub(crate) const WARNING: &str = "&e";
 /// Failure colour.
 pub(crate) const ERROR: &str = "&c";
 
+/// Formats a core/API error for operator chat output.
+///
+/// Standalone mode reuses [`stonyperms_core::Error::Api`] internally so mutations share the same
+/// error taxonomy as the HTTP hub. Showing `"api error 404 (group_not_found): ..."` to a
+/// standalone server operator leaks bridge jargon, so standalone mode strips the HTTP wrapper and
+/// shows just the message when non-empty.
+pub(crate) fn friendly_error(error: &stonyperms_core::Error, standalone: bool) -> String {
+    if standalone
+        && let stonyperms_core::Error::Api { message, .. } = error
+        && !message.trim().is_empty()
+    {
+        return message.clone();
+    }
+    error.to_string()
+}
+
+/// Formats the standalone storage source shown by `/stonyperms status`.
+///
+/// Inside Pumpkin's WASI sandbox `data_folder` is `"data"` and the default `storage_dir` is also
+/// `"data"`, so displaying the raw joined path prints a confusing `"data/data"`. When
+/// `storage_source` lives inside `data_folder`, show the plugin-folder-relative path paired with
+/// the backend type (e.g. `"json (data)"` or `"sqlite (data/stonyperms.db)"`).
+pub(crate) fn standalone_storage_source(
+    storage_type: &str,
+    data_folder: &std::path::Path,
+    storage_source: &std::path::Path,
+) -> String {
+    let kind = storage_type.trim();
+    let display_path = storage_source
+        .strip_prefix(data_folder)
+        .ok()
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .unwrap_or(storage_source);
+    if kind.is_empty() {
+        display_path.display().to_string()
+    } else {
+        format!("{kind} ({})", display_path.display())
+    }
+}
+
 /// Rows per page in the `info` listings, matching the bridge's `INFO_PER_PAGE`.
 pub(crate) const PER_PAGE: usize = 15;
 
@@ -614,5 +654,48 @@ mod tests {
                 assert_eq!(hints, vec!["  See: /stonyperms help".to_owned()]);
             }
         }
+    }
+
+    #[test]
+    fn friendly_error_strips_api_wrapper_in_standalone_mode_only() {
+        let err = stonyperms_core::Error::api(404, "group_not_found", "group 'ghost' not found");
+        assert_eq!(friendly_error(&err, true), "group 'ghost' not found");
+        assert_eq!(
+            friendly_error(&err, false),
+            "api error 404 (group_not_found): group 'ghost' not found"
+        );
+
+        let empty_msg = stonyperms_core::Error::api(500, "internal", "   ");
+        assert_eq!(
+            friendly_error(&empty_msg, true),
+            "api error 500 (internal):    "
+        );
+
+        let storage_err = stonyperms_core::Error::Storage("disk full".to_owned());
+        assert_eq!(
+            friendly_error(&storage_err, true),
+            "storage failure: disk full"
+        );
+    }
+
+    #[test]
+    fn standalone_storage_source_avoids_duplicate_data_prefix() {
+        use std::path::Path;
+        assert_eq!(
+            standalone_storage_source("json", Path::new("data"), Path::new("data/data")),
+            "json (data)"
+        );
+        assert_eq!(
+            standalone_storage_source(
+                "sqlite",
+                Path::new("data"),
+                Path::new("data/data/stonyperms.db")
+            ),
+            "sqlite (data/stonyperms.db)"
+        );
+        assert_eq!(
+            standalone_storage_source("json", Path::new("data"), Path::new("/var/lib/stonyperms")),
+            "json (/var/lib/stonyperms)"
+        );
     }
 }
