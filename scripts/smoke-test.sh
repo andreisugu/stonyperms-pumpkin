@@ -313,21 +313,23 @@ TOML
 
     if [[ "$case_mode" == "bridge" ]]; then
         printf 'stonyperms status\n' >&9
-        wait_log "status reports bridge + mock Gate URL" "Mode: bridge | Server: ${server_name} | Source: ${gate_url}" 30
+        wait_log "status reports bridge + mock Gate URL" "Mode: bridge | API: ${gate_url}" 30
+        wait_log "status reports configured server" "Server: ${server_name}" 30
         printf 'stonyperms health\n' >&9
-        wait_log "health reaches mock Gate over wasi:http" "Gate health: ok schema 1 revision 7 write false sse true" 30
+        wait_log "health reaches mock Gate over wasi:http" "[SP] Hub health: ok | schema 1 | revision 7 | write false | sse true" 30
         printf 'stonyperms group list\n' >&9
-        wait_log "group list returns mock Gate groups" "StonyPerms groups (2):" 30
+        wait_log "group list returns mock Gate groups" "======== Groups (2) ========" 30
         wait_log "vip group visible" "  vip (weight=10, display=VIP)" 30
     else
-        local expected_source="data/${store_dir_name}"
+        local expected_source="json (${store_dir_name})"
         if [[ "$case_storage" == "sqlite" ]]; then
-            expected_source="data/${store_dir_name}/stonyperms.db"
+            expected_source="sqlite (${store_dir_name}/stonyperms.db)"
         fi
         printf 'stonyperms status\n' >&9
-        wait_log "status reports standalone store" "Mode: standalone | Server: ${server_name} | Source: ${expected_source}" 30
+        wait_log "status reports standalone store" "Mode: standalone | Storage: ${expected_source}" 30
+        wait_log "status reports configured server" "Server: ${server_name}" 30
         printf 'stonyperms group list\n' >&9
-        wait_log "group list returns seeded groups" "StonyPerms groups (2):" 30
+        wait_log "group list returns seeded groups" "======== Groups (2) ========" 30
         wait_log "admin group visible" "  admin (weight=100, display=Admin)" 30
     fi
 

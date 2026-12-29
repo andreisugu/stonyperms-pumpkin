@@ -32,8 +32,8 @@
 #
 #   plugin loaded      "StonyPerms Pumpkin adapter loaded" and "Loaded stonyperms-pumpkin"
 #   status usable      "Mode: <mode> | Server: <server_name> | Source: <source>"
-#   known group        "StonyPerms groups (2):" plus the group line the mode must produce
-#   Gate reachable     "Gate health: ok schema 1 revision 7 write false sse true"  (bridge)
+#   known group        "======== Groups (2) ========" plus the group line the mode must produce
+#   Gate reachable     "[SP] Hub health: ok | schema 1 | revision 7 | write false | sse true"  (bridge)
 #   sqlite on disk     <storage_dir>/stonyperms.db with the 16 prefixed tables, version 1
 #
 # Usage:
@@ -633,38 +633,44 @@ expect_output "the host registered the plugin" "Loaded stonyperms-pumpkin" 5
 if [ "$MODE" = bridge ]; then
     console 'stonyperms status'
     expect_output \
-        "status reports bridge mode, the configured backend, and the Gate URL" \
-        "Mode: bridge | Server: $SERVER_NAME | Source: $GATE_URL"
+        "status reports bridge mode and the Gate URL" \
+        "Mode: bridge | API: $GATE_URL"
+    expect_output \
+        "status reports the configured backend server" \
+        "Server: $SERVER_NAME"
     console 'stonyperms health'
     expect_output \
         "health reaches the mock Gate and reads its snapshot" \
-        "Gate health: ok schema 1 revision 7 write false sse true"
+        "[SP] Hub health: ok | schema 1 | revision 7 | write false | sse true"
     console 'stonyperms group list'
     expect_output \
         "group list returns the snapshot's groups" \
-        "StonyPerms groups (2):"
+        "======== Groups (2) ========"
     expect_output \
         "the vip group from the mock Gate is visible" \
         "  vip (weight=10, display=VIP)"
 else
     console 'stonyperms status'
     if [ "$STORAGE" = sqlite ]; then
-        SOURCE=data/$STORAGE_DIR_NAME/stonyperms.db
+        SOURCE="sqlite ($STORAGE_DIR_NAME/stonyperms.db)"
     else
-        SOURCE=data/$STORAGE_DIR_NAME
+        SOURCE="json ($STORAGE_DIR_NAME)"
     fi
     expect_output \
         "status reports standalone mode and the store it opened" \
-        "Mode: standalone | Server: $SERVER_NAME | Source: $SOURCE"
+        "Mode: standalone | Storage: $SOURCE"
+    expect_output \
+        "status reports the configured backend server" \
+        "Server: $SERVER_NAME"
     expect_output \
         "status names the local engine as the policy" \
-        "Policy: local engine | Stale grace: n/a"
+        "Policy: local engine | Stale Grace: n/a"
     console 'stonyperms group list'
     expect_output \
         "group list returns the seeded store" \
-        "StonyPerms groups (2):"
-    # The store seeds this group as "&cAdmin"; the command output parses the legacy code into
-    # colour, so the text left after ANSI is removed is just "Admin".
+        "======== Groups (2) ========"
+    # The store seeds this group as "&cAdmin"; the command output strips legacy codes on
+    # console, leaving clean "Admin".
     expect_output \
         "the seeded admin group is visible" \
         "  admin (weight=100, display=Admin)"
