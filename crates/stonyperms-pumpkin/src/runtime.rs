@@ -833,9 +833,12 @@ impl Runtime {
 
     /// Stores one snapshot and folds its revision into the status record.
     ///
-    /// Returns whether the stored snapshot is new or changed for this context
-    /// set (no prior entry, or the hub revision moved), which is when command
-    /// trees must be resent so root literals filtered at spawn reappear.
+    /// Returns whether command trees must be resent afterwards: the snapshot
+    /// is new or changed for this context set (no prior entry, or the hub
+    /// revision moved), or the player had no usable snapshot until now (for
+    /// example a respawn during a Gate outage, healed by an unchanged
+    /// revision) — the cases where root literals filtered from the client's
+    /// graph at spawn need to reappear.
     fn store_snapshot(
         &self,
         uuid: Uuid,
@@ -844,14 +847,20 @@ impl Runtime {
         etag: Option<String>,
     ) -> bool {
         let ttl = self.snapshot_ttl(snapshot.ttl_seconds);
+        // Checked before taking the cache lock below (`usable_entry` locks it
+        // itself): a snapshot that was unusable until this store — missing, or
+        // stale beyond grace during a Gate outage — counts as a change even
+        // when the hub revision did not move.
+        let was_unusable = self.usable_entry(uuid, contexts).is_none();
         let (changed, cache_revision) = {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = cache
-                .lookup_any(uuid, contexts)
-                .is_none_or(|previous| previous.snapshot.revision != snapshot.revision);
+            let changed = was_unusable
+                || cache
+                    .lookup_any(uuid, contexts)
+                    .is_none_or(|previous| previous.snapshot.revision != snapshot.revision);
             cache.put(
                 uuid,
                 contexts,
