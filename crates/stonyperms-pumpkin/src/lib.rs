@@ -97,12 +97,22 @@ impl Plugin for StonyPermsPlugin {
             );
         }
 
-        let runtime = match Runtime::new(context.get_server(), config, data_folder) {
-            Ok(runtime) => Arc::new(runtime),
+        let mut runtime = match Runtime::new(context.get_server(), config, data_folder) {
+            Ok(runtime) => runtime,
             Err(error) => {
                 error!(%error, "stonyperms adapter could not start");
                 return Err(error.to_string());
             }
+        };
+        // Retained so snapshot refreshes can resend command trees: PumpkinMC
+        // builds the spawn-time `CCommands` packet before the join refresh
+        // lands, and a fail-closed miss there would otherwise hide permitted
+        // roots (e.g. `/sws`) for the whole session.
+        runtime.set_context(context);
+        let runtime = Arc::new(runtime);
+        let Some(host_context) = runtime.host_context() else {
+            error!("stonyperms host context was not retained");
+            return Err("stonyperms host context was not retained".to_owned());
         };
         if self.runtime.set(runtime.clone()).is_err() {
             error!("stonyperms adapter was loaded twice; keeping the first runtime");
@@ -124,7 +134,7 @@ impl Plugin for StonyPermsPlugin {
                 Vec::new(),
             ),
         ] {
-            context
+            host_context
                 .register_permission(&Permission {
                     node: node.to_owned(),
                     description: description.to_owned(),
@@ -137,11 +147,11 @@ impl Plugin for StonyPermsPlugin {
         }
 
         let command = commands::build(runtime.clone());
-        context
+        host_context
             .register_command(command, WRITE_PERMISSION.to_owned())
             .await;
 
-        context
+        host_context
             .register_event_handler::<pumpkin_plugin_api::events::PlayerPermissionCheckEvent, _>(
                 events::PermissionCheck {
                     runtime: runtime.clone(),
@@ -150,7 +160,7 @@ impl Plugin for StonyPermsPlugin {
                 true,
             );
 
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerJoinEvent, _>(
+        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerJoinEvent, _>(
             events::PlayerJoin {
                 runtime: runtime.clone(),
             },
@@ -158,7 +168,7 @@ impl Plugin for StonyPermsPlugin {
             false,
         );
 
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerLeaveEvent, _>(
+        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerLeaveEvent, _>(
             events::PlayerLeave {
                 runtime: runtime.clone(),
             },
@@ -166,7 +176,7 @@ impl Plugin for StonyPermsPlugin {
             false,
         );
 
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangeWorldEvent, _>(
+        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangeWorldEvent, _>(
             events::PlayerChangeWorld {
                 runtime: runtime.clone(),
             },
@@ -174,7 +184,7 @@ impl Plugin for StonyPermsPlugin {
             false,
         );
 
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangedWorldEvent, _>(
+        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangedWorldEvent, _>(
             events::PlayerChangedWorld {
                 runtime: runtime.clone(),
             },
@@ -183,7 +193,7 @@ impl Plugin for StonyPermsPlugin {
         );
 
         // Chat rewriting needs a blocking handler: a notification handler cannot call `set`.
-        context.register_event_handler::<pumpkin_plugin_api::events::PlayerChatEvent, _>(
+        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChatEvent, _>(
             events::ChatFormat {
                 runtime: runtime.clone(),
             },

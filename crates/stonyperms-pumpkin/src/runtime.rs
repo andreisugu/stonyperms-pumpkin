@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use pumpkin_plugin_api::permission::PermissionLevel;
-use pumpkin_plugin_api::{Player, Server};
+use pumpkin_plugin_api::{Context, Player, Server};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::paste_e2e::{
@@ -209,6 +209,14 @@ pub struct Runtime {
     verbose_recording: AtomicBool,
     verbose: Mutex<VecDeque<VerboseEntry>>,
     pending_bulk: Mutex<BTreeMap<String, PendingBulkUpdate>>,
+    /// Host context retained after `on_load` so snapshot refreshes can resend the
+    /// command tree (`reload-commands-for-everyone`). PumpkinMC filters root literals
+    /// against permission checks when it sends the one-shot `CCommands` packet at
+    /// spawn — before the delayed join refresh lands — so a fail-closed deny at
+    /// spawn would hide those roots for the whole session without a resend. This
+    /// mirrors the Paper/Fabric adapters calling `updateCommands()`/`sendCommands()`
+    /// after a snapshot refresh.
+    context: Option<Context>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -238,6 +246,34 @@ impl Runtime {
         }
     }
 
+    /// Retains the host context from `on_load` so later snapshot refreshes can
+    /// resend command trees. Called once during plugin load, before the runtime
+    /// is shared.
+    pub fn set_context(&mut self, context: Context) {
+        self.context = Some(context);
+    }
+
+    /// Returns the retained host context, if `on_load` stored one.
+    #[must_use]
+    pub fn host_context(&self) -> Option<&Context> {
+        self.context.as_ref()
+    }
+
+    /// Resends the command tree to every connected player.
+    ///
+    /// PumpkinMC evaluates root-literal requirements while building the one-shot
+    /// `CCommands` packet at spawn, before the join refresh has landed, so a
+    /// bridge cache miss there (fail-closed deny) strips those roots from the
+    /// client's graph until something resends it. Every refresh that stores a
+    /// new or changed snapshot resends, matching the Java adapters'
+    /// `updateCommands()` after a snapshot apply. A no-op until `on_load` has
+    /// retained the context (unit tests construct runtimes directly).
+    pub async fn reload_commands(&self) {
+        if let Some(context) = &self.context {
+            context.reload_commands_for_everyone().await;
+        }
+    }
+
     /// Wires the transport and the empty cache. The server handle is not needed here, which
     /// also keeps the failure policy testable without a live Pumpkin instance.
     pub(crate) fn bridge(config: Config, data_folder: PathBuf) -> Self {
@@ -263,6 +299,7 @@ impl Runtime {
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
+            context: None,
         }
     }
 
@@ -294,6 +331,7 @@ impl Runtime {
             verbose_recording: AtomicBool::new(false),
             verbose: Mutex::new(VecDeque::new()),
             pending_bulk: Mutex::new(BTreeMap::new()),
+            context: None,
         })
     }
 
@@ -741,6 +779,10 @@ impl Runtime {
         contexts: &BTreeMap<String, String>,
     ) -> stonyperms_core::Result<()> {
         let Backend::Bridge(client) = &self.backend else {
+            // Standalone answers checks from the local engine, so spawn-time
+            // requirements already saw current values; resending still keeps
+            // admin writes visible in clients' command graphs without a rejoin.
+            self.reload_commands().await;
             return Ok(());
         };
         let etag = {
@@ -751,8 +793,12 @@ impl Runtime {
             cache.etag(uuid, contexts)
         };
         let fetch = client.snapshot(uuid, contexts, etag.as_deref()).await;
-        match fetch {
+        let reload = match fetch {
             Ok(SnapshotFetch::NotModified { etag }) => {
+                // A touch only matters to command graphs when the entry was not
+                // usable moments ago (stale beyond grace): becoming fresh again
+                // can restore roots the spawn-time packet filtered out.
+                let was_unusable = self.usable_entry(uuid, contexts).is_none();
                 // The guard is scoped so `record_success` cannot take the cache lock twice.
                 let revision = {
                     let mut cache = self
@@ -769,32 +815,43 @@ impl Runtime {
                     cache.revision()
                 };
                 self.record_success(0, revision);
+                was_unusable
             }
             Ok(SnapshotFetch::Modified { snapshot, etag }) => {
-                self.store_snapshot(uuid, contexts, snapshot, etag);
+                self.store_snapshot(uuid, contexts, snapshot, etag)
             }
             Err(error) => {
                 self.record_error(&error);
                 return Err(error);
             }
+        };
+        if reload {
+            self.reload_commands().await;
         }
         Ok(())
     }
 
     /// Stores one snapshot and folds its revision into the status record.
+    ///
+    /// Returns whether the stored snapshot is new or changed for this context
+    /// set (no prior entry, or the hub revision moved), which is when command
+    /// trees must be resent so root literals filtered at spawn reappear.
     fn store_snapshot(
         &self,
         uuid: Uuid,
         contexts: &BTreeMap<String, String>,
         snapshot: stonyperms_core::Snapshot,
         etag: Option<String>,
-    ) {
+    ) -> bool {
         let ttl = self.snapshot_ttl(snapshot.ttl_seconds);
-        let cache_revision = {
+        let (changed, cache_revision) = {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = cache
+                .lookup_any(uuid, contexts)
+                .is_none_or(|previous| previous.snapshot.revision != snapshot.revision);
             cache.put(
                 uuid,
                 contexts,
@@ -803,7 +860,7 @@ impl Runtime {
                 self.config.stale_grace(),
                 etag,
             );
-            cache.revision()
+            (changed, cache.revision())
         };
         let mut status = self
             .status
@@ -812,6 +869,7 @@ impl Runtime {
         status.revision = cache_revision;
         status.last_refresh = Some(Instant::now());
         status.last_error = None;
+        changed
     }
 
     /// Refreshes every online player, grouped by context set.
@@ -835,6 +893,7 @@ impl Runtime {
         }
 
         let mut count = 0;
+        let mut commands_changed = false;
         let mut revision = self.current_revision();
         for (_, (contexts, uuids)) in groups {
             for chunk in uuids.chunks(100) {
@@ -845,7 +904,8 @@ impl Runtime {
                             let Ok(uuid) = Uuid::parse_str(&id) else {
                                 continue;
                             };
-                            self.store_snapshot(uuid, &contexts, snapshot, None);
+                            commands_changed |=
+                                self.store_snapshot(uuid, &contexts, snapshot, None);
                             count += 1;
                         }
                     }
@@ -857,6 +917,9 @@ impl Runtime {
             }
         }
         self.record_success(count, revision);
+        if commands_changed {
+            self.reload_commands().await;
+        }
         // Refresh the player-list display names from the snapshots that were just stored, so a
         // prefix change reaches the tab list at the same cadence as permission checks.
         for player in server.get_all_players() {
