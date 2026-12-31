@@ -228,7 +228,12 @@ pub(crate) async fn permission_info(
     target: &str,
     requested_page: &str,
 ) {
-    if !context.allow_read() {
+    let read_node = if is_user {
+        "stonyperms.user"
+    } else {
+        "stonyperms.group"
+    };
+    if !context.allow_nodes(&[read_node, "stonyperms.write"]) {
         return;
     }
     let page = args::parse_page(requested_page);
@@ -496,7 +501,12 @@ pub(crate) async fn permission_unset(
 
 /// `/stonyperms <user|group> <target> parent info`
 pub(crate) async fn parent_info(context: &Ctx<'_>, is_user: bool, target: &str) {
-    if !context.allow_read() {
+    let read_node = if is_user {
+        "stonyperms.user"
+    } else {
+        "stonyperms.group"
+    };
+    if !context.allow_nodes(&[read_node, "stonyperms.write"]) {
         return;
     }
     if is_user {
@@ -1298,7 +1308,12 @@ async fn route_permission(
 }
 
 async fn permission_check(context: &Ctx<'_>, is_user: bool, target: &str, node: &str) {
-    if !context.allow_read() {
+    let read_node = if is_user {
+        "stonyperms.user"
+    } else {
+        "stonyperms.group"
+    };
+    if !context.allow_nodes(&[read_node, "stonyperms.write"]) {
         return;
     }
     if is_user {
@@ -1683,7 +1698,12 @@ async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str)
 }
 
 async fn meta_info(context: &Ctx<'_>, is_user: bool, target: &str) {
-    if !context.allow_read() {
+    let read_node = if is_user {
+        "stonyperms.user"
+    } else {
+        "stonyperms.group"
+    };
+    if !context.allow_nodes(&[read_node, "stonyperms.write"]) {
         return;
     }
     let record = if is_user {

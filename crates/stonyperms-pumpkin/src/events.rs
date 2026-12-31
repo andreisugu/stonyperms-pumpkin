@@ -15,7 +15,8 @@ use tracing::warn;
 
 use crate::runtime::{Runtime, is_operator, uuid_of};
 use crate::{
-    ADMIN_PERMISSION, CANONICAL_ADMIN_PERMISSION, CANONICAL_WRITE_PERMISSION, WRITE_PERMISSION,
+    ADMIN_PERMISSION, CANONICAL_ADMIN_PERMISSION, CANONICAL_WRITE_PERMISSION, COMMAND_PERMISSIONS,
+    TREE_PERMISSION, WRITE_PERMISSION,
 };
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
@@ -37,7 +38,9 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         // Break-glass: operators always pass the admin and write nodes (either spelling)
         // so a misconfigured snapshot can never lock them out of `/stonyperms`. The
         // Paper/Fabric bridge keeps this independent of `applyToOps` for the same reason.
-        if alias_pair(&check.permission).is_some() && is_operator(&check.player) {
+        if (check.permission == TREE_PERMISSION || alias_pair(&check.permission).is_some())
+            && is_operator(&check.player)
+        {
             check.permission_result = true;
             let _ = event.set(check);
             return;
@@ -51,6 +54,32 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
+        // The command-tree requirement node passes when the sender holds any
+        // Gate-compatible command permission; individual subcommands enforce
+        // their own fine-grained node in `commands`.
+        if check.permission == TREE_PERMISSION {
+            let allowed = COMMAND_PERMISSIONS.iter().any(|node| {
+                let allowed = match *node {
+                    "stonyperms.admin" => self.runtime.check_aliased(
+                        uuid,
+                        ADMIN_PERMISSION,
+                        CANONICAL_ADMIN_PERMISSION,
+                        &contexts,
+                    ),
+                    "stonyperms.write" => self.runtime.check_aliased(
+                        uuid,
+                        WRITE_PERMISSION,
+                        CANONICAL_WRITE_PERMISSION,
+                        &contexts,
+                    ),
+                    other => self.runtime.check_cached(uuid, other, &contexts).value,
+                };
+                allowed == stonyperms_core::Tri::True
+            });
+            check.permission_result = allowed;
+            let _ = event.set(check);
+            return;
+        }
         // `admin` implies `write` (either spelling), matching `commands::write_allowed`
         // and the Java siblings so an admin without an explicit write node can always
         // reach `/stonyperms`.
@@ -336,6 +365,7 @@ fn uuid_of_id(id: pumpkin_plugin_api::uuid::Uuid) -> uuid::Uuid {
 #[cfg(test)]
 mod tests {
     use super::{alias_pair, resolve_event_permission, vanilla_command_fallback};
+    use crate::COMMAND_PERMISSIONS;
     use std::collections::BTreeMap;
     use stonyperms_core::local::{DataBundle, EngineConfig, Group, LocalEngine, Node, User};
     use uuid::Uuid;
@@ -367,6 +397,32 @@ mod tests {
                 .value
                 .as_bool()
         })
+    }
+
+    #[test]
+    fn command_permission_list_covers_gate_read_nodes_uniquely() {
+        let mut unique = std::collections::BTreeSet::new();
+        for node in COMMAND_PERMISSIONS {
+            assert!(unique.insert(node), "duplicate node {node}");
+        }
+        for required in [
+            "stonyperms.info",
+            "stonyperms.check",
+            "stonyperms.search",
+            "stonyperms.sync",
+            "stonyperms.log",
+            "stonyperms.verbose",
+            "stonyperms.tree",
+            "stonyperms.export",
+            "stonyperms.import",
+            "stonyperms.user",
+            "stonyperms.group",
+            "stonyperms.track",
+            "stonyperms.listgroups",
+            "stonyperms.listtracks",
+        ] {
+            assert!(unique.contains(required), "missing {required}");
+        }
     }
 
     #[test]

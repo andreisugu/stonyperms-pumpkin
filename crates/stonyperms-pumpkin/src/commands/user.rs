@@ -101,7 +101,7 @@ fn is_shared(verb: &str) -> bool {
 }
 
 async fn info(context: &Ctx<'_>, target: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.user", "stonyperms.write"]) {
         return;
     }
     match context.runtime.user(target).await {
@@ -166,7 +166,7 @@ pub(crate) async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
 }
 
 async fn show_tracks(context: &Ctx<'_>, target: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.user", "stonyperms.write"]) {
         return;
     }
     let user = match context.runtime.user(target).await {

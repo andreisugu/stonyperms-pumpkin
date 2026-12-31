@@ -44,6 +44,39 @@ pub(crate) const WRITE_PERMISSION: &str = "stonyperms-pumpkin:write";
 pub(crate) const CANONICAL_ADMIN_PERMISSION: &str = "stonyperms.admin";
 /// Canonical dot-style write node honored alongside [`WRITE_PERMISSION`].
 pub(crate) const CANONICAL_WRITE_PERMISSION: &str = "stonyperms.write";
+/// Host requirement node attached to the `/stonyperms` command tree. Resolved
+/// as true when the sender holds any Gate-compatible command permission node
+/// (see `events::PermissionCheck`), so fine-grained read-only helpers can run
+/// `/sp info` without holding the write node.
+pub(crate) const TREE_PERMISSION: &str = "stonyperms-pumpkin:use";
+/// Gate's command permission nodes, matching the hub's root requirement list.
+pub(crate) const COMMAND_PERMISSIONS: [&str; 25] = [
+    "stonyperms.write",
+    "stonyperms.admin",
+    "stonyperms.use",
+    "stonyperms.info",
+    "stonyperms.sync",
+    "stonyperms.check",
+    "stonyperms.verbose",
+    "stonyperms.user",
+    "stonyperms.group",
+    "stonyperms.track",
+    "stonyperms.log",
+    "stonyperms.log.notify",
+    "stonyperms.listgroups",
+    "stonyperms.creategroup",
+    "stonyperms.deletegroup",
+    "stonyperms.listtracks",
+    "stonyperms.createtrack",
+    "stonyperms.deletetrack",
+    "stonyperms.editor",
+    "stonyperms.applyedits",
+    "stonyperms.tree",
+    "stonyperms.search",
+    "stonyperms.bulkupdate",
+    "stonyperms.export",
+    "stonyperms.import",
+];
 /// Names the command tree answers to in both standalone and bridge modes.
 /// Gate uses `/spg` and Velocity uses `/spv`, so game servers always own `/stonyperms` and `/sp`.
 const COMMAND_NAMES: [&str; 2] = ["stonyperms", "sp"];
@@ -140,6 +173,11 @@ impl Plugin for StonyPermsPlugin {
                 "StonyPerms writes issued from /stonyperms",
                 Vec::new(),
             ),
+            (
+                TREE_PERMISSION,
+                "Access the /stonyperms command tree",
+                Vec::new(),
+            ),
         ] {
             host_context
                 .register_permission(&Permission {
@@ -155,7 +193,7 @@ impl Plugin for StonyPermsPlugin {
 
         let command = commands::build(runtime.clone());
         host_context
-            .register_command(command, WRITE_PERMISSION.to_owned())
+            .register_command(command, TREE_PERMISSION.to_owned())
             .await;
 
         host_context
