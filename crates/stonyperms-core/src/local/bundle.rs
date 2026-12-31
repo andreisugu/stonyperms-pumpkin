@@ -477,6 +477,19 @@ fn classify_lp_node(raw_type: &str, key: &str) -> &'static str {
     }
 }
 
+fn normalize_luckperms_regex_key(key: &str) -> String {
+    let trimmed = key.trim();
+    let pattern = if trimmed
+        .get(..2)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("r="))
+    {
+        trimmed.get(2..).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    format!("r={}", pattern.trim())
+}
+
 fn split_lp_key(input: &str, max_parts: usize) -> Vec<String> {
     let mut out = Vec::with_capacity(max_parts.max(1));
     let mut buf = String::new();
@@ -701,11 +714,7 @@ fn apply_lp_node_to_group(group: &mut Group, node_val: &Value, has_weight: &mut 
             }
         }
         "regex_permission" => {
-            let rk = if key.to_ascii_lowercase().starts_with("r=") {
-                key
-            } else {
-                format!("r={key}")
-            };
+            let rk = normalize_luckperms_regex_key(&key);
             for contexts in ctx_sets {
                 group.nodes.push(Node {
                     key: rk.clone(),
@@ -808,11 +817,7 @@ fn apply_lp_node_to_user(user: &mut User, node_val: &Value) {
             }
         }
         "regex_permission" => {
-            let rk = if key.to_ascii_lowercase().starts_with("r=") {
-                key
-            } else {
-                format!("r={key}")
-            };
+            let rk = normalize_luckperms_regex_key(&key);
             for contexts in ctx_sets {
                 user.nodes.push(Node {
                     key: rk.clone(),
@@ -954,6 +959,20 @@ mod tests {
         }
       }
     }"#;
+
+    #[test]
+    fn decodes_uppercase_regex_prefix_and_preserves_pattern_case()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let raw = br#"{"groups":{"vip":{"nodes":[{"type":"regex_permission","key":"R=kit\\D","value":true}]}}}"#;
+        let bundle = decode_luckperms(raw, false)?;
+        let node = bundle
+            .groups
+            .first()
+            .and_then(|group| group.nodes.first())
+            .ok_or("converted regex node missing")?;
+        assert_eq!(node.key, r"r=kit\D");
+        Ok(())
+    }
 
     #[test]
     fn decodes_luckperms_gzip_export_automatically()
