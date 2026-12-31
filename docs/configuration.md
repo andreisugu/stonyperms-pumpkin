@@ -169,9 +169,9 @@ Tests for it run on the host: `cargo test --workspace --features sqlite`.
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `enabled` | bool | `false` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
+| `enabled` | bool | `true` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
 | `format` | string | `"{prefix}{name}{suffix}&r&7: &f{message}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
-| `display` | bool | `false` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
+| `display` | bool | `true` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
 | `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to `server` and `world`. |
 
 `chat.contexts` is the only way to add context keys beyond the two built-in

@@ -338,11 +338,14 @@ pub struct ChatConfig {
 }
 
 impl Default for ChatConfig {
+    // Keep these defaults identical to DEFAULT_CONFIG_TEMPLATE and to the Java
+    // canonical template (chat/display default on; an existing config without
+    // a `[chat]` section gets Java-backend behaviour instead of silent chat).
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             format: "{prefix}{name}{suffix}&r&7: &f{message}".to_owned(),
-            display: false,
+            display: true,
             contexts: BTreeMap::new(),
         }
     }
@@ -470,11 +473,11 @@ sse_poll_seconds = 5
 # Chat, Display & Inter-Plugin IPC
 # =============================================================================
 [chat]
-enabled = false
+enabled = true
 format = "{prefix}{name}{suffix}&r&7: &f{message}"
 
 [display]
-enabled = false
+enabled = true
 
 [ipc]
 # Plugin ids allowed to query the read-only IPC surface (empty denies all callers).
