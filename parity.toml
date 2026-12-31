@@ -278,6 +278,18 @@ evidence = [
 ]
 
 [[claims]]
+id = "command-tree-resync"
+capability = "Mid-session command-tree resync (`0x11`)"
+pumpkin = "`reload-commands-for-everyone` after a refresh stores a new or changed snapshot (join/world refresh and periodic/SSE batch refresh), after a snapshot becomes usable again, and after a failed refresh, so root literals filtered from the spawn-time `CCommands` packet reappear without reconnecting"
+siblings = "Paper/Folia `player.updateCommands()` and Fabric/NeoForge `sendCommands(player)` on snapshot change and on unavailable apply; Velocity and Gate re-evaluate per keystroke and need no resync call"
+status = "parity"
+assessment = "Yes"
+note = "— Pumpkin evaluates root requirements while building the one-shot spawn packet, before the delayed join refresh lands; without the resend a fail-closed miss hides permitted roots (e.g. `/sws`) for the whole session"
+evidence = [
+    "file:crates/stonyperms-pumpkin/src/runtime.rs",
+]
+
+[[claims]]
 id = "stonyperms-command-tree"
 capability = "`/stonyperms` command tree"
 pumpkin = "`status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `reloadconfig`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees"

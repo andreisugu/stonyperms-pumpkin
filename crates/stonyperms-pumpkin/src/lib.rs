@@ -176,21 +176,23 @@ impl Plugin for StonyPermsPlugin {
             false,
         );
 
-        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangeWorldEvent, _>(
-            events::PlayerChangeWorld {
-                runtime: runtime.clone(),
-            },
-            pumpkin_plugin_api::events::EventPriority::Normal,
-            false,
-        );
+        host_context
+            .register_event_handler::<pumpkin_plugin_api::events::PlayerChangeWorldEvent, _>(
+                events::PlayerChangeWorld {
+                    runtime: runtime.clone(),
+                },
+                pumpkin_plugin_api::events::EventPriority::Normal,
+                false,
+            );
 
-        host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChangedWorldEvent, _>(
-            events::PlayerChangedWorld {
-                runtime: runtime.clone(),
-            },
-            pumpkin_plugin_api::events::EventPriority::Normal,
-            false,
-        );
+        host_context
+            .register_event_handler::<pumpkin_plugin_api::events::PlayerChangedWorldEvent, _>(
+                events::PlayerChangedWorld {
+                    runtime: runtime.clone(),
+                },
+                pumpkin_plugin_api::events::EventPriority::Normal,
+                false,
+            );
 
         // Chat rewriting needs a blocking handler: a notification handler cannot call `set`.
         host_context.register_event_handler::<pumpkin_plugin_api::events::PlayerChatEvent, _>(
