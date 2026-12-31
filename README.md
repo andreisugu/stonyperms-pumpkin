@@ -174,9 +174,11 @@ alongside Paper and Fabric `VanillaPermissions`. Because Pumpkin's WIT v0.2 host
 API has no permission-registry listing method, autocomplete suggests only StonyPerms'
 own nodes, nodes stored in your groups/users, and nodes actually observed in
 `PlayerPermissionCheckEvent` (use `/sp verbose record` to discover checks that have
-not fired yet). Pumpkin's WIT v0.2 API also exposes no `send_commands`/`update_commands`
-method to WASM plugins, so permission checks update immediately while client-side command
-suggestions refresh on reconnect.
+not fired yet). Pumpkin's WIT v0.2 API exposes `reload-commands-for-everyone` on the host context
+(whole-server, no per-player variant), so the adapter resends command trees after snapshot
+refreshes store new or changed data — and after failed refreshes — mirroring the Java
+adapters' mid-session `updateCommands()` resync; root literals filtered from the
+spawn-time packet reappear without reconnecting.
 
 ## Standalone mode
 
