@@ -14,7 +14,9 @@ use pumpkin_plugin_api::{Server, scheduler};
 use tracing::warn;
 
 use crate::runtime::{Runtime, is_operator, uuid_of};
-use crate::{ADMIN_PERMISSION, WRITE_PERMISSION};
+use crate::{
+    ADMIN_PERMISSION, CANONICAL_ADMIN_PERMISSION, CANONICAL_WRITE_PERMISSION, WRITE_PERMISSION,
+};
 
 /// Answers Pumpkin permission checks from cached Gate snapshots.
 pub struct PermissionCheck {
@@ -32,12 +34,10 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
         self.runtime.record_observed_permission(&check.permission);
         let config = self.runtime.config();
 
-        // Break-glass: operators always pass the admin and write nodes so a misconfigured snapshot
-        // can never lock them out of `/stonyperms`. The Paper/Fabric bridge keeps this independent
-        // of `applyToOps` for the same reason.
-        if (check.permission == ADMIN_PERMISSION || check.permission == WRITE_PERMISSION)
-            && is_operator(&check.player)
-        {
+        // Break-glass: operators always pass the admin and write nodes (either spelling)
+        // so a misconfigured snapshot can never lock them out of `/stonyperms`. The
+        // Paper/Fabric bridge keeps this independent of `applyToOps` for the same reason.
+        if alias_pair(&check.permission).is_some() && is_operator(&check.player) {
             check.permission_result = true;
             let _ = event.set(check);
             return;
@@ -51,26 +51,36 @@ impl EventHandler<PlayerPermissionCheckEvent> for PermissionCheck {
 
         let uuid = uuid_of(&check.player);
         let contexts = self.runtime.contexts_for(&check.player);
-        // `admin` implies `write`, matching `commands::write_allowed` and the Java siblings so
-        // an admin without an explicit write node can always reach `/stonyperms`.
-        if check.permission == WRITE_PERMISSION
-            && self
-                .runtime
-                .check_cached(uuid, ADMIN_PERMISSION, &contexts)
-                .value
-                .as_bool()
-                == Some(true)
+        // `admin` implies `write` (either spelling), matching `commands::write_allowed`
+        // and the Java siblings so an admin without an explicit write node can always
+        // reach `/stonyperms`.
+        if (check.permission == WRITE_PERMISSION || check.permission == CANONICAL_WRITE_PERMISSION)
+            && self.runtime.check_aliased(
+                uuid,
+                ADMIN_PERMISSION,
+                CANONICAL_ADMIN_PERMISSION,
+                &contexts,
+            ) == stonyperms_core::Tri::True
         {
             check.permission_result = true;
             let _ = event.set(check);
             return;
         }
-        let resolved = resolve_event_permission(&check.permission, |node| {
+        // The adapter's own admin/write nodes resolve under both spellings, so a hub
+        // grant of `stonyperms.write` satisfies a `stonyperms-pumpkin:write` query
+        // (and vice versa) instead of splitting grants by backend.
+        let resolved = if let Some((pumpkin_node, canonical_node)) = alias_pair(&check.permission) {
             self.runtime
-                .check_cached(uuid, node, &contexts)
-                .value
+                .check_aliased(uuid, pumpkin_node, canonical_node, &contexts)
                 .as_bool()
-        });
+        } else {
+            resolve_event_permission(&check.permission, |node| {
+                self.runtime
+                    .check_cached(uuid, node, &contexts)
+                    .value
+                    .as_bool()
+            })
+        };
         // `undefined` leaves Pumpkin's own default in place rather than guessing a value.
         if let Some(value) = resolved {
             check.permission_result = value;
@@ -96,6 +106,24 @@ pub(crate) fn vanilla_command_fallback(permission: &str) -> Option<String> {
         other => other,
     };
     Some(format!("minecraft.command.{mapped}"))
+}
+
+/// Returns the `(pumpkin, canonical)` spelling pair for the adapter's own
+/// admin/write nodes, or `None` for every other permission.
+///
+/// Pumpkin registration forces the colon spelling, but hubs grant the canonical
+/// dot spelling; resolving both spellings together keeps one grant working on
+/// every backend.
+fn alias_pair(permission: &str) -> Option<(&'static str, &'static str)> {
+    match permission {
+        ADMIN_PERMISSION | CANONICAL_ADMIN_PERMISSION => {
+            Some((ADMIN_PERMISSION, CANONICAL_ADMIN_PERMISSION))
+        }
+        WRITE_PERMISSION | CANONICAL_WRITE_PERMISSION => {
+            Some((WRITE_PERMISSION, CANONICAL_WRITE_PERMISSION))
+        }
+        _ => None,
+    }
 }
 
 /// Evaluates `permission` first, falling back to `minecraft.command.<name>` only when an
@@ -274,7 +302,7 @@ fn uuid_of_id(id: pumpkin_plugin_api::uuid::Uuid) -> uuid::Uuid {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_event_permission, vanilla_command_fallback};
+    use super::{alias_pair, resolve_event_permission, vanilla_command_fallback};
     use std::collections::BTreeMap;
     use stonyperms_core::local::{DataBundle, EngineConfig, Group, LocalEngine, Node, User};
     use uuid::Uuid;
@@ -306,6 +334,28 @@ mod tests {
                 .value
                 .as_bool()
         })
+    }
+
+    #[test]
+    fn alias_pairs_cover_both_admin_and_write_spellings() {
+        assert_eq!(
+            alias_pair("stonyperms-pumpkin:admin"),
+            Some(("stonyperms-pumpkin:admin", "stonyperms.admin"))
+        );
+        assert_eq!(
+            alias_pair("stonyperms.admin"),
+            Some(("stonyperms-pumpkin:admin", "stonyperms.admin"))
+        );
+        assert_eq!(
+            alias_pair("stonyperms-pumpkin:write"),
+            Some(("stonyperms-pumpkin:write", "stonyperms.write"))
+        );
+        assert_eq!(
+            alias_pair("stonyperms.write"),
+            Some(("stonyperms-pumpkin:write", "stonyperms.write"))
+        );
+        assert_eq!(alias_pair("stonyperms.info"), None);
+        assert_eq!(alias_pair("minecraft:command.gamemode"), None);
     }
 
     #[test]

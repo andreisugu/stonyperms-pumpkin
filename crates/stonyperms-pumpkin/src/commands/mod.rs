@@ -303,18 +303,25 @@ impl Ctx<'_> {
             }
             let contexts = self.runtime.contexts_for(&player);
             let uuid = crate::runtime::uuid_of(&player);
-            let write = self
-                .runtime
-                .check_cached(uuid, crate::WRITE_PERMISSION, &contexts);
-            let admin = self
-                .runtime
-                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
+            let write = self.runtime.check_aliased(
+                uuid,
+                crate::WRITE_PERMISSION,
+                crate::CANONICAL_WRITE_PERMISSION,
+                &contexts,
+            );
+            let admin = self.runtime.check_aliased(
+                uuid,
+                crate::ADMIN_PERMISSION,
+                crate::CANONICAL_ADMIN_PERMISSION,
+                &contexts,
+            );
             let required = self.runtime.config().bridge.require_write_node;
-            if !write_allowed(write.value, admin.value, required) {
+            if !write_allowed(write, admin, required) {
                 self.send(format_args!(
-                    "{}You do not have permission (requires {}).",
+                    "{}You do not have permission (requires {} or {}).",
                     format::ERROR,
-                    crate::WRITE_PERMISSION
+                    crate::WRITE_PERMISSION,
+                    crate::CANONICAL_WRITE_PERMISSION
                 ));
                 return false;
             }
@@ -334,14 +341,18 @@ impl Ctx<'_> {
             }
             let contexts = self.runtime.contexts_for(&player);
             let uuid = crate::runtime::uuid_of(&player);
-            let admin = self
-                .runtime
-                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
-            if !admin_allowed(admin.value) {
+            let admin = self.runtime.check_aliased(
+                uuid,
+                crate::ADMIN_PERMISSION,
+                crate::CANONICAL_ADMIN_PERMISSION,
+                &contexts,
+            );
+            if !admin_allowed(admin) {
                 self.send(format_args!(
-                    "{}You do not have permission (requires {}).",
+                    "{}You do not have permission (requires {} or {}).",
                     format::ERROR,
-                    crate::ADMIN_PERMISSION
+                    crate::ADMIN_PERMISSION,
+                    crate::CANONICAL_ADMIN_PERMISSION
                 ));
                 return false;
             }
@@ -352,8 +363,9 @@ impl Ctx<'_> {
     /// Returns false after telling an unprivileged player that read/diagnostic access is required.
     ///
     /// Console and operators pass as break-glass. Non-operator players must hold either
-    /// `stonyperms-pumpkin:admin` or `stonyperms-pumpkin:write` so unprivileged players cannot
-    /// read/stop/clear/paste the global verbose stream or enumerate server permissions.
+    /// admin node spelling (`stonyperms.admin` / `stonyperms-pumpkin:admin`, likewise for
+    /// write) so unprivileged players cannot read/stop/clear/paste the global verbose
+    /// stream or enumerate server permissions.
     pub(crate) fn allow_read(&self) -> bool {
         let name = self.sender.get_name();
         if let Some(player) = self.online_player(&name) {
@@ -362,18 +374,24 @@ impl Ctx<'_> {
             }
             let contexts = self.runtime.contexts_for(&player);
             let uuid = crate::runtime::uuid_of(&player);
-            let write = self
-                .runtime
-                .check_cached(uuid, crate::WRITE_PERMISSION, &contexts);
-            let admin = self
-                .runtime
-                .check_cached(uuid, crate::ADMIN_PERMISSION, &contexts);
-            if !read_allowed(write.value, admin.value) {
+            let write = self.runtime.check_aliased(
+                uuid,
+                crate::WRITE_PERMISSION,
+                crate::CANONICAL_WRITE_PERMISSION,
+                &contexts,
+            );
+            let admin = self.runtime.check_aliased(
+                uuid,
+                crate::ADMIN_PERMISSION,
+                crate::CANONICAL_ADMIN_PERMISSION,
+                &contexts,
+            );
+            if !read_allowed(write, admin) {
                 self.send(format_args!(
                     "{}You do not have permission (requires {} or {}).",
                     format::ERROR,
-                    crate::WRITE_PERMISSION,
-                    crate::ADMIN_PERMISSION
+                    crate::CANONICAL_WRITE_PERMISSION,
+                    crate::CANONICAL_ADMIN_PERMISSION
                 ));
                 return false;
             }
@@ -425,7 +443,7 @@ fn admin_allowed(admin: Tri) -> bool {
 /// Decides whether a non-operator player has read/diagnostic access.
 ///
 /// Operators and console are handled before this check; non-operator players must hold either
-/// `stonyperms-pumpkin:admin` or `stonyperms-pumpkin:write`.
+/// admin spelling (`stonyperms.admin` / `stonyperms-pumpkin:admin`, likewise for write).
 fn read_allowed(write: Tri, admin: Tri) -> bool {
     admin == Tri::True || write == Tri::True
 }
