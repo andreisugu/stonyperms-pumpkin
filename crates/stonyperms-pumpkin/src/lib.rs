@@ -37,6 +37,13 @@ use crate::runtime::Runtime;
 const ADMIN_PERMISSION: &str = "stonyperms-pumpkin:admin";
 /// Node that can veto one sender's writes while the write tier stays on.
 pub(crate) const WRITE_PERMISSION: &str = "stonyperms-pumpkin:write";
+/// Canonical dot-style admin node honored alongside [`ADMIN_PERMISSION`], so a
+/// hub grant of `stonyperms.admin` works on Pumpkin backends too. The colon
+/// spelling is forced by Pumpkin's plugin-namespace rule for registered nodes;
+/// evaluation accepts either spelling (see `Runtime::check_aliased`).
+pub(crate) const CANONICAL_ADMIN_PERMISSION: &str = "stonyperms.admin";
+/// Canonical dot-style write node honored alongside [`WRITE_PERMISSION`].
+pub(crate) const CANONICAL_WRITE_PERMISSION: &str = "stonyperms.write";
 /// Names the command tree answers to in both standalone and bridge modes.
 /// Gate uses `/spg` and Velocity uses `/spv`, so game servers always own `/stonyperms` and `/sp`.
 const COMMAND_NAMES: [&str; 2] = ["stonyperms", "sp"];

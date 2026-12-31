@@ -662,6 +662,28 @@ impl Runtime {
         decision
     }
 
+    /// Resolves a permission under both of its spellings — the Pumpkin-colon
+    /// node and the canonical dot node — and merges the outcomes.
+    ///
+    /// Pumpkin registration forces the colon spelling (`stonyperms-pumpkin:write`)
+    /// for the adapter's own nodes, but hubs and the Java siblings grant the
+    /// canonical `stonyperms.write`. Accepting either spelling keeps one hub
+    /// grant working on every backend instead of splitting admin grants by
+    /// platform. Either spelling granting wins; an explicit deny in one
+    /// spelling only denies when the other does not grant.
+    pub fn check_aliased(
+        &self,
+        uuid: Uuid,
+        pumpkin_node: &str,
+        canonical_node: &str,
+        contexts: &BTreeMap<String, String>,
+    ) -> Tri {
+        merge_alias_tri(
+            self.check_cached(uuid, pumpkin_node, contexts).value,
+            self.check_cached(uuid, canonical_node, contexts).value,
+        )
+    }
+
     /// Returns the cache entry a permission check is allowed to answer from.
     ///
     /// Fresh, or stale inside the grace window when `bridge.use_stale_on_error` is set; anything
@@ -2810,6 +2832,18 @@ fn decision_for(
     stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts)
 }
 
+/// Merges the outcomes of the two spellings of one aliased node: a grant in
+/// either spelling wins, an explicit deny stands only when neither grants.
+pub(crate) fn merge_alias_tri(a: Tri, b: Tri) -> Tri {
+    if a == Tri::True || b == Tri::True {
+        Tri::True
+    } else if a == Tri::False || b == Tri::False {
+        Tri::False
+    } else {
+        Tri::Undefined
+    }
+}
+
 /// Validates a `POST /v1/pastes` response and returns the relay-assigned paste ID.
 fn parse_paste_upload_response(status: u16, body: &[u8]) -> stonyperms_core::Result<String> {
     if (300..400).contains(&status) {
@@ -3038,6 +3072,24 @@ mod tests {
         let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
         assert_eq!(decision.value, Tri::Undefined);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn alias_spellings_merge_with_grant_winning() {
+        // Either spelling granting wins, whichever side it is on.
+        assert_eq!(merge_alias_tri(Tri::True, Tri::Undefined), Tri::True);
+        assert_eq!(merge_alias_tri(Tri::Undefined, Tri::True), Tri::True);
+        assert_eq!(merge_alias_tri(Tri::True, Tri::False), Tri::True);
+        assert_eq!(merge_alias_tri(Tri::False, Tri::True), Tri::True);
+        // Without a grant, an explicit deny in either spelling denies.
+        assert_eq!(merge_alias_tri(Tri::False, Tri::Undefined), Tri::False);
+        assert_eq!(merge_alias_tri(Tri::Undefined, Tri::False), Tri::False);
+        assert_eq!(merge_alias_tri(Tri::False, Tri::False), Tri::False);
+        // Neither spelling decided stays undefined (host default applies).
+        assert_eq!(
+            merge_alias_tri(Tri::Undefined, Tri::Undefined),
+            Tri::Undefined
+        );
     }
 
     #[test]

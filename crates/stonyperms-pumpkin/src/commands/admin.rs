@@ -12,7 +12,12 @@ use super::args;
 use super::{Ctx, format, records};
 
 /// Nodes this adapter answers, offered to StonyPermsWeb as editor vocabulary.
-const PLUGIN_PERMISSIONS: [&str; 1] = ["stonyperms-pumpkin:admin"];
+const PLUGIN_PERMISSIONS: [&str; 4] = [
+    "stonyperms-pumpkin:admin",
+    "stonyperms-pumpkin:write",
+    "stonyperms.admin",
+    "stonyperms.write",
+];
 
 /// Command prefix used in help text and click commands, matching the crate's usage lines.
 const BASE: &str = "stonyperms";
