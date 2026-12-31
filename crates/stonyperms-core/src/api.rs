@@ -1556,32 +1556,53 @@ impl StonyPermsClient {
         if_none_match: Option<&str>,
         idempotency_key: Option<&str>,
     ) -> Result<HttpResponse> {
-        let mut request = base_request(&self.config, method, path, write)?;
-        if body.is_some() {
-            request
-                .headers
-                .insert("content-type".to_owned(), "application/json".to_owned());
+        // Token rotation: try each resolved tier token in order; only a 401
+        // (the hub rejected the credential before handling) advances to the
+        // next one, so replaying the request is safe for every method. The
+        // last token's response is returned as-is when none is accepted.
+        let tokens = self.config.api.tokens(write);
+        if tokens.is_empty() {
+            // Surface the same errors `base_request` would have raised.
+            return Err(match base_request(&self.config, method, path, write) {
+                Err(error) => error,
+                Ok(_) => Error::Config("missing StonyPerms token".to_owned()),
+            });
         }
-        if let Some(actor) = actor.filter(|actor| !actor.trim().is_empty()) {
-            request
-                .headers
-                .insert("x-stonyperms-actor".to_owned(), actor.trim().to_owned());
-        }
-        if let Some(etag) = if_none_match.filter(|etag| !etag.trim().is_empty()) {
-            request
-                .headers
-                .insert("if-none-match".to_owned(), etag.to_owned());
-        }
-        if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
-            request
-                .headers
-                .insert("idempotency-key".to_owned(), key.trim().to_owned());
-        }
-        request.body = body
+        let body_bytes = body
             .map(|value| serde_json::to_vec(&value))
             .transpose()
             .map_err(|error| Error::Decode(error.to_string()))?;
-        self.transport.send(request).await
+        let token_count = tokens.len();
+        for (index, token) in tokens.iter().enumerate() {
+            let mut request = base_request_with_token(&self.config, method.clone(), path, token)?;
+            if body_bytes.is_some() {
+                request
+                    .headers
+                    .insert("content-type".to_owned(), "application/json".to_owned());
+            }
+            if let Some(actor) = actor.filter(|actor| !actor.trim().is_empty()) {
+                request
+                    .headers
+                    .insert("x-stonyperms-actor".to_owned(), actor.trim().to_owned());
+            }
+            if let Some(etag) = if_none_match.filter(|etag| !etag.trim().is_empty()) {
+                request
+                    .headers
+                    .insert("if-none-match".to_owned(), etag.to_owned());
+            }
+            if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
+                request
+                    .headers
+                    .insert("idempotency-key".to_owned(), key.trim().to_owned());
+            }
+            request.body = body_bytes.clone();
+            let response = self.transport.send(request).await?;
+            if response.status == 401 && index + 1 < token_count {
+                continue;
+            }
+            return Ok(response);
+        }
+        Err(Error::Config("missing StonyPerms token".to_owned()))
     }
 }
 
@@ -1661,20 +1682,26 @@ impl TempModifier {
     }
 }
 
-/// Builds a request for `path`, adding the tier token and the default headers.
+/// Builds a request for `path`, adding the tier's first token and the default headers.
 fn base_request(config: &Config, method: Method, path: &str, write: bool) -> Result<HttpRequest> {
-    let token = if write {
-        config.api.write_token.trim()
-    } else {
-        config.api.token.trim()
-    };
-    if token.is_empty() {
+    let tokens = config.api.tokens(write);
+    let Some(token) = tokens.first() else {
         return Err(if write {
             Error::WriteDisabled
         } else {
             Error::Config("missing StonyPerms read token".to_owned())
         });
-    }
+    };
+    base_request_with_token(config, method, path, token)
+}
+
+/// Builds a request for `path` with an explicit bearer token.
+fn base_request_with_token(
+    config: &Config,
+    method: Method,
+    path: &str,
+    token: &str,
+) -> Result<HttpRequest> {
     let mut headers = BTreeMap::new();
     headers.insert("authorization".to_owned(), format!("Bearer {token}"));
     headers.insert("accept".to_owned(), "application/json".to_owned());

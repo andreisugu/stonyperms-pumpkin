@@ -32,10 +32,10 @@ Behaviour worth knowing before reading the tables:
 | :--- | :--- | :--- | :--- |
 | `base_url` | string | `"http://127.0.0.1:8737"` | Gate API root. Must start with `http://` or `https://`. A trailing `/` is stripped. |
 | `token` | string | `""` | Inline read-tier bearer token. Lowest precedence (after env and `token_file`), lowest hygiene. |
-| `token_file` | string | `""` | Path to a single-line read-token file. Relative paths resolve against the config file's directory. Trailing whitespace/CRLF is trimmed. |
+| `token_file` | string | `""` | Path to a read-token rotation file (one token per line, comments/blanks skipped, at most 4 like Gate). Relative paths resolve against the config file's directory. On `401` the client retries with the next token. |
 | `write_enabled` | bool | `false` | Bridge mode only: unlocks the write tier in the API client. Requires a distinct write token; every mutating `/stonyperms` subcommand needs it. Standalone mode ignores this key and writes directly to the local store. |
 | `write_token` | string | `""` | Inline write-tier token. Must differ from the read token. |
-| `write_token_file` | string | `""` | Path to a single-line write-token file, resolved like `token_file`. |
+| `write_token_file` | string | `""` | Path to a write-token rotation file, resolved like `token_file`. |
 | `connect_timeout_ms` | integer | `1500` | TCP/TLS connect timeout. Values below `250` are clamped to `250` by the transport. |
 | `request_timeout_ms` | integer | `2500` | First-byte and between-bytes timeout for a request. Values below `250` are clamped to `250`. |
 | `sse_enabled` | bool | `false` | Read `GET /v1/events` once per `sse_poll_seconds` and refresh as soon as Gate's revision moves, instead of waiting for `refresh_seconds`. Off by default: the periodic refresh stays the whole story unless this is set. See [parity.md](parity.md) gap 1 for what was measured. |

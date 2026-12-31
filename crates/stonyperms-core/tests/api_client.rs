@@ -163,6 +163,54 @@ fn write_client(settings: Config, transport: Arc<MockTransport>) -> StonyPermsCl
     StonyPermsClient::new(transport, settings)
 }
 
+fn rotation_client(responses: Vec<HttpResponse>) -> (Arc<MockTransport>, StonyPermsClient) {
+    let transport = MockTransport::new(responses);
+    let mut settings = config();
+    settings.api.read_tokens = vec![
+        READ_TOKEN.to_owned(),
+        "second-token-0123456789abcdef".to_owned(),
+    ];
+    (
+        transport.clone(),
+        StonyPermsClient::new(transport, settings),
+    )
+}
+
+#[test]
+fn rotation_retries_next_token_on_401() {
+    let (transport, client) = rotation_client(vec![
+        response(401, r#"{"error":"unauthorized"}"#),
+        response(200, &snapshot_body(9)),
+    ]);
+
+    let fetch = block_on(client.snapshot(UUID.parse().expect("uuid"), &BTreeMap::new(), None))
+        .expect("snapshot should succeed on the rotated token");
+    assert!(matches!(fetch, SnapshotFetch::Modified { .. }));
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2, "expected one retry: {requests:?}");
+    assert_eq!(
+        requests[0].headers.get("authorization"),
+        Some(&format!("Bearer {READ_TOKEN}"))
+    );
+    assert_eq!(
+        requests[1].headers.get("authorization"),
+        Some(&"Bearer second-token-0123456789abcdef".to_owned())
+    );
+}
+
+#[test]
+fn rotation_exhausts_tokens_before_failing() {
+    let (transport, client) = rotation_client(vec![
+        response(401, r#"{"error":"unauthorized"}"#),
+        response(401, r#"{"error":"unauthorized"}"#),
+    ]);
+
+    let result = block_on(client.snapshot(UUID.parse().expect("uuid"), &BTreeMap::new(), None));
+    assert!(result.is_err(), "expected failure after exhausting tokens");
+    assert_eq!(transport.requests().len(), 2);
+}
+
 #[test]
 fn snapshot_sends_read_token_and_accept_header() {
     let (transport, client) = client(vec![response_with(
