@@ -1460,12 +1460,22 @@ impl Runtime {
 
     /// Refreshes the display name of one online player when `chat.display` is enabled.
     pub fn update_display_name(&self, player: &Player) {
+        let contexts = self.contexts_for(player);
+        self.update_display_name_with_contexts(player, &contexts);
+    }
+
+    /// Refreshes a display name using an explicit context set, for events whose
+    /// destination world or gamemode is not yet visible on the player handle.
+    pub fn update_display_name_with_contexts(
+        &self,
+        player: &Player,
+        contexts: &BTreeMap<String, String>,
+    ) {
         let config = self.config();
         if !config.chat.display {
             return;
         }
-        let contexts = self.contexts_for(player);
-        let Some((prefix, suffix)) = self.cached_affixes(uuid_of(player), &contexts) else {
+        let Some((prefix, suffix)) = self.cached_affixes(uuid_of(player), contexts) else {
             return;
         };
         let name = player.get_name();

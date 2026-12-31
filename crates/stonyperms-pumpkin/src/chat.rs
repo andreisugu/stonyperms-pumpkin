@@ -64,6 +64,7 @@ fn substitute(template: &str, prefix: &str, name: &str, suffix: &str) -> String 
 /// `{prefix}`, `{name}`, `{suffix}`, and `{displayname}` substituted in one pass (leaving `&`
 /// legacy color codes ready for `TextComponent::from_legacy_string_with_code`). Untrusted player
 /// text is kept separate so players can never inject formatting codes or placeholder tokens.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn split_chat_parts(
     config: &Config,
@@ -77,6 +78,56 @@ pub(crate) fn split_chat_parts(
         substitute(raw_before, prefix, name, suffix),
         substitute(raw_after, prefix, name, suffix),
     )
+}
+
+/// One trusted formatting segment or one plain-text player-message insertion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChatSegment {
+    /// Trusted template/prefix/name/suffix text, rendered with legacy codes.
+    Trusted(String),
+    /// Untrusted player text, rendered without legacy-code expansion.
+    Message(String),
+}
+
+/// Splits a chat template into renderable segments, expanding every `{message}`
+/// occurrence while keeping player text separate from trusted formatting.
+#[must_use]
+pub(crate) fn chat_message_segments(
+    config: &Config,
+    prefix: &str,
+    name: &str,
+    suffix: &str,
+    message: &str,
+) -> Vec<ChatSegment> {
+    let template = chat_template(config);
+    let mut segments = Vec::new();
+    for (index, chunk) in template.split(MESSAGE).enumerate() {
+        if index > 0 {
+            segments.push(ChatSegment::Message(message.to_owned()));
+        }
+        let rendered = substitute(chunk, prefix, name, suffix);
+        if !rendered.is_empty() {
+            segments.push(ChatSegment::Trusted(rendered));
+        }
+    }
+    segments
+}
+
+/// Renders chat segments into a fresh host component for one recipient.
+#[must_use]
+pub(crate) fn render_chat_message(segments: &[ChatSegment]) -> pumpkin_plugin_api::TextComponent {
+    use pumpkin_plugin_api::TextComponent;
+
+    let mut root = TextComponent::text("");
+    for segment in segments {
+        root = match segment {
+            ChatSegment::Trusted(text) => {
+                root.add_child(TextComponent::from_legacy_string_with_code(text, '&'))
+            }
+            ChatSegment::Message(text) => root.add_child(TextComponent::text(text)),
+        };
+    }
+    root
 }
 
 /// Renders a chat line with legacy `&` codes translated ONLY in trusted format/prefix/suffix
@@ -258,6 +309,20 @@ mod tests {
             format_line(&config, "{message}", "Notch", "", "hi"),
             "{message}Notchhi"
         );
+    }
+
+    #[test]
+    fn component_format_expands_every_message_placeholder_as_plain_text() {
+        let mut config = config();
+        config.chat.format = "{prefix}{name}: {message} / {message}".to_owned();
+        let actual = chat_message_segments(&config, "&6[VIP] ", "Notch", "", "hello &cworld");
+        let expected = vec![
+            ChatSegment::Trusted("&6[VIP] Notch: ".to_owned()),
+            ChatSegment::Message("hello &cworld".to_owned()),
+            ChatSegment::Trusted(" / ".to_owned()),
+            ChatSegment::Message("hello &cworld".to_owned()),
+        ];
+        assert_eq!(actual, expected);
     }
 
     #[test]
