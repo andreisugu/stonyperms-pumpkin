@@ -53,7 +53,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Mid-session command-tree resync (`0x11`) | `reload-commands-for-everyone` after a refresh stores a new or changed snapshot (join/world refresh and periodic/SSE batch refresh), after a snapshot becomes usable again, and after a failed refresh, so root literals filtered from the spawn-time `CCommands` packet reappear without reconnecting | Paper/Folia `player.updateCommands()` and Fabric/NeoForge `sendCommands(player)` on snapshot change and on unavailable apply; Velocity and Gate re-evaluate per keystroke and need no resync call | **Yes** — Pumpkin evaluates root requirements while building the one-shot spawn packet, before the delayed join refresh lands; without the resend a fail-closed miss hides permitted roots (e.g. `/sws`) for the whole session |
 | `/stonyperms` command tree | `status`, `info`, `health`, `help`, `refresh`, `check`, `reload`, `reloadconfig`, `sync`, `log`, `search`, `editor`, `tree`, `applyedits`, and the `user`/`group`/`track` trees | Same list minus `health` | **Yes** |
 | `/sp` command | Registers `/stonyperms` and `/sp` in both standalone and bridge modes | Paper, Fabric, NeoForge, and Pumpkin register `/stonyperms` and `/sp` in both modes; Gate uses `/spg`/`/stonypermsgate` and Velocity uses `/spv`/`/stonypermsvelocity` | **Yes** |
-| Admin permission | `stonyperms-pumpkin:admin`, the only node accepted, default operator level 3. The legacy bridge-era node (`stonyperms.bridge.admin`) is no longer honoured | `stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value | **Yes** |
+| Admin permission | `stonyperms.admin` or `stonyperms-pumpkin:admin`, default operator level 3; either spelling is honored. The legacy bridge-era node (`stonyperms.bridge.admin`) is not honoured | `stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value | **Yes** |
 | Operator break-glass | `bridge.apply_to_ops` for levels 3-4; operators also pass admin/write commands | `apply-to-ops` | **Yes** |
 | Write tier | Full; bridge uses `api.write_enabled` plus a distinct write token, standalone uses `standalone.write_enabled`; the write or admin node is required by default (operators pass), honored under either spelling (`stonyperms.write` or `stonyperms-pumpkin:write`, likewise admin) | `stonyperms.write` plus `write.enabled` | **Yes** — non-operator players must hold the write or admin node, as in both siblings, where admin implies write and operators bypass (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three. Standalone can be made read-only with `standalone.write_enabled = false` |
 | Standalone JSON storage | `mode = "standalone"`, canonical layout, full command surface | Full JSON engine | **Yes** |
@@ -171,9 +171,10 @@ implemented here | **N/A** no equivalent on Pumpkin.
   `BridgeService.resolve` case for case, including the `bridge:unavailable` label.
 - **Credential model**: same precedence rules, same environment variable names,
   same distinct-write-token requirement.
-- **Command contract**: `/stonyperms` is always registered; `/sp` is registered as an alias
-  in standalone mode (and left to Gate in bridge mode), and the admin
-  node is `stonyperms-pumpkin:admin`.
+- **Command contract**: `/stonyperms` and `/sp` are registered in both modes. Admin and write
+  nodes are honored in canonical dot and Pumpkin colon spellings, and
+  Gate's fine-grained command nodes (info/check/search/sync/log/etc.)
+  are honored for their corresponding commands.
 
 ## Verifying parity yourself
 

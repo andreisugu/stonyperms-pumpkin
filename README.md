@@ -210,7 +210,8 @@ decrypts short `p1_` codes locally, or applies portable `sp1_`/`sp2_` codes and
 `imports/<name>.spedit` files offline. If the relay is disabled or unreachable, links
 automatically fall back to inline `#data=sp1_...` URLs (up to 64 KiB decompressed) with clickable
 `[Open Web Editor] [Copy URL]` buttons in-game. Run `/stonyperms reloadconfig` to hot-reload
-`standalone.web_base_url` and `standalone.web_paste_url` without restarting.
+web URLs, chat/display settings, IPC allowlists, and bridge failure/stale/OP policy without
+restarting; structural changes are reported as restart-required.
 
 The default layout is the canonical atomic JSON used by Gate and the Java bridge:
 
@@ -260,19 +261,21 @@ host. Run Gate with that backend and use `mode = "bridge"` instead.
 
 ## Commands
 
-Bridge mode registers `/stonyperms` only so Gate keeps `/sp`; standalone mode also
-answers `/sp` as an alias, matching Gate and Java standalone. The tree is gated on
-the `stonyperms-pumpkin:admin` node; operators at permission level 3 or 4 always pass
-as a break-glass fallback, and `stonyperms-pumpkin:admin` also implies write.
-Non-operator players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`
-for mutating subcommands:
+Both modes register `/stonyperms` and `/sp` (Gate uses `/spg`; Velocity uses `/spv`).
+The tree is visible when the sender holds any Gate-compatible StonyPerms command node;
+operators at permission level 3 or 4 always pass as a break-glass fallback. Admin and
+write nodes work in either spelling (`stonyperms.admin` / `stonyperms-pumpkin:admin`,
+likewise for write), and fine-grained nodes such as `stonyperms.info`, `stonyperms.check`,
+or `stonyperms.user` authorize their corresponding commands. Mutating routes also
+require the write tier to be enabled:
 
 ```text
 /stonyperms status | info | health | help              connection, revision, policy
 /stonyperms refresh [player]                           re-fetch evaluated snapshots
 /stonyperms check <player|uuid> <permission>           authoritative single check
-/stonyperms reload [remote] | sync | networksync       cache or Gate reload
-/stonyperms reloadconfig                               reload standalone storage + web_base_url / web_paste_url
+/stonyperms reload [remote]                            data/cache reload only (remote asks hub)
+/stonyperms reloadconfig                               apply safe config changes, then reload data
+/stonyperms sync | networksync                         authoritative store/hub reload + refresh
 /stonyperms search <query> [page]                      matching nodes and parents
 /stonyperms bulkupdate <scope> <update|delete> ...     mass edit, preview by default
 /stonyperms verbose [record|stop|paste|show]           why a node resolved the way it did

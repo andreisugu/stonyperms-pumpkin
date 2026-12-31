@@ -48,7 +48,8 @@ const INTERNAL: &[u8] = br#"{"v":1,"ok":false,"error":{"code":"internal","messag
 #[must_use]
 pub(crate) fn handle(runtime: &Runtime, sender: &str, body: &[u8]) -> Vec<u8> {
     let revision = runtime.status().revision;
-    let ipc = &runtime.config().ipc;
+    let config = runtime.config();
+    let ipc = &config.ipc;
     let outcome = if ipc.allows(sender) {
         respond(runtime, body)
     } else {

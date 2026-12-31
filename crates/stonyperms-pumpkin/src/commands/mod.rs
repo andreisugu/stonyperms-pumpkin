@@ -280,50 +280,6 @@ impl Ctx<'_> {
     }
 
     /// Returns false after telling the sender that the write tier is disabled.
-    ///
-    /// Every mutating route funnels through this, so a server with `write_enabled = false`, or a
-    /// write token below the API minimum, can never reach the API with an unchecked write.
-    pub(crate) fn allow_write(&self) -> bool {
-        if !self.write_tier_enabled() {
-            return false;
-        }
-        // Operators are break-glass writers, matching the admin-node fallback and both Java
-        // siblings' `isOp` checks. This happens before StonyPerms data so a missing or
-        // misconfigured snapshot cannot lock an operator out of writes.
-        let name = self.sender.get_name();
-        if let Some(player) = self.online_player(&name) {
-            if crate::runtime::is_operator(&player) {
-                return true;
-            }
-            let contexts = self.runtime.contexts_for(&player);
-            let uuid = crate::runtime::uuid_of(&player);
-            let write = self.runtime.check_aliased(
-                uuid,
-                crate::WRITE_PERMISSION,
-                crate::CANONICAL_WRITE_PERMISSION,
-                &contexts,
-            );
-            let admin = self.runtime.check_aliased(
-                uuid,
-                crate::ADMIN_PERMISSION,
-                crate::CANONICAL_ADMIN_PERMISSION,
-                &contexts,
-            );
-            let required = self.runtime.config().bridge.require_write_node;
-            if !write_allowed(write, admin, required) {
-                self.send(format_args!(
-                    "{}You do not have permission (requires {} or {}).",
-                    format::ERROR,
-                    crate::WRITE_PERMISSION,
-                    crate::CANONICAL_WRITE_PERMISSION
-                ));
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Returns false after telling the sender that the write tier is disabled.
     fn write_tier_enabled(&self) -> bool {
         if self.runtime.write_enabled() {
             return true;
@@ -342,6 +298,10 @@ impl Ctx<'_> {
     /// admin satisfies every node; `stonyperms.write` consults the aliased write
     /// node; other nodes resolve from the snapshot.
     pub(crate) fn allow_nodes(&self, nodes: &[&str]) -> bool {
+        self.allow_nodes_impl(nodes, false)
+    }
+
+    fn allow_nodes_impl(&self, nodes: &[&str], for_write: bool) -> bool {
         let name = self.sender.get_name();
         if let Some(player) = self.online_player(&name) {
             if crate::runtime::is_operator(&player) {
@@ -354,17 +314,24 @@ impl Ctx<'_> {
                 crate::ADMIN_PERMISSION,
                 crate::CANONICAL_ADMIN_PERMISSION,
                 &contexts,
-            ) == stonyperms_core::Tri::True;
+            );
             let write = self.runtime.check_aliased(
                 uuid,
                 crate::WRITE_PERMISSION,
                 crate::CANONICAL_WRITE_PERMISSION,
                 &contexts,
-            ) == stonyperms_core::Tri::True;
-            let granted = admin
+            );
+            let admin_granted = admin == stonyperms_core::Tri::True;
+            let write_granted = write_node_granted(
+                write,
+                admin,
+                self.runtime.config().bridge.require_write_node,
+                for_write,
+            );
+            let granted = admin_granted
                 || nodes.iter().any(|node| match *node {
-                    "stonyperms.write" => write,
-                    "stonyperms.admin" => admin,
+                    "stonyperms.write" => write_granted,
+                    "stonyperms.admin" => admin_granted,
                     other => {
                         self.runtime.check_cached(uuid, other, &contexts).value
                             == stonyperms_core::Tri::True
@@ -387,7 +354,18 @@ impl Ctx<'_> {
     /// Permission-node check for mutating routes: node/admin must pass and the
     /// write tier must be enabled.
     pub(crate) fn allow_write_nodes(&self, nodes: &[&str]) -> bool {
-        self.write_tier_enabled() && self.allow_nodes(nodes)
+        self.write_tier_enabled() && self.allow_nodes_impl(nodes, true)
+    }
+
+    /// Write-tier check for a user/group shared action, using that subtree's
+    /// Gate permission node or the generic write node.
+    pub(crate) fn allow_entity_write(&self, is_user: bool) -> bool {
+        let node = if is_user {
+            "stonyperms.user"
+        } else {
+            "stonyperms.group"
+        };
+        self.allow_write_nodes(&[node, "stonyperms.write"])
     }
 
     /// Looks up an online player by name.
@@ -424,6 +402,16 @@ pub(crate) fn chat_button_component(button: &format::ChatButton) -> TextComponen
         ));
     }
     component
+}
+
+/// Evaluates the generic write fallback without letting veto-only write mode
+/// widen read-only command access.
+fn write_node_granted(write: Tri, admin: Tri, required: bool, for_write: bool) -> bool {
+    if for_write {
+        write_allowed(write, admin, required)
+    } else {
+        write == Tri::True
+    }
 }
 
 /// Decides whether a player has write access from the resolved write/admin nodes.
@@ -1697,6 +1685,24 @@ mod tests {
         assert!(!write_allowed(Tri::False, Tri::Undefined, false));
         assert!(write_allowed(Tri::False, Tri::True, false));
     }
+    #[test]
+    fn veto_only_write_mode_does_not_widen_read_access() {
+        assert!(!write_node_granted(
+            Tri::Undefined,
+            Tri::Undefined,
+            false,
+            false
+        ));
+        assert!(write_node_granted(
+            Tri::Undefined,
+            Tri::Undefined,
+            false,
+            true
+        ));
+        assert!(!write_node_granted(Tri::False, Tri::Undefined, false, true));
+        assert!(write_node_granted(Tri::True, Tri::Undefined, true, false));
+    }
+
     #[test]
     fn both_modes_claim_stonyperms_and_sp_aliases() {
         assert_eq!(command_names(true), vec!["stonyperms", "sp"]);

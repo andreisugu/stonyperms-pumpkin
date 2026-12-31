@@ -318,7 +318,7 @@ evidence = [
 [[claims]]
 id = "admin-permission"
 capability = "Admin permission"
-pumpkin = "`stonyperms-pumpkin:admin`, the only node accepted, default operator level 3. The legacy bridge-era node (`stonyperms.bridge.admin`) is no longer honoured"
+pumpkin = "`stonyperms.admin` or `stonyperms-pumpkin:admin`, default operator level 3; either spelling is honored. The legacy bridge-era node (`stonyperms.bridge.admin`) is not honoured"
 siblings = "`stonyperms.admin`, default op — the same node in Gate (`command/command.go:34`) and in the Java adapter (`plugin.yml:14`). Neither has ever accepted a `stonyperms-pumpkin:*` node; this cell previously repeated this adapter's own value"
 status = "parity"
 assessment = "Yes"
@@ -877,9 +877,10 @@ evidence = [
 id = "command-contract"
 label = "Command contract"
 body = '''
-`/stonyperms` is always registered; `/sp` is registered as an alias
-in standalone mode (and left to Gate in bridge mode), and the admin
-node is `stonyperms-pumpkin:admin`.
+`/stonyperms` and `/sp` are registered in both modes. Admin and write
+nodes are honored in canonical dot and Pumpkin colon spellings, and
+Gate's fine-grained command nodes (info/check/search/sync/log/etc.)
+are honored for their corresponding commands.
 '''
 evidence = [
     "file:crates/stonyperms-pumpkin/src/lib.rs",
