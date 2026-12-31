@@ -523,9 +523,6 @@ sse_poll_seconds = 5
 enabled = true
 format = "{prefix}{name}{suffix}&r&7: &f{message}"
 
-[display]
-enabled = true
-
 [ipc]
 # Plugin ids allowed to query the read-only IPC surface (empty denies all callers).
 allowed_plugins = []
@@ -726,6 +723,22 @@ impl Config {
         self.api.base_url = self.api.base_url.trim().trim_end_matches('/').to_owned();
         if self.server_name.trim().is_empty() {
             return Err(Error::Config("server_name must not be empty".to_owned()));
+        }
+        let static_contexts = self
+            .chat
+            .contexts
+            .keys()
+            .filter(|key| {
+                !matches!(
+                    key.as_str(),
+                    "server" | "world" | "dimension-type" | "gamemode"
+                )
+            })
+            .count();
+        if static_contexts > 12 {
+            return Err(Error::Config(format!(
+                "chat.contexts accepts at most 12 distinct non-built-in keys (found {static_contexts}); the Gate context budget is 16 entries including server, world, dimension-type, and gamemode"
+            )));
         }
         if self.mode == Mode::Bridge {
             validate_base_url(&self.api.base_url)?;
@@ -1054,6 +1067,52 @@ fn env_secret(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_context_budget_preserves_four_builtin_entries() {
+        let mut config = Config::with_defaults();
+        for index in 0..12 {
+            config
+                .chat
+                .contexts
+                .insert(format!("custom{index}"), "value".to_owned());
+        }
+        for builtin in ["server", "world", "dimension-type", "gamemode"] {
+            config
+                .chat
+                .contexts
+                .insert(builtin.to_owned(), "builtin".to_owned());
+        }
+        assert!(config.validate().is_ok());
+
+        config
+            .chat
+            .contexts
+            .insert("custom12".to_owned(), "value".to_owned());
+        let result = config.validate();
+        assert!(
+            result.is_err(),
+            "13 static keys plus four built-ins exceeds 16"
+        );
+        let Err(error) = result else {
+            return;
+        };
+        assert!(error.to_string().contains("12"), "{error}");
+    }
+
+    #[test]
+    fn generated_template_does_not_override_chat_display_precedence() {
+        let parsed = toml::from_str::<Config>(DEFAULT_CONFIG_TEMPLATE);
+        assert!(parsed.is_ok());
+        let Ok(parsed) = parsed else {
+            return;
+        };
+        assert!(parsed.chat.display, "chat/display defaults remain enabled");
+        assert!(
+            parsed.display.enabled.is_none(),
+            "the generated file must not override an explicit chat.display edit"
+        );
+    }
 
     #[test]
     fn the_event_poll_is_opt_in_with_a_floored_interval() {

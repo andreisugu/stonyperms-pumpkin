@@ -175,8 +175,8 @@ Tests for it run on the host: `cargo test --workspace --features sqlite`.
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `enabled` | bool | `true` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
-| `format` | string | `"{prefix}{name}{suffix}&r&7: &f{message}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
-| `display` | bool | `true` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
+| `format` | string | `"{prefix}{name}{suffix}&r&7: &f{message}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). Every `{message}` occurrence is expanded as plain player text. |
+| `display` | bool | `true` | Update the player display name from resolved prefixes and suffixes on join and refresh. An explicitly configured `[display].enabled` value overrides this key; the generated file omits that section so `chat.display` can be edited directly. |
 | `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to the built-in `server`, `world`, `dimension-type`, and `gamemode` contexts. |
 
 Per-player contexts are `server` (when configured), `world` (world name),
@@ -186,7 +186,10 @@ and NeoForge send. World-change and gamemode-change events refresh the player's
 snapshot under the new context set. `chat.contexts` is the only way to add
 context keys beyond those. Keys are normalised to lowercase and trimmed; blank keys or values are
 dropped. The Gate API bounds a context set to 16 entries, keys of 1-32
-characters (`a-z`, `0-9`, `_`, `-`), and values of at most 128 bytes.
+characters (`a-z`, `0-9`, `_`, `-`), and values of at most 128 bytes. Configuration
+loading therefore accepts at most **12 distinct non-built-in `chat.contexts` keys**;
+`server`, `world`, `dimension-type`, and `gamemode` do not count toward that allowance.
+Larger sets are rejected at startup instead of failing every player refresh.
 
 ## `[ipc]`
 

@@ -300,7 +300,8 @@ impl EventHandler<PlayerGamemodeChangeEvent> for PlayerGamemodeChange {
         if let Err(error) = self.runtime.refresh_uuid(uuid, &contexts).await {
             warn!(%error, "stonyperms gamemode-change refresh failed");
         }
-        self.runtime.update_display_name(&change.player);
+        self.runtime
+            .update_display_name_with_contexts(&change.player, &contexts);
     }
 }
 
@@ -329,11 +330,12 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         };
         let name = chat.player.get_name();
         let message = chat.message.clone();
-        let (before, after) = crate::chat::split_chat_parts(&config, &prefix, &name, &suffix);
+        let segments =
+            crate::chat::chat_message_segments(&config, &prefix, &name, &suffix, &message);
 
         // Cancel Pumpkin's default `<player> message` plain-text broadcast (which does not parse
         // legacy `§`/`&` codes and would duplicate the sender name) and send a styled
-        // TextComponent directly to recipients. Untrusted player text is appended via
+        // TextComponent directly to recipients. Every message placeholder is filled via
         // `TextComponent::text` so players cannot inject color codes.
         let recipients = std::mem::take(&mut chat.recipients);
         chat.cancelled = true;
@@ -345,15 +347,7 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
             recipients
         };
         for recipient in targets {
-            let mut line =
-                pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&before, '&')
-                    .add_child(pumpkin_plugin_api::TextComponent::text(&message));
-            if !after.is_empty() {
-                line = line.add_child(
-                    pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&after, '&'),
-                );
-            }
-            recipient.send_system_message(line, false);
+            recipient.send_system_message(crate::chat::render_chat_message(&segments), false);
         }
     }
 }
