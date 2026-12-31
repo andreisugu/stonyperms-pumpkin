@@ -329,7 +329,7 @@ impl EventHandler<PlayerChatEvent> for ChatFormat {
         };
         let name = chat.player.get_name();
         let message = chat.message.clone();
-        let (before, after) = crate::chat::split_chat_parts(config, &prefix, &name, &suffix);
+        let (before, after) = crate::chat::split_chat_parts(&config, &prefix, &name, &suffix);
 
         // Cancel Pumpkin's default `<player> message` plain-text broadcast (which does not parse
         // legacy `§`/`&` codes and would duplicate the sender name) and send a styled

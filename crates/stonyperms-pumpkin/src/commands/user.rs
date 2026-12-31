@@ -111,7 +111,7 @@ async fn info(context: &Ctx<'_>, target: &str) {
 }
 
 async fn track_move(context: &Ctx<'_>, target: &str, direction: &str, args: &ConsumedArgs) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.user", "stonyperms.write"]) {
         return;
     }
     let track = args::word(args, "track");
@@ -142,7 +142,7 @@ async fn track_move(context: &Ctx<'_>, target: &str, direction: &str, args: &Con
 }
 
 pub(crate) async fn clear(context: &Ctx<'_>, target: &str, scope: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.user", "stonyperms.write"]) {
         return;
     }
     let scope = if scope.trim().is_empty() {
@@ -276,7 +276,7 @@ fn validate_user_clone_target(
 }
 
 async fn clone_user(context: &Ctx<'_>, source: &str, dest: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.user", "stonyperms.write"]) {
         return;
     }
     let src = match context.runtime.user(source).await {

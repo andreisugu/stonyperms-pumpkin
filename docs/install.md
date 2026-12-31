@@ -193,28 +193,30 @@ web_paste_url = "https://stonyperms-paste.192015145.xyz"
   `[Open Web Editor] [Copy URL]` buttons (with matching labels for tree and verbose
   views); console senders receive the raw URL. Offline `sp1_`/`sp2_` codes and
   `imports/<name>.spedit` files (`/stonyperms applyedits file <name>`) always work.
-- **Hot-reloading URLs (`/stonyperms reloadconfig`):** Reloads standalone storage from
-  disk **and** hot-reloads `standalone.web_base_url` and `standalone.web_paste_url`
-  without restarting Pumpkin. Invalid URLs leave the active URLs untouched, and
-  changes to other config fields are reported as still requiring a plugin restart.
+- **Hot-reloading configuration (`/stonyperms reloadconfig`):** Re-reads `config.toml`
+  and applies web URLs, chat/display settings, IPC allowlists, and bridge
+  failure/stale/OP policy without restarting Pumpkin, then reloads permission data.
+  Invalid config leaves the active configuration untouched. Connection, credential,
+  storage, mode, actor, and scheduler changes are reported as restart-required.
 
 ## Administration access
 
-`/stonyperms` is gated on the `stonyperms-pumpkin:admin` node, which the component
-registers with a default of **operator level 3**.
+`/stonyperms` and `/sp` are registered in both modes (Gate uses `/spg` and Velocity
+uses `/spv`, so `/sp` always reaches Pumpkin cleanly). The command tree is available
+when the sender holds any Gate-compatible StonyPerms command node. Admin and write
+nodes are accepted in either spelling: `stonyperms.admin` / `stonyperms-pumpkin:admin`
+and `stonyperms.write` / `stonyperms-pumpkin:write`, with registered nodes defaulting
+to **operator level 3**. Fine-grained nodes such as `stonyperms.info`, `stonyperms.check`,
+`stonyperms.user`, and `stonyperms.group` authorize their corresponding commands.
 
-**Upgrading:** `stonyperms.bridge.admin` is no longer accepted. It was an alias for the
-admin node, it is gone, and nothing replaces it: an operator whose groups hold
-`stonyperms.bridge.admin` loses access to `/stonyperms` until `stonyperms-pumpkin:admin`
-is granted. Both standalone and bridge modes register `/stonyperms` and `/sp` (Gate uses
-`/spg` and Velocity uses `/spv`, matching LuckPerms' proxy alias separation so `/sp` always
-reaches Pumpkin cleanly).
+**Upgrading:** the retired `stonyperms.bridge.admin` node is not accepted; grant
+`stonyperms.admin` or `stonyperms-pumpkin:admin` instead.
 
-Players at permission level 3 or 4 pass the admin node and the write gate as a
-break-glass path even if StonyPerms data has no value for them; non-operator
-players need `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` to mutate.
-`bridge.apply_to_ops = false` skips StonyPerms enforcement for operators'
-ordinary permission checks, while the operator admin/write fallback remains.
+Players at permission level 3 or 4 pass command gates as a break-glass path even if
+StonyPerms data has no value for them. Non-operator players need the command's node,
+the matching subtree node, or write/admin; mutating routes also require the write tier
+to be enabled. `bridge.apply_to_ops = false` skips StonyPerms enforcement for operators'
+ordinary permission checks, while the operator command fallback remains.
 
 ## Troubleshooting
 

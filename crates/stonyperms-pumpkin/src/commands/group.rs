@@ -157,7 +157,11 @@ async fn members(context: &Ctx<'_>, name: &str) {
 }
 
 pub(crate) async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&[
+        "stonyperms.creategroup",
+        "stonyperms.group",
+        "stonyperms.write",
+    ]) {
         return;
     }
     let weight = if weight.trim().is_empty() {
@@ -183,7 +187,11 @@ pub(crate) async fn create(context: &Ctx<'_>, name: &str, weight: &str, display_
 }
 
 pub(crate) async fn delete(context: &Ctx<'_>, name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&[
+        "stonyperms.deletegroup",
+        "stonyperms.group",
+        "stonyperms.write",
+    ]) {
         return;
     }
     let actor = context.actor();
@@ -195,7 +203,7 @@ pub(crate) async fn delete(context: &Ctx<'_>, name: &str) {
 }
 
 async fn set_weight(context: &Ctx<'_>, name: &str, weight: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     let Ok(weight) = args::parse_i32(weight) else {
@@ -217,7 +225,7 @@ async fn set_weight(context: &Ctx<'_>, name: &str, weight: &str) {
 }
 
 async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     if display_name.trim().is_empty() {
@@ -443,7 +451,7 @@ fn validate_group_clone_names(source: &str, dest: &str) -> Result<String, String
 }
 
 async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     let dest = match validate_group_clone_names(name, new_name) {
@@ -476,7 +484,7 @@ async fn clone_group(context: &Ctx<'_>, name: &str, new_name: &str) {
 }
 
 async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     let dest = new_name.to_ascii_lowercase();
@@ -492,7 +500,7 @@ async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
 }
 
 pub(crate) async fn clear(context: &Ctx<'_>, name: &str, scope: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     let scope_norm = if scope.trim().is_empty() {

@@ -177,13 +177,15 @@ struct WebUrls {
     web_paste_url: String,
 }
 
-/// Summary of a standalone `/stonyperms reloadconfig` run.
+/// Summary of a `/stonyperms reloadconfig` run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ConfigReloadSummary {
     /// True when `standalone.web_base_url` changed and was hot-swapped.
     pub web_base_url_changed: bool,
     /// True when `standalone.web_paste_url` changed and was hot-swapped.
     pub web_paste_url_changed: bool,
+    /// Safe settings that changed and were applied without a restart.
+    pub applied_fields: Vec<&'static str>,
     /// Structural fields that changed on disk and still require a plugin restart.
     pub restart_required_fields: Vec<&'static str>,
 }
@@ -195,7 +197,10 @@ const MAX_OBSERVED_PERM_LEN: usize = 256;
 
 /// Shared adapter state.
 pub struct Runtime {
+    /// Startup configuration, retained as the structural baseline.
     config: Config,
+    /// Effective configuration with hot-reloaded safe settings applied.
+    active_config: RwLock<Config>,
     web_urls: RwLock<WebUrls>,
     data_folder: PathBuf,
     backend: Backend,
@@ -224,7 +229,7 @@ impl std::fmt::Debug for Runtime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Runtime")
-            .field("config", &self.config)
+            .field("config", &self.config())
             .field("data_folder", &self.data_folder)
             .field("mode", &self.mode_name())
             .finish_non_exhaustive()
@@ -288,6 +293,7 @@ impl Runtime {
             web_paste_url: config.standalone.web_paste_url.clone(),
         };
         Self {
+            active_config: RwLock::new(config.clone()),
             config,
             web_urls: RwLock::new(web_urls),
             data_folder,
@@ -320,6 +326,7 @@ impl Runtime {
             web_paste_url: config.standalone.web_paste_url.clone(),
         };
         Ok(Self {
+            active_config: RwLock::new(config.clone()),
             config,
             web_urls: RwLock::new(web_urls),
             data_folder,
@@ -402,8 +409,11 @@ impl Runtime {
 
     /// Returns the active configuration.
     #[must_use]
-    pub fn config(&self) -> &Config {
-        &self.config
+    pub fn config(&self) -> Config {
+        self.active_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Returns the active (possibly hot-reloaded) `standalone.web_base_url`.
@@ -426,22 +436,137 @@ impl Runtime {
             .clone()
     }
 
-    /// Re-reads `config.toml` in standalone mode and hot-swaps `web_base_url` and `web_paste_url`.
+    /// Re-reads `config.toml` and applies settings that are safe to change live.
     ///
-    /// Structural settings (mode, storage backend/path, default group, write toggles, chat/IPC)
-    /// are compared against the loaded startup config and reported so operators know when a
-    /// plugin restart is still required.
-    pub fn reload_standalone_config(&self) -> stonyperms_core::Result<ConfigReloadSummary> {
-        if !self.is_standalone() {
-            return Err(Error::Unsupported(
-                "hot config reload is only supported in standalone mode".to_owned(),
-            ));
-        }
+    /// Chat/display formatting, IPC allowlists, and bridge failure/stale/OP
+    /// policy are hot-swapped in both modes, as are the web editor/paste URLs.
+    /// Connection, credential, storage, mode, actor, and scheduler settings
+    /// still require a plugin restart and are reported in the returned summary
+    /// instead of being half-applied to the live backend.
+    pub fn reload_config(&self) -> stonyperms_core::Result<ConfigReloadSummary> {
         let path = self.data_folder.join("config.toml");
         if !path.exists() {
             return Err(Error::Config(format!("{} does not exist", path.display())));
         }
         let loaded = Config::load(&path)?;
+        let current = self.config();
+        let mut restart_required_fields = Vec::new();
+        let mut require_restart = |changed: bool, field: &'static str| {
+            if changed {
+                restart_required_fields.push(field);
+            }
+        };
+        require_restart(current.mode != loaded.mode, "mode");
+        require_restart(current.server_name != loaded.server_name, "server_name");
+        require_restart(current.api.base_url != loaded.api.base_url, "api.base_url");
+        require_restart(
+            current.api.tokens(false) != loaded.api.tokens(false),
+            "api read token",
+        );
+        require_restart(
+            current.api.write_enabled != loaded.api.write_enabled,
+            "api.write_enabled",
+        );
+        require_restart(
+            current.api.tokens(true) != loaded.api.tokens(true),
+            "api write token",
+        );
+        require_restart(
+            current.api.connect_timeout_ms != loaded.api.connect_timeout_ms,
+            "api.connect_timeout_ms",
+        );
+        require_restart(
+            current.api.request_timeout_ms != loaded.api.request_timeout_ms,
+            "api.request_timeout_ms",
+        );
+        require_restart(
+            current.api.sse_enabled != loaded.api.sse_enabled,
+            "api.sse_enabled",
+        );
+        require_restart(
+            current.api.sse_poll_seconds != loaded.api.sse_poll_seconds,
+            "api.sse_poll_seconds",
+        );
+        require_restart(
+            current.bridge.refresh_seconds != loaded.bridge.refresh_seconds,
+            "bridge.refresh_seconds",
+        );
+        require_restart(
+            current.bridge.default_actor != loaded.bridge.default_actor,
+            "bridge.default_actor",
+        );
+        require_restart(
+            current.standalone.storage_type != loaded.standalone.storage_type,
+            "standalone.storage_type",
+        );
+        require_restart(
+            current.standalone.storage_dir != loaded.standalone.storage_dir,
+            "standalone.storage_dir",
+        );
+        require_restart(
+            current.standalone.storage_file != loaded.standalone.storage_file,
+            "standalone.storage_file",
+        );
+        require_restart(
+            current.standalone.table_prefix != loaded.standalone.table_prefix,
+            "standalone.table_prefix",
+        );
+        require_restart(
+            current.standalone.database.file != loaded.standalone.database.file,
+            "standalone.database.file",
+        );
+        require_restart(
+            current.standalone.database.table_prefix != loaded.standalone.database.table_prefix,
+            "standalone.database.table_prefix",
+        );
+        require_restart(
+            current.standalone.default_group != loaded.standalone.default_group,
+            "standalone.default_group",
+        );
+        require_restart(
+            current.standalone.primary_group_calculation
+                != loaded.standalone.primary_group_calculation,
+            "standalone.primary_group_calculation",
+        );
+        require_restart(
+            current.standalone.write_enabled != loaded.standalone.write_enabled,
+            "standalone.write_enabled",
+        );
+        require_restart(
+            current.standalone.audit_log_enabled != loaded.standalone.audit_log_enabled,
+            "standalone.audit_log_enabled",
+        );
+        require_restart(
+            current.standalone.expiry_cleanup_seconds != loaded.standalone.expiry_cleanup_seconds,
+            "standalone.expiry_cleanup_seconds",
+        );
+        require_restart(
+            current.standalone.stack != loaded.standalone.stack,
+            "standalone.stack",
+        );
+
+        let chat_changed = current.chat.enabled != loaded.chat.enabled
+            || current.chat.format != loaded.chat.format
+            || current.chat.display != loaded.chat.display
+            || current.chat.contexts != loaded.chat.contexts
+            || current.display.enabled != loaded.display.enabled;
+        let bridge_policy_changed = current.bridge.fail_closed != loaded.bridge.fail_closed
+            || current.bridge.use_stale_on_error != loaded.bridge.use_stale_on_error
+            || current.bridge.stale_grace_seconds != loaded.bridge.stale_grace_seconds
+            || current.bridge.require_write_node != loaded.bridge.require_write_node
+            || current.bridge.apply_to_ops != loaded.bridge.apply_to_ops;
+        let ipc_changed = current.ipc.allowed_plugins != loaded.ipc.allowed_plugins;
+        let mut applied_fields = Vec::new();
+        if chat_changed {
+            applied_fields.push("chat/display");
+        }
+        if bridge_policy_changed {
+            applied_fields.push("bridge/policy");
+        }
+        if ipc_changed {
+            applied_fields.push("ipc.allowed_plugins");
+        }
+
         let (web_base_url_changed, web_paste_url_changed) = {
             let mut urls = self
                 .web_urls
@@ -455,59 +580,34 @@ impl Runtime {
                 .clone_from(&loaded.standalone.web_paste_url);
             (base_changed, paste_changed)
         };
-        let mut restart_required_fields = Vec::new();
-        if self.config.mode != loaded.mode {
-            restart_required_fields.push("mode");
+
+        let mut effective = current;
+        if chat_changed {
+            effective.chat = loaded.chat.clone();
+            effective.display = loaded.display.clone();
         }
-        if self.config.server_name != loaded.server_name {
-            restart_required_fields.push("server_name");
+        if bridge_policy_changed {
+            effective.bridge.fail_closed = loaded.bridge.fail_closed;
+            effective.bridge.use_stale_on_error = loaded.bridge.use_stale_on_error;
+            effective.bridge.stale_grace_seconds = loaded.bridge.stale_grace_seconds;
+            effective.bridge.require_write_node = loaded.bridge.require_write_node;
+            effective.bridge.apply_to_ops = loaded.bridge.apply_to_ops;
         }
-        if self.config.standalone.storage_type != loaded.standalone.storage_type {
-            restart_required_fields.push("standalone.storage_type");
+        if ipc_changed {
+            effective.ipc = loaded.ipc.clone();
         }
-        if self.config.standalone.storage_dir != loaded.standalone.storage_dir {
-            restart_required_fields.push("standalone.storage_dir");
+        if chat_changed || bridge_policy_changed || ipc_changed {
+            let mut active = self
+                .active_config
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active = effective;
         }
-        if self.config.standalone.storage_file != loaded.standalone.storage_file {
-            restart_required_fields.push("standalone.storage_file");
-        }
-        if self.config.standalone.table_prefix != loaded.standalone.table_prefix {
-            restart_required_fields.push("standalone.table_prefix");
-        }
-        if self.config.standalone.default_group != loaded.standalone.default_group {
-            restart_required_fields.push("standalone.default_group");
-        }
-        if self.config.standalone.primary_group_calculation
-            != loaded.standalone.primary_group_calculation
-        {
-            restart_required_fields.push("standalone.primary_group_calculation");
-        }
-        if self.config.standalone.write_enabled != loaded.standalone.write_enabled {
-            restart_required_fields.push("standalone.write_enabled");
-        }
-        if self.config.standalone.audit_log_enabled != loaded.standalone.audit_log_enabled {
-            restart_required_fields.push("standalone.audit_log_enabled");
-        }
-        if self.config.standalone.expiry_cleanup_seconds != loaded.standalone.expiry_cleanup_seconds
-        {
-            restart_required_fields.push("standalone.expiry_cleanup_seconds");
-        }
-        if self.config.standalone.stack != loaded.standalone.stack {
-            restart_required_fields.push("standalone.stack");
-        }
-        if self.config.chat.enabled != loaded.chat.enabled
-            || self.config.chat.format != loaded.chat.format
-            || self.config.chat.display != loaded.chat.display
-            || self.config.chat.contexts != loaded.chat.contexts
-        {
-            restart_required_fields.push("chat/display");
-        }
-        if self.config.ipc.allowed_plugins != loaded.ipc.allowed_plugins {
-            restart_required_fields.push("ipc.allowed_plugins");
-        }
+
         Ok(ConfigReloadSummary {
             web_base_url_changed,
             web_paste_url_changed,
+            applied_fields,
             restart_required_fields,
         })
     }
@@ -660,8 +760,9 @@ impl Runtime {
     /// `server` context for operator-issued writes.
     #[must_use]
     pub fn operator_contexts(&self) -> BTreeMap<String, String> {
-        let mut contexts = self.config.chat.contexts.clone();
-        let server_name = self.config.server_name.trim();
+        let config = self.config();
+        let mut contexts = config.chat.contexts.clone();
+        let server_name = config.server_name.trim();
         if !server_name.is_empty() {
             contexts.insert("server".to_owned(), server_name.to_owned());
         }
@@ -698,7 +799,7 @@ impl Runtime {
         let decision = match entry {
             Some(entry) => decision_for(&entry, permission, contexts),
             None => Decision {
-                value: if self.config.bridge.fail_closed {
+                value: if self.config().bridge.fail_closed {
                     Tri::False
                 } else {
                     Tri::Undefined
@@ -743,6 +844,7 @@ impl Runtime {
         uuid: Uuid,
         contexts: &BTreeMap<String, String>,
     ) -> Option<CachedSnapshot> {
+        let config = self.config();
         let cache = self
             .cache
             .lock()
@@ -750,7 +852,7 @@ impl Runtime {
         let now = Instant::now();
         match cache.lookup(uuid, contexts, now) {
             Lookup::Fresh(entry) => Some(entry),
-            Lookup::Stale(entry) if self.config.bridge.use_stale_on_error => Some(entry),
+            Lookup::Stale(entry) if config.bridge.use_stale_on_error => Some(entry),
             Lookup::Missing => {
                 // A world switch produces a new cache key before the destination snapshot has
                 // been fetched. Serving the user's newest known snapshot under the same freshness
@@ -758,8 +860,7 @@ impl Runtime {
                 // not depend on the world context; the destination refresh then replaces it.
                 let fallback = cache.last_known(uuid)?;
                 let fresh = fallback.is_fresh(now);
-                let stale_allowed =
-                    self.config.bridge.use_stale_on_error && fallback.is_usable(now);
+                let stale_allowed = config.bridge.use_stale_on_error && fallback.is_usable(now);
                 (fresh || stale_allowed).then_some(fallback)
             }
             Lookup::Stale(_) => None,
@@ -880,7 +981,7 @@ impl Runtime {
                         uuid,
                         contexts,
                         self.refresh_ttl(),
-                        self.config.stale_grace(),
+                        self.config().stale_grace(),
                         etag,
                     );
                     cache.revision()
@@ -942,7 +1043,7 @@ impl Runtime {
                 contexts,
                 snapshot,
                 ttl,
-                self.config.stale_grace(),
+                self.config().stale_grace(),
                 etag,
             );
             (changed, cache.revision())
@@ -1359,7 +1460,8 @@ impl Runtime {
 
     /// Refreshes the display name of one online player when `chat.display` is enabled.
     pub fn update_display_name(&self, player: &Player) {
-        if !self.config.chat.display {
+        let config = self.config();
+        if !config.chat.display {
             return;
         }
         let contexts = self.contexts_for(player);
@@ -1367,7 +1469,7 @@ impl Runtime {
             return;
         };
         let name = player.get_name();
-        let display = crate::chat::format_display_name(&self.config, &prefix, &name, &suffix);
+        let display = crate::chat::format_display_name(&config, &prefix, &name, &suffix);
         player.set_display_name(
             pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&display, '&'),
         );
@@ -1609,6 +1711,12 @@ impl Runtime {
     pub fn catalog_permissions(&self) -> Vec<String> {
         let mut set = std::collections::BTreeSet::new();
         set.insert(crate::ADMIN_PERMISSION.to_owned());
+        set.insert(crate::WRITE_PERMISSION.to_owned());
+        set.extend(
+            crate::COMMAND_PERMISSIONS
+                .iter()
+                .map(|node| (*node).to_owned()),
+        );
         if let Ok(guard) = self.observed_permissions.read() {
             set.extend(guard.iter().cloned());
         }
@@ -1625,12 +1733,13 @@ impl Runtime {
         };
         self.catalog_dirty.store(false, Ordering::Release);
         let permissions = self.catalog_permissions();
+        let config = self.config();
         let mut contexts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let server_name = self.config.server_name.trim();
+        let server_name = config.server_name.trim();
         if !server_name.is_empty() {
             contexts.insert("server".to_owned(), vec![server_name.to_owned()]);
         }
-        for (key, value) in &self.config.chat.contexts {
+        for (key, value) in &config.chat.contexts {
             contexts.entry(key.clone()).or_default().push(value.clone());
         }
         contexts.insert(
@@ -1651,7 +1760,7 @@ impl Runtime {
             ],
         );
         let result = client
-            .report_catalog(&self.config.server_name, &permissions, &contexts)
+            .report_catalog(&config.server_name, &permissions, &contexts)
             .await;
         if result.is_err() {
             self.catalog_dirty.store(true, Ordering::Release);
@@ -1802,17 +1911,17 @@ impl Runtime {
         match &self.backend {
             Backend::Bridge(client) => client.create_editor_session(request, actor).await,
             Backend::Standalone(local) => {
-                if !self.config.standalone.write_enabled {
+                let config = self.config();
+                if !config.standalone.write_enabled {
                     return Err(Error::WriteDisabled);
                 }
                 if let Some(obj) = request.as_object_mut() {
-                    let server_name = self.config.server_name.trim();
+                    let server_name = config.server_name.trim();
                     if !server_name.is_empty() && !obj.contains_key("servers") {
                         obj.insert("servers".to_owned(), serde_json::json!([server_name]));
                     }
-                    if !self.config.chat.contexts.is_empty() && !obj.contains_key("extraContexts") {
-                        let extras: BTreeMap<String, Vec<String>> = self
-                            .config
+                    if !config.chat.contexts.is_empty() && !obj.contains_key("extraContexts") {
+                        let extras: BTreeMap<String, Vec<String>> = config
                             .chat
                             .contexts
                             .iter()
@@ -3963,7 +4072,7 @@ web_base_url = "https://web-two.example.com/"
 web_paste_url = "https://paste-two.example.com/"
 "#;
         assert!(std::fs::write(&config_path, updated_toml).is_ok());
-        let summary = runtime.reload_standalone_config();
+        let summary = runtime.reload_config();
         assert!(summary.is_ok());
         if let Ok(summary) = summary {
             assert!(summary.web_base_url_changed);
@@ -3989,7 +4098,125 @@ web_base_url = "https://web-two.example.com"
 web_paste_url = "http://insecure.example.com"
 "#;
         assert!(std::fs::write(&config_path, invalid_toml).is_ok());
-        assert!(runtime.reload_standalone_config().is_err());
+        assert!(runtime.reload_config().is_err());
+        assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
+
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn reload_config_hot_swaps_safe_bridge_settings_and_reports_structural_changes() {
+        let directory =
+            std::env::temp_dir().join(format!("stonyperms-reloadcfg-bridge-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).ok();
+        let config_path = directory.join("config.toml");
+        let initial_toml = r#"
+mode = "bridge"
+server_name = "pumpkin"
+
+[api]
+base_url = "http://127.0.0.1:8737"
+token = "read-token-0123456789abcdef"
+
+[bridge]
+refresh_seconds = 30
+fail_closed = true
+use_stale_on_error = true
+stale_grace_seconds = 300
+require_write_node = true
+apply_to_ops = true
+
+[standalone]
+web_base_url = "https://web-one.example.com"
+web_paste_url = "https://paste-one.example.com"
+
+[chat]
+enabled = false
+format = "{prefix}{name}: {message}"
+display = false
+
+[chat.contexts]
+region = "old"
+
+[ipc]
+allowed_plugins = ["old-plugin"]
+"#;
+        assert!(std::fs::write(&config_path, initial_toml).is_ok());
+        let loaded = Config::load(&config_path);
+        assert!(loaded.is_ok());
+        let Ok(loaded) = loaded else {
+            return;
+        };
+        let runtime = Runtime::bridge(loaded, directory.clone());
+
+        let updated_toml = r#"
+mode = "bridge"
+server_name = "pumpkin"
+
+[api]
+base_url = "http://127.0.0.1:9999"
+token = "read-token-0123456789abcdef"
+
+[bridge]
+refresh_seconds = 60
+fail_closed = false
+use_stale_on_error = false
+stale_grace_seconds = 60
+require_write_node = false
+apply_to_ops = false
+
+[standalone]
+web_base_url = "https://web-two.example.com"
+web_paste_url = "https://paste-two.example.com"
+
+[chat]
+enabled = true
+format = "{prefix}<{name}> {message}{suffix}"
+display = true
+
+[chat.contexts]
+region = "new"
+
+[ipc]
+allowed_plugins = ["new-plugin"]
+"#;
+        assert!(std::fs::write(&config_path, updated_toml).is_ok());
+        let summary = runtime.reload_config();
+        assert!(summary.is_ok());
+        let Ok(summary) = summary else {
+            return;
+        };
+        assert!(summary.web_base_url_changed);
+        assert!(summary.web_paste_url_changed);
+        assert!(summary.applied_fields.contains(&"chat/display"));
+        assert!(summary.applied_fields.contains(&"bridge/policy"));
+        assert!(summary.applied_fields.contains(&"ipc.allowed_plugins"));
+        assert!(summary.restart_required_fields.contains(&"api.base_url"));
+        assert!(
+            summary
+                .restart_required_fields
+                .contains(&"bridge.refresh_seconds")
+        );
+
+        let active = runtime.config();
+        assert!(active.chat.enabled);
+        assert!(active.chat.display);
+        assert_eq!(active.chat.format, "{prefix}<{name}> {message}{suffix}");
+        assert_eq!(
+            active.chat.contexts.get("region").map(String::as_str),
+            Some("new")
+        );
+        assert!(!active.bridge.fail_closed);
+        assert!(!active.bridge.use_stale_on_error);
+        assert_eq!(active.bridge.stale_grace_seconds, 60);
+        assert!(!active.bridge.require_write_node);
+        assert!(!active.bridge.apply_to_ops);
+        assert!(active.ipc.allows("new-plugin"));
+        assert!(!active.ipc.allows("old-plugin"));
+        // Structural changes are reported, not half-applied to the live client/schedulers.
+        assert_eq!(active.api.base_url, "http://127.0.0.1:8737");
+        assert_eq!(active.bridge.refresh_seconds, 30);
+        assert_eq!(runtime.web_base_url(), "https://web-two.example.com");
         assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
 
         std::fs::remove_dir_all(&directory).ok();
@@ -4102,21 +4329,18 @@ web_paste_url = "http://insecure.example.com"
         };
         let runtime = Runtime::bridge(config, PathBuf::from("/tmp/sp-catalog-test"));
         assert!(!runtime.catalog_dirty.load(Ordering::Acquire));
-        assert_eq!(
-            runtime.catalog_permissions(),
-            vec![crate::ADMIN_PERMISSION.to_owned()]
-        );
+        let initial = runtime.catalog_permissions();
+        assert!(initial.contains(&crate::ADMIN_PERMISSION.to_owned()));
+        assert!(initial.contains(&crate::WRITE_PERMISSION.to_owned()));
+        assert!(initial.contains(&"stonyperms.info".to_owned()));
+        assert!(initial.contains(&"stonyperms.check".to_owned()));
 
         runtime.record_observed_permission("minecraft:command.advancement");
         runtime.record_observed_permission("myplugin:fly");
         assert!(runtime.catalog_dirty.load(Ordering::Acquire));
-        assert_eq!(
-            runtime.catalog_permissions(),
-            vec![
-                "minecraft:command.advancement".to_owned(),
-                "myplugin:fly".to_owned(),
-                crate::ADMIN_PERMISSION.to_owned(),
-            ]
-        );
+        let catalog = runtime.catalog_permissions();
+        assert!(catalog.contains(&"minecraft:command.advancement".to_owned()));
+        assert!(catalog.contains(&"myplugin:fly".to_owned()));
+        assert!(catalog.contains(&crate::ADMIN_PERMISSION.to_owned()));
     }
 }

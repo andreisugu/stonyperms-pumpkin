@@ -382,7 +382,7 @@ pub(crate) async fn permission_set(
     rest: &str,
     temporary: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let examples = if temporary {
@@ -466,7 +466,7 @@ pub(crate) async fn permission_unset(
     rest: &str,
     temporary: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let contexts = match contexts_only(rest) {
@@ -614,7 +614,7 @@ pub(crate) async fn user_parent_add(
     group: &str,
     rest: &str,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(true) {
         return;
     }
     let (parsed, contexts) = match parse_parent_args(action, rest) {
@@ -674,7 +674,7 @@ pub(crate) async fn user_parent_remove(
     rest: &str,
     temp_only: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(true) {
         return;
     }
     let contexts = match contexts_only(rest) {
@@ -702,7 +702,7 @@ pub(crate) async fn user_parent_remove(
 
 /// `/stonyperms user <target> setprimary|primarygroup <group>`
 pub(crate) async fn user_set_primary(context: &Ctx<'_>, target: &str, group: &str) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(true) {
         return;
     }
     let actor = context.actor();
@@ -726,7 +726,7 @@ pub(crate) async fn group_parent_add(
     parent: &str,
     rest: &str,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(false) {
         return;
     }
     let (parsed, contexts) = match parse_parent_args(action, rest) {
@@ -786,7 +786,7 @@ pub(crate) async fn group_parent_remove(
     rest: &str,
     temp_only: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(false) {
         return;
     }
     let contexts = match contexts_only(rest) {
@@ -820,7 +820,7 @@ pub(crate) async fn meta_set(
     value_and_contexts: &str,
     temporary: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let (value, duration, contexts) = split_value_duration_contexts(value_and_contexts, temporary);
@@ -870,7 +870,7 @@ pub(crate) async fn meta_unset(
     rest: &str,
     temporary: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let contexts = match contexts_only(rest) {
@@ -935,7 +935,7 @@ pub(crate) async fn affix_set(
     temporary: bool,
     replace: bool,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let Ok(priority) = args::parse_i32(priority) else {
@@ -1064,7 +1064,7 @@ pub(crate) async fn affix_remove(
     priority: &str,
     rest: &str,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let Ok(priority) = args::parse_i32(priority) else {
@@ -1497,7 +1497,7 @@ async fn track_set(
     group: &str,
     rest: &str,
 ) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let contexts = match contexts_only(rest) {
@@ -1539,7 +1539,7 @@ async fn track_set(
 
 /// `/stonyperms user|group <target> parent cleartrack <track>`
 async fn track_clear(context: &Ctx<'_>, is_user: bool, target: &str, track: &str) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let actor = context.actor();
@@ -1635,7 +1635,7 @@ async fn route_meta(
 }
 
 async fn meta_clear(context: &Ctx<'_>, is_user: bool, target: &str, scope: &str) {
-    if !context.allow_write() {
+    if !context.allow_entity_write(is_user) {
         return;
     }
     let normalized = match scope.trim().to_ascii_lowercase().as_str() {

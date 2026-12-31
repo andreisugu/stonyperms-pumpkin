@@ -53,7 +53,7 @@ and `user-agent: stonyperms-pumpkin`.
 | `refresh_seconds` | integer | `30` | Period of the full refresh task and the TTL granted on a `304 Not Modified` reply. Clamped to a minimum of `5`. |
 | `stale_grace_seconds` | integer | `300` | Extra window after the TTL during which a snapshot may still be served when `use_stale_on_error` is on. |
 | `apply_to_ops` | bool | `true` | Operator break-glass: players at Pumpkin permission level 3 or 4 pass `stonyperms-pumpkin:admin` and `stonyperms-pumpkin:write` even without matching nodes. With `false`, ordinary permission checks skip StonyPerms enforcement for operators (the admin/write operator fallback remains). |
-| `require_write_node` | bool | `true` | A player sender must hold `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` before any `/stonyperms` write is accepted. Operators at permission level 3 or 4 pass as break-glass, matching the Java siblings where admin implies write and `isOp` bypasses. Set to `false` for the older veto-only behaviour, where only an explicit write denial stops a non-operator player. A console sender has no player to evaluate and stays gated by `api.write_enabled`. |
+| `require_write_node` | bool | `true` | A player sender must hold the command's permission node, its subtree node, or write/admin before a `/stonyperms` mutation is accepted. Operators at permission level 3 or 4 pass as break-glass. Set to `false` for veto-only generic-write behaviour, where only an explicit write denial stops a non-operator player who lacks another required node. A console sender has no player to evaluate and stays gated by `api.write_enabled`. |
 | `default_actor` | string | `"pumpkin"` | `x-stonyperms-actor` value used for programmatic writes that do not pass an actor. |
 
 Effective TTL for a cached entry is `snapshot.ttl_seconds` (floor `5`), plus
@@ -65,9 +65,8 @@ are granted `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`; operators 
 passing via break-glass, matching the siblings. Either grant a node or set the key to
 `false` to keep the old behaviour.
 
-**Upgrading:** `stonyperms.bridge.admin` is no longer accepted as an alias for
-`stonyperms-pumpkin:admin`, and no alias replaces it. An operator whose groups hold
-the old node loses admin access until `stonyperms-pumpkin:admin` is granted.
+**Upgrading:** `stonyperms.bridge.admin` is not accepted. Grant either
+`stonyperms.admin` or `stonyperms-pumpkin:admin`; both spellings are honored.
 
 ## `[standalone]`
 
@@ -109,8 +108,14 @@ links automatically fall back to inline `#data=sp1_...` URLs (up to 64 KiB decom
 with clickable `[Open Web Editor] [Copy URL]` buttons in-game. Offline `sp1_`/`sp2_`
 codes and `imports/<name>.spedit` files (`/stonyperms applyedits file <name>`) remain
 supported. Run `/stonyperms reloadconfig` to hot-reload `web_base_url` and
-`web_paste_url` (other structural changes still require a restart). Bridge mode still
-asks Gate or Velocity for a live-save session instead.
+`web_paste_url`, chat/display settings, IPC allowlists, and bridge failure/stale/OP
+policy in either mode. Connection, credential, storage, mode, actor, and scheduler
+changes are reported as restart-required instead of being half-applied. Bridge mode
+still asks Gate or Velocity for a live-save session instead.
+
+`/stonyperms reload` reloads permission data only; `/stonyperms reloadconfig`
+re-reads configuration and then reloads data; `/stonyperms sync` reloads the
+authoritative store/hub and refreshes local snapshots.
 
 ### `storage_type = "sqlite"`
 
@@ -292,9 +297,9 @@ snapshot TTL `>= 5`.
   equality, and Gate rejects a write call signed with the read token.
 - In bridge mode keep `api.write_enabled = false` unless a write path is actually
   needed. Writes are opt-in and default off, and enabling them opens the command tree
-  without opening it to everyone: a non-operator player must also hold
-  `stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin`, because
-  `require_write_node` defaults to `true`. Both gates have to be open; operators pass
+  without opening it to everyone: a non-operator player must also hold the command's
+  node, its subtree node, or write/admin (`stonyperms.write` / `stonyperms.admin` or
+  the Pumpkin colon spellings). Both gates have to be open; operators pass
   via break-glass. In standalone mode use `standalone.write_enabled = false` for a
   read-only server; when enabled, `require_write_node` and the node grants still
   control players.

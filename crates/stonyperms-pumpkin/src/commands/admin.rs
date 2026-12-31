@@ -10,14 +10,14 @@ use uuid::Uuid;
 
 use super::args;
 use super::{Ctx, format, records};
+use crate::runtime::ConfigReloadSummary;
 
 /// Nodes this adapter answers, offered to StonyPermsWeb as editor vocabulary.
-const PLUGIN_PERMISSIONS: [&str; 4] = [
-    "stonyperms-pumpkin:admin",
-    "stonyperms-pumpkin:write",
-    "stonyperms.admin",
-    "stonyperms.write",
-];
+fn plugin_permissions() -> Vec<&'static str> {
+    let mut nodes = vec![crate::ADMIN_PERMISSION, crate::WRITE_PERMISSION];
+    nodes.extend(crate::COMMAND_PERMISSIONS);
+    nodes
+}
 
 /// Command prefix used in help text and click commands, matching the crate's usage lines.
 const BASE: &str = "stonyperms";
@@ -998,9 +998,49 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
     }
 }
 
+fn send_config_reload_summary(context: &Ctx<'_>, summary: &ConfigReloadSummary) {
+    let mut applied = summary.applied_fields.clone();
+    if summary.web_base_url_changed {
+        applied.push("web_base_url");
+    }
+    if summary.web_paste_url_changed {
+        applied.push("web_paste_url");
+    }
+    if !applied.is_empty() {
+        context.send(format_args!(
+            "{}Applied configuration changes: &f{}&r",
+            format::OK,
+            applied.join(", ")
+        ));
+    }
+    if !summary.restart_required_fields.is_empty() {
+        context.send(format_args!(
+            "{}Note: changes to {} still require a plugin restart.&r",
+            format::WARNING,
+            summary.restart_required_fields.join(", ")
+        ));
+    }
+}
+
 pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool) {
     if !context.allow_nodes(&["stonyperms.sync"]) {
         return;
+    }
+    if remote && reload_config {
+        context.send("&cUsage: /stonyperms reloadconfig (local configuration only)");
+        return;
+    }
+    if reload_config {
+        match context.runtime.reload_config() {
+            Ok(summary) => send_config_reload_summary(context, &summary),
+            Err(error) => {
+                context.send_err(
+                    "Config reload failed; keeping the previous configuration",
+                    &error,
+                );
+                return;
+            }
+        }
     }
     if context.runtime.is_standalone() {
         let actor = context.actor();
@@ -1008,44 +1048,14 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
             Ok(response) => {
                 let _ = context.runtime.refresh_all(context.server).await;
                 if reload_config {
-                    match context.runtime.reload_standalone_config() {
-                        Ok(summary) => {
-                            let mut notes = Vec::new();
-                            if summary.web_base_url_changed {
-                                notes.push("web_base_url updated".to_owned());
-                            }
-                            if summary.web_paste_url_changed {
-                                notes.push("web_paste_url updated".to_owned());
-                            }
-                            let url_note = if notes.is_empty() {
-                                "web URLs unchanged".to_owned()
-                            } else {
-                                notes.join(", ")
-                            };
-                            context.send(format_args!(
-                                "{}Reloaded StonyPerms standalone storage &7(revision {})&a and config ({url_note})&r",
-                                format::OK,
-                                response.revision
-                            ));
-                            if !summary.restart_required_fields.is_empty() {
-                                context.send(format_args!(
-                                    "{}Note: changes to {} still require a plugin restart.&r",
-                                    format::WARNING,
-                                    summary.restart_required_fields.join(", ")
-                                ));
-                            }
-                        }
-                        Err(error) => {
-                            context.send(format_args!(
-                                "{}Reloaded standalone storage (revision {}), but config reload failed (keeping previous web URLs): {error}&r",
-                                format::WARNING,
-                                response.revision
-                            ));
-                        }
-                    }
+                    context.send(format_args!(
+                        "{}Reloaded StonyPerms standalone storage &7(revision {})&a and configuration&r",
+                        format::OK,
+                        response.revision
+                    ));
                 } else {
                     context.send(format_args!(
-                        "{}Reloaded StonyPerms standalone storage from disk &7(revision {})&a; use &b/stonyperms reloadconfig&a for web URL changes&r",
+                        "{}Reloaded StonyPerms standalone storage from disk &7(revision {})&a; use &b/stonyperms reloadconfig&a for config changes&r",
                         format::OK,
                         response.revision
                     ));
@@ -1072,10 +1082,19 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
     }
     context.runtime.invalidate_all();
     match context.runtime.refresh_all(context.server).await {
-        Ok(count) => context.send(format_args!(
-            "{}StonyPerms bridge caches reloaded ({count} snapshots); config changes need a plugin reload&r",
-            format::OK
-        )),
+        Ok(count) => {
+            if reload_config {
+                context.send(format_args!(
+                    "{}StonyPerms bridge configuration and caches reloaded ({count} snapshots)&r",
+                    format::OK
+                ));
+            } else {
+                context.send(format_args!(
+                    "{}StonyPerms bridge caches reloaded ({count} snapshots)&r",
+                    format::OK
+                ));
+            }
+        }
         Err(error) => context.send_err("Reload failed", &error),
     }
 }
@@ -1977,7 +1996,7 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
         "actor": actor,
         "commandAlias": "stonyperms",
         "targetType": target_type,
-        "extraPermissions": PLUGIN_PERMISSIONS,
+        "extraPermissions": plugin_permissions(),
     });
     if !target.is_empty()
         && let Some(obj) = body.as_object_mut()
@@ -2022,7 +2041,7 @@ pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
         "actor": actor,
         "commandAlias": "stonyperms",
         "root": root,
-        "extraPermissions": PLUGIN_PERMISSIONS,
+        "extraPermissions": plugin_permissions(),
     });
     if !player.is_empty() {
         body["player"] = serde_json::Value::String(player.to_owned());

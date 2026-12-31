@@ -139,7 +139,11 @@ async fn info(context: &Ctx<'_>, name: &str) {
 }
 
 pub(crate) async fn create(context: &Ctx<'_>, name: &str, groups: &[String]) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&[
+        "stonyperms.createtrack",
+        "stonyperms.track",
+        "stonyperms.write",
+    ]) {
         return;
     }
     let actor = context.actor();
@@ -154,7 +158,11 @@ pub(crate) async fn create(context: &Ctx<'_>, name: &str, groups: &[String]) {
 }
 
 pub(crate) async fn delete(context: &Ctx<'_>, name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&[
+        "stonyperms.deletetrack",
+        "stonyperms.track",
+        "stonyperms.write",
+    ]) {
         return;
     }
     let actor = context.actor();
@@ -166,7 +174,7 @@ pub(crate) async fn delete(context: &Ctx<'_>, name: &str) {
 }
 
 async fn set(context: &Ctx<'_>, name: &str, groups: &[String]) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     if groups.is_empty() {
@@ -185,7 +193,7 @@ async fn set(context: &Ctx<'_>, name: &str, groups: &[String]) {
 }
 
 async fn append(context: &Ctx<'_>, name: &str, group: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let group_lc = group.to_ascii_lowercase();
@@ -213,7 +221,7 @@ async fn append(context: &Ctx<'_>, name: &str, group: &str) {
 }
 
 async fn insert(context: &Ctx<'_>, name: &str, group: &str, pos_raw: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let Ok(pos) = pos_raw.parse::<usize>() else {
@@ -253,7 +261,7 @@ async fn insert(context: &Ctx<'_>, name: &str, group: &str, pos_raw: &str) {
 }
 
 async fn remove(context: &Ctx<'_>, name: &str, group: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let group_lc = group.to_ascii_lowercase();
@@ -282,7 +290,7 @@ async fn remove(context: &Ctx<'_>, name: &str, group: &str) {
 }
 
 async fn clear(context: &Ctx<'_>, name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let actor = context.actor();
@@ -294,7 +302,7 @@ async fn clear(context: &Ctx<'_>, name: &str) {
 }
 
 async fn clone_track(context: &Ctx<'_>, name: &str, new_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let dest = new_name.to_ascii_lowercase();
@@ -317,7 +325,7 @@ async fn clone_track(context: &Ctx<'_>, name: &str, new_name: &str) {
 }
 
 async fn rename(context: &Ctx<'_>, name: &str, new_name: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     let dest = new_name.to_ascii_lowercase();
