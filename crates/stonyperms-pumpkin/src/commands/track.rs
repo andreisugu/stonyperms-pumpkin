@@ -69,7 +69,11 @@ pub(crate) fn split_groups(groups: &str) -> Vec<String> {
 }
 
 pub(crate) async fn list(context: &Ctx<'_>) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&[
+        "stonyperms.listtracks",
+        "stonyperms.track",
+        "stonyperms.write",
+    ]) {
         return;
     }
     match context.runtime.tracks().await {
@@ -110,7 +114,7 @@ fn track_list_interactive(context: &Ctx<'_>, tracks: &[Value]) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.track", "stonyperms.write"]) {
         return;
     }
     match context.runtime.track(name).await {

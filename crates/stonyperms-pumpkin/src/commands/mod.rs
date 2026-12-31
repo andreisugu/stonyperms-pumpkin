@@ -284,13 +284,7 @@ impl Ctx<'_> {
     /// Every mutating route funnels through this, so a server with `write_enabled = false`, or a
     /// write token below the API minimum, can never reach the API with an unchecked write.
     pub(crate) fn allow_write(&self) -> bool {
-        if !self.runtime.write_enabled() {
-            let msg = if self.runtime.is_standalone() {
-                "StonyPerms writes are disabled on this server (standalone.write_enabled=false)."
-            } else {
-                "StonyPerms writes are disabled on this server (api.write_enabled=false or missing write token). Run /spg (Gate) or /spv (Velocity) on your proxy, or enable bridge.write_enabled."
-            };
-            self.send(format_args!("{}{msg}", format::ERROR));
+        if !self.write_tier_enabled() {
             return false;
         }
         // Operators are break-glass writers, matching the admin-node fallback and both Java
@@ -329,11 +323,25 @@ impl Ctx<'_> {
         true
     }
 
-    /// Returns false after telling a non-admin, non-operator sender that admin access is required.
-    ///
-    /// Unlike [`Self::allow_write`], this does not consult `write_enabled`, so read-only admin
-    /// commands (`log`, `export`) and `reload` remain available on a read-only standalone store.
-    pub(crate) fn allow_admin(&self) -> bool {
+    /// Returns false after telling the sender that the write tier is disabled.
+    fn write_tier_enabled(&self) -> bool {
+        if self.runtime.write_enabled() {
+            return true;
+        }
+        let msg = if self.runtime.is_standalone() {
+            "StonyPerms writes are disabled on this server (standalone.write_enabled=false)."
+        } else {
+            "StonyPerms writes are disabled on this server (api.write_enabled=false or missing write token). Run /spg (Gate) or /spv (Velocity) on your proxy, or enable bridge.write_enabled."
+        };
+        self.send(format_args!("{}{msg}", format::ERROR));
+        false
+    }
+
+    /// Returns false after telling a non-privileged sender that one of the listed
+    /// Gate-compatible permission nodes is required. Console and operators pass;
+    /// admin satisfies every node; `stonyperms.write` consults the aliased write
+    /// node; other nodes resolve from the snapshot.
+    pub(crate) fn allow_nodes(&self, nodes: &[&str]) -> bool {
         let name = self.sender.get_name();
         if let Some(player) = self.online_player(&name) {
             if crate::runtime::is_operator(&player) {
@@ -346,57 +354,40 @@ impl Ctx<'_> {
                 crate::ADMIN_PERMISSION,
                 crate::CANONICAL_ADMIN_PERMISSION,
                 &contexts,
-            );
-            if !admin_allowed(admin) {
-                self.send(format_args!(
-                    "{}You do not have permission (requires {} or {}).",
-                    format::ERROR,
-                    crate::ADMIN_PERMISSION,
-                    crate::CANONICAL_ADMIN_PERMISSION
-                ));
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Returns false after telling an unprivileged player that read/diagnostic access is required.
-    ///
-    /// Console and operators pass as break-glass. Non-operator players must hold either
-    /// admin node spelling (`stonyperms.admin` / `stonyperms-pumpkin:admin`, likewise for
-    /// write) so unprivileged players cannot read/stop/clear/paste the global verbose
-    /// stream or enumerate server permissions.
-    pub(crate) fn allow_read(&self) -> bool {
-        let name = self.sender.get_name();
-        if let Some(player) = self.online_player(&name) {
-            if crate::runtime::is_operator(&player) {
-                return true;
-            }
-            let contexts = self.runtime.contexts_for(&player);
-            let uuid = crate::runtime::uuid_of(&player);
+            ) == stonyperms_core::Tri::True;
             let write = self.runtime.check_aliased(
                 uuid,
                 crate::WRITE_PERMISSION,
                 crate::CANONICAL_WRITE_PERMISSION,
                 &contexts,
-            );
-            let admin = self.runtime.check_aliased(
-                uuid,
-                crate::ADMIN_PERMISSION,
-                crate::CANONICAL_ADMIN_PERMISSION,
-                &contexts,
-            );
-            if !read_allowed(write, admin) {
-                self.send(format_args!(
-                    "{}You do not have permission (requires {} or {}).",
-                    format::ERROR,
-                    crate::CANONICAL_WRITE_PERMISSION,
-                    crate::CANONICAL_ADMIN_PERMISSION
-                ));
-                return false;
+            ) == stonyperms_core::Tri::True;
+            let granted = admin
+                || nodes.iter().any(|node| match *node {
+                    "stonyperms.write" => write,
+                    "stonyperms.admin" => admin,
+                    other => {
+                        self.runtime.check_cached(uuid, other, &contexts).value
+                            == stonyperms_core::Tri::True
+                    }
+                });
+            if granted {
+                return true;
             }
+        } else {
+            return true;
         }
-        true
+        self.send(format_args!(
+            "{}You do not have permission (requires {}).",
+            format::ERROR,
+            nodes.join(" or ")
+        ));
+        false
+    }
+
+    /// Permission-node check for mutating routes: node/admin must pass and the
+    /// write tier must be enabled.
+    pub(crate) fn allow_write_nodes(&self, nodes: &[&str]) -> bool {
+        self.write_tier_enabled() && self.allow_nodes(nodes)
     }
 
     /// Looks up an online player by name.
@@ -433,19 +424,6 @@ pub(crate) fn chat_button_component(button: &format::ChatButton) -> TextComponen
         ));
     }
     component
-}
-
-/// Decides whether a non-operator player has admin access from the resolved admin node.
-fn admin_allowed(admin: Tri) -> bool {
-    admin == Tri::True
-}
-
-/// Decides whether a non-operator player has read/diagnostic access.
-///
-/// Operators and console are handled before this check; non-operator players must hold either
-/// admin spelling (`stonyperms.admin` / `stonyperms-pumpkin:admin`, likewise for write).
-fn read_allowed(write: Tri, admin: Tri) -> bool {
-    admin == Tri::True || write == Tri::True
 }
 
 /// Decides whether a player has write access from the resolved write/admin nodes.
@@ -1723,23 +1701,6 @@ mod tests {
     fn both_modes_claim_stonyperms_and_sp_aliases() {
         assert_eq!(command_names(true), vec!["stonyperms", "sp"]);
         assert_eq!(command_names(false), vec!["stonyperms", "sp"]);
-    }
-
-    #[test]
-    fn admin_gate_requires_explicit_admin_node() {
-        assert!(admin_allowed(Tri::True));
-        assert!(!admin_allowed(Tri::False));
-        assert!(!admin_allowed(Tri::Undefined));
-    }
-
-    #[test]
-    fn read_gate_requires_write_or_admin_node() {
-        assert!(read_allowed(Tri::True, Tri::Undefined));
-        assert!(read_allowed(Tri::Undefined, Tri::True));
-        assert!(read_allowed(Tri::False, Tri::True));
-        assert!(!read_allowed(Tri::False, Tri::Undefined));
-        assert!(!read_allowed(Tri::Undefined, Tri::Undefined));
-        assert!(!read_allowed(Tri::False, Tri::False));
     }
 
     #[test]

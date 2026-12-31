@@ -113,6 +113,9 @@ pub(crate) fn resolve_help_topic(raw: &str) -> Option<HelpTopic> {
 
 /// `/stonyperms help [topic]` — the unified 4-page / 9-topic rich help system.
 pub(crate) fn help(context: &Ctx<'_>, raw_topic: &str) {
+    if !context.allow_nodes(&["stonyperms.use", "stonyperms.write"]) {
+        return;
+    }
     match resolve_help_topic(raw_topic) {
         Some(topic) => render_help(context, topic),
         None => unknown_help_topic(context, raw_topic),
@@ -770,6 +773,9 @@ fn help_contexts(context: &Ctx<'_>) {
 }
 
 pub(crate) fn status(context: &Ctx<'_>) {
+    if !context.allow_nodes(&["stonyperms.info", "stonyperms.write"]) {
+        return;
+    }
     let status = context.runtime.status();
     let config = context.runtime.config();
     context.send(format::header("StonyPerms System Info"));
@@ -848,7 +854,7 @@ pub(crate) fn status(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn health(context: &Ctx<'_>) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.info", "stonyperms.write"]) {
         return;
     }
     let standalone = context.runtime.is_standalone();
@@ -887,7 +893,7 @@ fn age_text(age: Option<std::time::Duration>) -> String {
 }
 
 pub(crate) async fn refresh_all(context: &Ctx<'_>) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.info", "stonyperms.write"]) {
         return;
     }
     if context.runtime.is_standalone() {
@@ -910,7 +916,7 @@ pub(crate) async fn refresh_all(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.info", "stonyperms.write"]) {
         return;
     }
     if context.runtime.is_standalone() {
@@ -948,7 +954,7 @@ pub(crate) async fn refresh_player(context: &Ctx<'_>, name: &str) {
 }
 
 pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.check", "stonyperms.write"]) {
         return;
     }
     let name = args::word(args, "player");
@@ -993,7 +999,7 @@ pub(crate) async fn check(context: &Ctx<'_>, args: &ConsumedArgs) {
 }
 
 pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool) {
-    if !context.allow_admin() {
+    if !context.allow_nodes(&["stonyperms.sync"]) {
         return;
     }
     if context.runtime.is_standalone() {
@@ -1050,7 +1056,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
         return;
     }
     if remote {
-        if !context.allow_write() {
+        if !context.allow_write_nodes(&["stonyperms.sync"]) {
             return;
         }
         let actor = context.actor();
@@ -1075,7 +1081,7 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
 }
 
 pub(crate) async fn sync(context: &Ctx<'_>) {
-    if !context.allow_admin() || !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.sync"]) {
         return;
     }
     let actor = context.actor();
@@ -1115,7 +1121,7 @@ pub(crate) async fn sync(context: &Ctx<'_>) {
 }
 
 pub(crate) async fn log(context: &Ctx<'_>, filters: &str) {
-    if !context.allow_admin() {
+    if !context.allow_nodes(&["stonyperms.log"]) {
         return;
     }
     let mut limit = 20usize;
@@ -1380,7 +1386,7 @@ fn split_import_args(raw: &str) -> (String, bool, bool) {
 /// a bare file name, with `.json` appended unless it already ends in `.json` or `.gz` — and
 /// defaults to a timestamped name, which Gate requires explicitly instead.
 pub(crate) fn export(context: &Ctx<'_>, name: &str) {
-    if !context.allow_admin() {
+    if !context.allow_nodes(&["stonyperms.export"]) {
         return;
     }
     if !context.runtime.is_standalone() {
@@ -1425,7 +1431,7 @@ pub(crate) fn export(context: &Ctx<'_>, name: &str) {
 
 /// `/stonyperms import <name> [--replace]` — loads a bundle into the local store.
 pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_admin() || !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.import"]) {
         return;
     }
     if !context.runtime.is_standalone() {
@@ -1491,7 +1497,7 @@ pub(crate) fn import(context: &Ctx<'_>, raw: &str) {
 /// then either inspect recent checks inline (`show`) or stop recording and export a
 /// StonyPermsWeb viewer link (`paste`), preferring the `SP1E` paste relay when enabled.
 pub(crate) async fn verbose(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.verbose", "stonyperms.write"]) {
         return;
     }
     let usage = format!(
@@ -1755,7 +1761,7 @@ fn parse_bulk_args(raw: &str) -> Result<BulkUpdateRequest, String> {
 /// Without `--confirm` the run is a preview: Gate/local storage reports the affected counts and
 /// caches a short-lived (60s), actor-bound, one-time confirmation code for `bulkupdate confirm <code>`.
 pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.bulkupdate", "stonyperms.write"]) {
         return;
     }
 
@@ -1858,7 +1864,7 @@ pub(crate) async fn bulk_update(context: &Ctx<'_>, raw: &str) {
 
 /// `/stonyperms search <query> [page]`, matching the bridge's paged hit listing.
 pub(crate) async fn search(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.search", "stonyperms.write"]) {
         return;
     }
     let (query, page) = split_search_args(raw);
@@ -1963,7 +1969,7 @@ pub(crate) async fn editor(context: &Ctx<'_>) {
 
 /// Opens a StonyPermsWeb session scoped to `target_type` (`all`, `user`, `group`, `track`).
 pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.editor", "stonyperms.write"]) {
         return;
     }
     let actor = context.actor();
@@ -2004,7 +2010,7 @@ pub(crate) async fn editor_scoped(context: &Ctx<'_>, target_type: &str, target: 
 
 /// `/stonyperms tree [root] [player]`, opening the permission tree viewer.
 pub(crate) async fn tree(context: &Ctx<'_>, raw: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.tree", "stonyperms.write"]) {
         return;
     }
     let actor = context.actor();
@@ -2072,7 +2078,7 @@ const APPLY_EDITS_EXAMPLES: [(&str, &str); 2] = [
 
 /// `/stonyperms applyedits <code|file <name>>`, applying a portable `sp1_`/`sp2_` edit code.
 pub(crate) async fn apply_edits(context: &Ctx<'_>, code: &str) {
-    if !context.allow_write() {
+    if !context.allow_write_nodes(&["stonyperms.applyedits", "stonyperms.write"]) {
         return;
     }
     let raw = code.trim();

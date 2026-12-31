@@ -80,7 +80,11 @@ fn is_shared(verb: &str) -> bool {
 }
 
 pub(crate) async fn list(context: &Ctx<'_>) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&[
+        "stonyperms.listgroups",
+        "stonyperms.group",
+        "stonyperms.write",
+    ]) {
         return;
     }
     match context.runtime.groups().await {
@@ -130,7 +134,7 @@ fn group_list_interactive(context: &Ctx<'_>, groups: &[Value]) {
 }
 
 async fn info(context: &Ctx<'_>, name: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     match context.runtime.group(name).await {
@@ -140,7 +144,7 @@ async fn info(context: &Ctx<'_>, name: &str) {
 }
 
 async fn members(context: &Ctx<'_>, name: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     match context.runtime.group_members(name).await {
@@ -232,7 +236,7 @@ async fn set_display_name(context: &Ctx<'_>, name: &str, display_name: &str) {
 }
 
 async fn show_tracks(context: &Ctx<'_>, name: &str) {
-    if !context.allow_read() {
+    if !context.allow_nodes(&["stonyperms.group", "stonyperms.write"]) {
         return;
     }
     let lower = name.to_ascii_lowercase();
