@@ -170,11 +170,11 @@ evidence = [
 [[claims]]
 id = "contexts-sent"
 capability = "Contexts sent"
-pumpkin = "`server` from config, `world` per player, plus static `chat.contexts`"
-siblings = "`server` from `server-name`; callers pass whatever else they need"
+pumpkin = "`server` from config, `world` + `dimension-type` + `gamemode` per player (refreshed on world and gamemode changes), plus static `chat.contexts`"
+siblings = "`server` from `server-name`; Paper/Fabric/NeoForge derive `world`, `dimension-type`, and `gamemode` per player; callers pass whatever else they need"
 status = "parity"
 assessment = "Yes"
-note = "— this adapter sends at least what the bridge sends (`StonyPermsClient.java:174` sends `server` alone) and additionally derives `world` per player, so it is not behind. Neither sibling has per-world or per-region config blocks, so there is nothing to match there"
+note = "— matches the Java adapters' per-player context set, including dimension-type (`overworld`/`the_nether`/`the_end`) and gamemode (`survival`/`creative`/`adventure`/`spectator`), and refreshes the snapshot when a world or gamemode change alters them; the catalog advertises both vocabularies"
 evidence = [
     "file:crates/stonyperms-pumpkin/src/runtime.rs",
     "file:crates/stonyperms-core/src/context.rs",
