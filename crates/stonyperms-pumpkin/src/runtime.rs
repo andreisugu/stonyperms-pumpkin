@@ -9,7 +9,7 @@
 //! first: the Wasm component may interleave callbacks, so holding a guard across an `.await`
 //! would risk a deadlock against the scheduler tick.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -35,7 +35,7 @@ use stonyperms_core::model::{
     MutationResponse, SearchResponse, TrackRecordResponse, UserRecordResponse,
 };
 use stonyperms_core::resolver::Decision;
-use stonyperms_core::sse::BoundedSseReader;
+use stonyperms_core::sse::{BoundedSseReader, ReadStop};
 use stonyperms_core::{
     CachedSnapshot, Config, Error, Lookup, ParentMode, SnapshotCache, SnapshotFetch,
     StonyPermsClient, TempModifier, Transport, Tri,
@@ -186,6 +186,10 @@ pub struct ConfigReloadSummary {
     pub web_paste_url_changed: bool,
     /// Safe settings that changed and were applied without a restart.
     pub applied_fields: Vec<&'static str>,
+    /// True when `chat.contexts` changed and command trees must be resent.
+    pub contexts_changed: bool,
+    /// True when display formatting transitioned from enabled to disabled.
+    pub display_disabled: bool,
     /// Structural fields that changed on disk and still require a plugin restart.
     pub restart_required_fields: Vec<&'static str>,
 }
@@ -201,6 +205,9 @@ pub struct Runtime {
     config: Config,
     /// Effective configuration with hot-reloaded safe settings applied.
     active_config: RwLock<Config>,
+    /// JSON for the last display component this adapter set per player, used to
+    /// restore only StonyPerms-owned names when display formatting is disabled.
+    display_names: Mutex<HashMap<Uuid, String>>,
     web_urls: RwLock<WebUrls>,
     data_folder: PathBuf,
     backend: Backend,
@@ -295,6 +302,7 @@ impl Runtime {
         Self {
             active_config: RwLock::new(config.clone()),
             config,
+            display_names: Mutex::new(HashMap::new()),
             web_urls: RwLock::new(web_urls),
             data_folder,
             backend: Backend::Bridge(Box::new(client)),
@@ -328,6 +336,7 @@ impl Runtime {
         Ok(Self {
             active_config: RwLock::new(config.clone()),
             config,
+            display_names: Mutex::new(HashMap::new()),
             web_urls: RwLock::new(web_urls),
             data_folder,
             backend: Backend::Standalone(Box::new(backend)),
@@ -450,6 +459,8 @@ impl Runtime {
         }
         let loaded = Config::load(&path)?;
         let current = self.config();
+        let contexts_changed = current.chat.contexts != loaded.chat.contexts;
+        let display_disabled = current.chat.display && !loaded.chat.display;
         let mut restart_required_fields = Vec::new();
         let mut require_restart = |changed: bool, field: &'static str| {
             if changed {
@@ -608,6 +619,8 @@ impl Runtime {
             web_base_url_changed,
             web_paste_url_changed,
             applied_fields,
+            contexts_changed,
+            display_disabled,
             restart_required_fields,
         })
     }
@@ -741,6 +754,10 @@ impl Runtime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.invalidate_user(uuid);
+        self.display_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&uuid);
     }
 
     /// Refreshes a player's snapshot for a destination world.
@@ -1247,10 +1264,18 @@ impl Runtime {
         }
         let moved =
             restarted || revision.is_some_and(|revision| revision > self.current_revision());
-        if !moved {
-            return Ok(0);
+        let refreshed = if moved {
+            self.refresh_all(server).await?
+        } else {
+            0
+        };
+        // Transport failures and unexpected hub disconnects usually arrive as a
+        // completed BoundedRead rather than Err. Resync after applying any frames
+        // so fail-closed command graphs cannot remain stale until the next refresh.
+        if event_read_needs_resync(read.stop) {
+            self.reload_commands().await;
         }
-        self.refresh_all(server).await
+        Ok(refreshed)
     }
 
     /// Starts recording permission decisions for `/stonyperms verbose`.
@@ -1480,9 +1505,36 @@ impl Runtime {
         };
         let name = player.get_name();
         let display = crate::chat::format_display_name(&config, &prefix, &name, &suffix);
-        player.set_display_name(
-            pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&display, '&'),
+        let component =
+            pumpkin_plugin_api::TextComponent::from_legacy_string_with_code(&display, '&');
+        let json = component.to_json();
+        player.set_display_name(component);
+        self.display_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(uuid_of(player), json);
+    }
+
+    /// Restores default names only where the current component is still the exact
+    /// JSON this adapter last wrote. Names changed by another plugin are left alone.
+    pub fn restore_display_names(&self, server: &Server) {
+        let tracked = std::mem::take(
+            &mut *self
+                .display_names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        for (uuid, json) in tracked {
+            let (high, low) = uuid.as_u64_pair();
+            let Some(player) =
+                server.get_player_by_uuid(pumpkin_plugin_api::uuid::Uuid { high, low })
+            else {
+                continue;
+            };
+            if player.get_display_name().to_json() == json {
+                player.clear_display_name();
+            }
+        }
     }
 
     /// Highest revision the cache has accepted.
@@ -3017,6 +3069,13 @@ fn decision_for(
     stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts)
 }
 
+/// Whether an SSE read ended in a way that can leave command graphs stale.
+/// Deadlines and frame caps are intentional bounded reads, not outages.
+#[must_use]
+pub(crate) const fn event_read_needs_resync(stop: ReadStop) -> bool {
+    matches!(stop, ReadStop::Transport | ReadStop::EndOfStream)
+}
+
 /// Human-readable Minecraft dimension type for the `dimension-type` context.
 ///
 /// Pumpkin reports namespaced dimension identifiers (`minecraft:the_nether`);
@@ -3294,6 +3353,14 @@ mod tests {
         let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
         assert_eq!(decision.value, Tri::Undefined);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn only_interrupted_event_reads_require_command_resync() {
+        assert!(event_read_needs_resync(ReadStop::Transport));
+        assert!(event_read_needs_resync(ReadStop::EndOfStream));
+        assert!(!event_read_needs_resync(ReadStop::Deadline));
+        assert!(!event_read_needs_resync(ReadStop::FrameCap));
     }
 
     #[test]
@@ -4198,6 +4265,8 @@ allowed_plugins = ["new-plugin"]
         };
         assert!(summary.web_base_url_changed);
         assert!(summary.web_paste_url_changed);
+        assert!(summary.contexts_changed);
+        assert!(!summary.display_disabled);
         assert!(summary.applied_fields.contains(&"chat/display"));
         assert!(summary.applied_fields.contains(&"bridge/policy"));
         assert!(summary.applied_fields.contains(&"ipc.allowed_plugins"));
@@ -4228,6 +4297,16 @@ allowed_plugins = ["new-plugin"]
         assert_eq!(active.bridge.refresh_seconds, 30);
         assert_eq!(runtime.web_base_url(), "https://web-two.example.com");
         assert_eq!(runtime.web_paste_url(), "https://paste-two.example.com");
+
+        let disabled_toml = updated_toml.replace("display = true", "display = false");
+        assert!(std::fs::write(&config_path, disabled_toml).is_ok());
+        let disabled_summary = runtime.reload_config();
+        assert!(disabled_summary.is_ok());
+        let Ok(disabled_summary) = disabled_summary else {
+            return;
+        };
+        assert!(disabled_summary.display_disabled);
+        assert!(!runtime.config().chat.display);
 
         std::fs::remove_dir_all(&directory).ok();
     }

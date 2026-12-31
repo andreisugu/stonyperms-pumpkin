@@ -280,7 +280,7 @@ evidence = [
 [[claims]]
 id = "command-tree-resync"
 capability = "Mid-session command-tree resync (`0x11`)"
-pumpkin = "`reload-commands-for-everyone` after a refresh stores a new or changed snapshot (join/world refresh and periodic/SSE batch refresh), after a snapshot becomes usable again, and after a failed refresh, so root literals filtered from the spawn-time `CCommands` packet reappear without reconnecting"
+pumpkin = "`reload-commands-for-everyone` after a refresh stores a new or changed snapshot, after a snapshot becomes usable again, after failed refreshes or interrupted SSE reads, and after context-changing config reloads (even if the following data reload fails), so root literals filtered from the spawn-time `CCommands` packet reappear without reconnecting"
 siblings = "Paper/Folia `player.updateCommands()` and Fabric/NeoForge `sendCommands(player)` on snapshot change and on unavailable apply; Velocity and Gate re-evaluate per keystroke and need no resync call"
 status = "parity"
 assessment = "Yes"
@@ -344,11 +344,11 @@ evidence = [
 [[claims]]
 id = "write-tier"
 capability = "Write tier"
-pumpkin = "Full; bridge uses `api.write_enabled` plus a distinct write token, standalone uses `standalone.write_enabled`; the write or admin node is required by default (operators pass), honored under either spelling (`stonyperms.write` or `stonyperms-pumpkin:write`, likewise admin)"
-siblings = "`stonyperms.write` plus `write.enabled`"
+pumpkin = "Full; bridge uses `api.write_enabled` plus a distinct write token, standalone uses `standalone.write_enabled`; mutating routes require the write tier plus the matching command/subtree node or write/admin (either spelling), with operators passing"
+siblings = "`write.enabled` plus the matching Gate command/subtree node or `stonyperms.write` / `stonyperms.admin`"
 status = "parity"
 assessment = "Yes"
-note = "— non-operator players must hold the write or admin node, as in both siblings, where admin implies write and operators bypass (`CommandHandler.java:72`). Set `bridge.require_write_node = false` for veto-only. Console exempt in all three. Standalone can be made read-only with `standalone.write_enabled = false`"
+note = "— non-operator players need the matching command/subtree node or generic write/admin; admin implies write and operators bypass. `bridge.require_write_node = false` enables veto-only generic-write fallback without widening read access. Console exempt in all three. Standalone can be made read-only with `standalone.write_enabled = false`"
 evidence = [
     "file:crates/stonyperms-core/src/config.rs",
     "file:crates/stonyperms-pumpkin/src/commands/mod.rs",
