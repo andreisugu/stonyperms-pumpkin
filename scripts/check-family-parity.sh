@@ -230,6 +230,13 @@ if "og-image.png" not in pages_yml:
 # 6d. Validate README links, dual-hub mentions & no stale @vX.Y.Z install pins across all 3 repos
 for name, d in (("stonyperms-gate", gate_dir), ("stonyperms-java", java_dir), ("stonyperms-pumpkin", pumpkin_dir)):
     readme = open(os.path.join(d, "README.md"), encoding="utf-8").read()
+    for banned, label in (
+        ("full LuckPerms CLI", "overbroad LuckPerms parity claim"),
+        ("full LuckPerms-style", "overbroad LuckPerms parity claim"),
+        ("LuckPerms' full command tree", "overbroad LuckPerms parity claim"),
+    ):
+        if banned in readme:
+            errors.append(f"{name}/README.md contains {label}: {banned}")
     for needle, label in (
         ('href="LICENSE"', "linked LICENSE badge"),
         ("https://stonyperms.192015145.xyz/", "StonyPermsWeb live URL"),
@@ -256,6 +263,8 @@ for sf_path in (
     os.path.join(java_dir, "docs/storefront/paper.md"),
     os.path.join(java_dir, "docs/storefront/fabric.md"),
     os.path.join(java_dir, "docs/storefront/neoforge.md"),
+    os.path.join(java_dir, "docs/storefront/mods.md"),
+    os.path.join(java_dir, "docs/storefront/hangar.md"),
     os.path.join(pumpkin_dir, "docs/storefront/pumpkin.md"),
 ):
     sf_txt = open(sf_path, encoding="utf-8").read()
@@ -270,6 +279,40 @@ for sf_path in (
             errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} missing {label}")
     if "No backports to Minecraft `1.8`–`1.21` are planned" in sf_txt:
         errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} makes a hard no-backports promise; keep it consistent with the low-priority investigation")
+    for banned, label in (
+        ("full LuckPerms CLI", "overbroad LuckPerms parity claim"),
+        ("full LuckPerms-style", "overbroad LuckPerms parity claim"),
+        ("never lock out", "absolute failure-policy promise"),
+        ("zero polling delay", "unmeasured sync latency claim"),
+        ("sub-second backend cache invalidation", "unmeasured sync latency claim"),
+        ("%stonyperms_expiry_<node>%", "incorrect Paper expiry placeholder"),
+        ("web.paste_url", "incorrect Paper opt-out key"),
+        ("github.com/DrexHD/VanillaPermissions", "external GitHub dependency install direction"),
+    ):
+        if banned in sf_txt:
+            errors.append(f"{os.path.relpath(sf_path, os.path.dirname(gate_dir))} contains {label}: {banned}")
+
+# 6d-ii. Keep bundled demo identities unmistakably fictional and provide an exact 400x400 CurseForge avatar.
+demo_src = open(os.path.join(gate_dir, "web", "demo-data.js"), encoding="utf-8").read()
+for banned in ("RestlessStone", "Notch", "Dinnerbone", "jeb_", "Larryy_", "069a79f4-44e9-4726-a5be-fca90e38aaf5"):
+    if banned in demo_src:
+        errors.append(f"web/demo-data.js contains real-looking demo identity or UUID: {banned}")
+for expected in ("DemoAdmin", "DemoModerator", "DemoBuilder", "DemoHelper", "DemoUser", "DemoVIP", "DemoPlayer"):
+    if expected not in demo_src:
+        errors.append(f"web/demo-data.js is missing fictional demo identity: {expected}")
+cf_icon = os.path.join(java_dir, "docs", "assets", "storefront-icon-curseforge.png")
+if not os.path.isfile(cf_icon):
+    errors.append("missing docs/assets/storefront-icon-curseforge.png (exact 400x400 CurseForge avatar)")
+else:
+    with open(cf_icon, "rb") as icon_file:
+        header = icon_file.read(24)
+    if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        errors.append("docs/assets/storefront-icon-curseforge.png is not a valid PNG")
+    else:
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if (width, height) != (400, 400):
+            errors.append(f"docs/assets/storefront-icon-curseforge.png is {width}x{height}; CurseForge requires exactly 400x400")
 
 # 6e. Validate declarative GitHub repo metadata manifest
 meta_path = os.path.join(gate_dir, "docs", "family-metadata.json")
