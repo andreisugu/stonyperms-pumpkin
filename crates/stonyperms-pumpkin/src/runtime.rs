@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use pumpkin_plugin_api::common::GameMode;
 use pumpkin_plugin_api::permission::PermissionLevel;
-use pumpkin_plugin_api::{Context, Player, Server};
+use pumpkin_plugin_api::{Context, Player, Server, World};
 use stonyperms_core::api::WriteResponse;
 use stonyperms_core::config::Mode;
 use stonyperms_core::local::paste_e2e::{
@@ -571,21 +572,64 @@ impl Runtime {
         cache.len()
     }
 
-    /// Builds the context map for an online player, including its world.
+    /// Builds the context map for an online player: `server` + configured
+    /// `chat.contexts`, plus `world`, `dimension-type`, and `gamemode` — the
+    /// same per-player set Paper/Fabric/NeoForge send.
     #[must_use]
     pub fn contexts_for(&self, player: &Player) -> BTreeMap<String, String> {
-        self.contexts_with_world(&player.get_world().get_name())
+        let world = player.get_world();
+        self.contexts_with_parts(
+            &world.get_name(),
+            &world.get_dimension(),
+            Some(player.get_gamemode()),
+        )
     }
 
-    /// Builds a player context map for an explicit world name.
+    /// Builds a player context map for an explicit destination world.
     ///
-    /// World-change events can fire before the player's world handle reflects the destination,
-    /// so the event's destination world name is passed in instead of re-reading the player.
+    /// World-change events can fire before the player's world handle reflects
+    /// the destination, so the event's destination `World` is passed in
+    /// instead of re-reading the player.
     #[must_use]
-    pub(crate) fn contexts_with_world(&self, world: &str) -> BTreeMap<String, String> {
+    pub fn contexts_for_world(&self, player: &Player, world: &World) -> BTreeMap<String, String> {
+        self.contexts_with_parts(
+            &world.get_name(),
+            &world.get_dimension(),
+            Some(player.get_gamemode()),
+        )
+    }
+
+    /// Builds a player context map using an explicit gamemode.
+    ///
+    /// Gamemode-change events fire before the player handle reflects the new
+    /// mode, so the event's `new_gamemode` is passed in instead of re-reading
+    /// the player.
+    #[must_use]
+    pub fn contexts_with_gamemode(
+        &self,
+        player: &Player,
+        gamemode: GameMode,
+    ) -> BTreeMap<String, String> {
+        let world = player.get_world();
+        self.contexts_with_parts(&world.get_name(), &world.get_dimension(), Some(gamemode))
+    }
+
+    fn contexts_with_parts(
+        &self,
+        world: &str,
+        dimension: &str,
+        gamemode: Option<GameMode>,
+    ) -> BTreeMap<String, String> {
         let mut contexts = self.operator_contexts();
-        if !world.trim().is_empty() {
+        let world = world.trim();
+        if !world.is_empty() {
             contexts.insert("world".to_owned(), world.to_owned());
+        }
+        if let Some(dimension_type) = dimension_type_name(dimension) {
+            contexts.insert("dimension-type".to_owned(), dimension_type);
+        }
+        if let Some(gamemode) = gamemode {
+            contexts.insert("gamemode".to_owned(), game_mode_name(gamemode).to_owned());
         }
         contexts
     }
@@ -600,8 +644,13 @@ impl Runtime {
     }
 
     /// Refreshes a player's snapshot for a destination world.
-    pub async fn refresh_world(&self, uuid: Uuid, world: &str) -> stonyperms_core::Result<()> {
-        let contexts = self.contexts_with_world(world);
+    pub async fn refresh_world(
+        &self,
+        uuid: Uuid,
+        player: &Player,
+        world: &World,
+    ) -> stonyperms_core::Result<()> {
+        let contexts = self.contexts_for_world(player, world);
         self.refresh_uuid(uuid, &contexts).await
     }
 
@@ -1584,6 +1633,23 @@ impl Runtime {
         for (key, value) in &self.config.chat.contexts {
             contexts.entry(key.clone()).or_default().push(value.clone());
         }
+        contexts.insert(
+            "dimension-type".to_owned(),
+            vec![
+                "overworld".to_owned(),
+                "the_nether".to_owned(),
+                "the_end".to_owned(),
+            ],
+        );
+        contexts.insert(
+            "gamemode".to_owned(),
+            vec![
+                "survival".to_owned(),
+                "creative".to_owned(),
+                "adventure".to_owned(),
+                "spectator".to_owned(),
+            ],
+        );
         let result = client
             .report_catalog(&self.config.server_name, &permissions, &contexts)
             .await;
@@ -2832,6 +2898,43 @@ fn decision_for(
     stonyperms_core::resolver::resolve(&entry.snapshot, permission, contexts)
 }
 
+/// Human-readable Minecraft dimension type for the `dimension-type` context.
+///
+/// Pumpkin reports namespaced dimension identifiers (`minecraft:the_nether`);
+/// Paper and Fabric send the path (`the_nether`, `overworld`, `the_end`), so
+/// strip the namespace and normalize the legacy short forms.
+#[must_use]
+pub(crate) fn dimension_type_name(dimension: &str) -> Option<String> {
+    let trimmed = dimension.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = trimmed
+        .rsplit_once(':')
+        .map(|(_, path)| path)
+        .unwrap_or(trimmed);
+    let normalized = path.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(match normalized.as_str() {
+        "nether" => "the_nether".to_owned(),
+        "end" => "the_end".to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+/// Lowercase gamemode name matching Paper/Fabric `gamemode` contexts.
+#[must_use]
+pub(crate) const fn game_mode_name(mode: GameMode) -> &'static str {
+    match mode {
+        GameMode::Survival => "survival",
+        GameMode::Creative => "creative",
+        GameMode::Adventure => "adventure",
+        GameMode::Spectator => "spectator",
+    }
+}
+
 /// Merges the outcomes of the two spellings of one aliased node: a grant in
 /// either spelling wins, an explicit deny stands only when neither grants.
 pub(crate) fn merge_alias_tri(a: Tri, b: Tri) -> Tri {
@@ -3072,6 +3175,67 @@ mod tests {
         let decision = runtime.check_cached(Uuid::from_u64_pair(1, 2), NODE, &BTreeMap::new());
         assert_eq!(decision.value, Tri::Undefined);
         assert_eq!(decision.source, UNAVAILABLE_SOURCE);
+    }
+
+    #[test]
+    fn dimension_and_gamemode_contexts_match_java_spelling() {
+        assert_eq!(
+            dimension_type_name("minecraft:overworld"),
+            Some("overworld".to_owned())
+        );
+        assert_eq!(
+            dimension_type_name("minecraft:the_nether"),
+            Some("the_nether".to_owned())
+        );
+        assert_eq!(
+            dimension_type_name("minecraft:the_end"),
+            Some("the_end".to_owned())
+        );
+        assert_eq!(
+            dimension_type_name("  Minecraft:Nether "),
+            Some("the_nether".to_owned())
+        );
+        assert_eq!(dimension_type_name("custom:sky"), Some("sky".to_owned()));
+        assert_eq!(dimension_type_name("   "), None);
+        assert_eq!(dimension_type_name("minecraft:"), None);
+        assert_eq!(game_mode_name(GameMode::Survival), "survival");
+        assert_eq!(game_mode_name(GameMode::Creative), "creative");
+        assert_eq!(game_mode_name(GameMode::Adventure), "adventure");
+        assert_eq!(game_mode_name(GameMode::Spectator), "spectator");
+    }
+
+    #[test]
+    fn player_context_map_includes_server_world_dimension_and_gamemode() {
+        let mut settings = config(false, true);
+        settings
+            .chat
+            .contexts
+            .insert("region".to_owned(), "eu".to_owned());
+        let runtime = Runtime::bridge(settings, PathBuf::from("/tmp/stonyperms-test"));
+        let contexts = runtime.contexts_with_parts(
+            "world_the_nether",
+            "minecraft:the_nether",
+            Some(GameMode::Creative),
+        );
+        assert_eq!(contexts.get("server").map(String::as_str), Some("pumpkin"));
+        assert_eq!(contexts.get("region").map(String::as_str), Some("eu"));
+        assert_eq!(
+            contexts.get("world").map(String::as_str),
+            Some("world_the_nether")
+        );
+        assert_eq!(
+            contexts.get("dimension-type").map(String::as_str),
+            Some("the_nether")
+        );
+        assert_eq!(
+            contexts.get("gamemode").map(String::as_str),
+            Some("creative")
+        );
+        // Blank world/dimension names are omitted instead of emitting empty contexts.
+        let empty = runtime.contexts_with_parts("", "minecraft:", Some(GameMode::Survival));
+        assert!(!empty.contains_key("world"));
+        assert!(!empty.contains_key("dimension-type"));
+        assert_eq!(empty.get("gamemode").map(String::as_str), Some("survival"));
     }
 
     #[test]

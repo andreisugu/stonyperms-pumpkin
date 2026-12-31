@@ -292,7 +292,8 @@ for mutating subcommands:
 In bridge mode, writes need `api.write_enabled` plus a write token distinct from the
 read token. In standalone mode writes go directly to the local store and can be
 disabled with `standalone.write_enabled = false`; non-operator players need
-`stonyperms-pumpkin:write` or `stonyperms-pumpkin:admin` (operators pass). Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`)
+the canonical `stonyperms.write` or `stonyperms.admin` node, or the colon-spelled
+`stonyperms-pumpkin:write` / `stonyperms-pumpkin:admin` (operators pass). Durations (`30d`, `12h`, `30d12h`, `permanent`) and contexts (`server=lobby`)
 are accepted wherever the Paper / Folia and Fabric / Quilt bridge accepts them.
 Parent links, permission nodes, metadata, and affixes all store expiry in standalone
 mode.

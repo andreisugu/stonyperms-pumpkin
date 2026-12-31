@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use pumpkin_plugin_api::events::{
     EventHandler, EventRef, PlayerChangeWorldEvent, PlayerChangedWorldEvent, PlayerChatEvent,
-    PlayerJoinEvent, PlayerLeaveEvent, PlayerPermissionCheckEvent,
+    PlayerGamemodeChangeEvent, PlayerJoinEvent, PlayerLeaveEvent, PlayerPermissionCheckEvent,
 };
 use pumpkin_plugin_api::{Server, scheduler};
 use tracing::warn;
@@ -209,8 +209,11 @@ impl EventHandler<PlayerChangeWorldEvent> for PlayerChangeWorld {
             return;
         }
         let uuid = uuid_of(&change.player);
-        let world = change.new_world.get_name();
-        if let Err(error) = self.runtime.refresh_world(uuid, &world).await {
+        if let Err(error) = self
+            .runtime
+            .refresh_world(uuid, &change.player, &change.new_world)
+            .await
+        {
             warn!(%error, "stonyperms world-change refresh failed");
         }
     }
@@ -232,13 +235,43 @@ impl EventHandler<PlayerChangedWorldEvent> for PlayerChangedWorld {
         }
         let wit_uuid = change.player.get_id();
         let uuid = uuid_of(&change.player);
-        let world = change.to_world.get_name();
-        if let Err(error) = self.runtime.refresh_world(uuid, &world).await {
+        if let Err(error) = self
+            .runtime
+            .refresh_world(uuid, &change.player, &change.to_world)
+            .await
+        {
             warn!(%error, "stonyperms world-change refresh failed");
         }
         if let Some(player) = server.get_player_by_uuid(wit_uuid) {
             self.runtime.update_display_name(&player);
         }
+    }
+}
+
+/// Refreshes the player's snapshot for the new gamemode context.
+pub struct PlayerGamemodeChange {
+    /// Shared adapter state.
+    pub runtime: Arc<Runtime>,
+}
+
+impl EventHandler<PlayerGamemodeChangeEvent> for PlayerGamemodeChange {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerGamemodeChangeEvent>) {
+        let Ok(change) = event.get() else {
+            return;
+        };
+        if change.cancelled {
+            return;
+        }
+        let uuid = uuid_of(&change.player);
+        // The event fires before the player handle reflects the new mode, so
+        // build the destination contexts from the event's new_gamemode.
+        let contexts = self
+            .runtime
+            .contexts_with_gamemode(&change.player, change.new_gamemode);
+        if let Err(error) = self.runtime.refresh_uuid(uuid, &contexts).await {
+            warn!(%error, "stonyperms gamemode-change refresh failed");
+        }
+        self.runtime.update_display_name(&change.player);
     }
 }
 

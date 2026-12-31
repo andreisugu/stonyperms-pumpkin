@@ -172,10 +172,14 @@ Tests for it run on the host: `cargo test --workspace --features sqlite`.
 | `enabled` | bool | `true` | Rewrite player chat messages with resolved prefixes and suffixes via `PlayerChatEvent` (untrusted message text is appended as plain text to prevent color-code injection). |
 | `format` | string | `"{prefix}{name}{suffix}&r&7: &f{message}"` | Format template (`{prefix}`, `{name}`, `{suffix}`, `{message}`). |
 | `display` | bool | `true` | Update the player display name from resolved prefixes and suffixes on join and refresh. |
-| `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to `server` and `world`. |
+| `contexts` | table | `{}` | Static contexts injected into **every** player evaluation, in addition to the built-in `server`, `world`, `dimension-type`, and `gamemode` contexts. |
 
-`chat.contexts` is the only way to add context keys beyond the two built-in
-ones. Keys are normalised to lowercase and trimmed; blank keys or values are
+Per-player contexts are `server` (when configured), `world` (world name),
+`dimension-type` (`overworld`, `the_nether`, `the_end`), and `gamemode`
+(`survival`, `creative`, `adventure`, `spectator`) — the same set Paper, Fabric,
+and NeoForge send. World-change and gamemode-change events refresh the player's
+snapshot under the new context set. `chat.contexts` is the only way to add
+context keys beyond those. Keys are normalised to lowercase and trimmed; blank keys or values are
 dropped. The Gate API bounds a context set to 16 entries, keys of 1-32
 characters (`a-z`, `0-9`, `_`, `-`), and values of at most 128 bytes.
 
