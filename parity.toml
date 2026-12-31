@@ -655,7 +655,7 @@ evidence = [
 [[claims]]
 id = "credential-model"
 capability = "Credential model"
-pumpkin = "Inline / file / env, read + distinct write token, 16-char floor"
+pumpkin = "Inline / file / env, read + distinct write token, 16-char floor, rotation files (up to 4 tokens per tier, next token retried on 401)"
 siblings = "Same model, same env names (`STONYPERMS_*`)"
 status = "parity"
 assessment = "Yes"

@@ -36,13 +36,22 @@ pub struct ApiConfig {
     pub base_url: String,
     /// Read-tier bearer token. Prefer a token file or environment variable.
     pub token: String,
-    /// Path to a single-line `0600` read-token file.
+    /// All resolved read tokens in preference order (rotation file lines).
+    /// Populated by [`Config::resolve_tokens`]; empty means fall back to
+    /// [`Self::token`] alone (inline TOML token or manually built configs).
+    #[serde(skip)]
+    pub read_tokens: Vec<String>,
+    /// Path to a `0600` read-token file (one token per line, comments and
+    /// blank lines skipped, at most 4 tokens like Gate's `LoadTokens`).
     pub token_file: String,
     /// Whether the write tier is enabled.
     pub write_enabled: bool,
     /// Write-tier bearer token. Must differ from the read token.
     pub write_token: String,
-    /// Path to a single-line `0600` write-token file.
+    /// All resolved write tokens in preference order (rotation file lines).
+    #[serde(skip)]
+    pub write_tokens: Vec<String>,
+    /// Path to a `0600` write-token file (one token per line, at most 4).
     pub write_token_file: String,
     /// Connect timeout in milliseconds.
     pub connect_timeout_ms: u64,
@@ -59,15 +68,53 @@ impl Default for ApiConfig {
         Self {
             base_url: "http://127.0.0.1:8737".to_owned(),
             token: String::new(),
+            read_tokens: Vec::new(),
             token_file: String::new(),
             write_enabled: false,
             write_token: String::new(),
+            write_tokens: Vec::new(),
             write_token_file: String::new(),
             connect_timeout_ms: 1_500,
             request_timeout_ms: 2_500,
             sse_enabled: false,
             sse_poll_seconds: 5,
         }
+    }
+}
+
+/// Maximum tokens honored from one rotation file, matching Gate's `LoadTokens`.
+pub const MAX_ROTATION_TOKENS: usize = 4;
+
+impl ApiConfig {
+    /// Effective tokens for one tier in preference order: the resolved
+    /// rotation list when populated, otherwise the single primary token.
+    /// Values are trimmed, blanks dropped, duplicates removed.
+    #[must_use]
+    pub fn tokens(&self, write: bool) -> Vec<String> {
+        let (primary, resolved) = if write {
+            (&self.write_token, &self.write_tokens)
+        } else {
+            (&self.token, &self.read_tokens)
+        };
+        let mut out: Vec<String> = Vec::new();
+        let candidates: Vec<&str> = if resolved.is_empty() {
+            vec![primary.as_str()]
+        } else {
+            resolved.iter().map(String::as_str).collect()
+        };
+        for raw in candidates {
+            let token = raw.trim();
+            if !token.is_empty() && !out.iter().any(|existing| existing == token) {
+                out.push(token.to_owned());
+            }
+        }
+        if out.is_empty() {
+            let token = primary.trim();
+            if !token.is_empty() {
+                out.push(token.to_owned());
+            }
+        }
+        out
     }
 }
 
@@ -651,8 +698,10 @@ impl Config {
         ]);
         if !env_read.is_empty() {
             self.api.token = env_read;
+            self.api.read_tokens = vec![self.api.token.clone()];
         } else if !self.api.token_file.trim().is_empty() {
-            self.api.token = read_secret(base_dir, &self.api.token_file)?;
+            self.api.read_tokens = read_secrets(base_dir, &self.api.token_file)?;
+            self.api.token = self.api.read_tokens.first().cloned().unwrap_or_default();
         }
 
         if self.api.write_enabled {
@@ -663,8 +712,10 @@ impl Config {
             ]);
             if !env_write.is_empty() {
                 self.api.write_token = env_write;
+                self.api.write_tokens = vec![self.api.write_token.clone()];
             } else if !self.api.write_token_file.trim().is_empty() {
-                self.api.write_token = read_secret(base_dir, &self.api.write_token_file)?;
+                self.api.write_tokens = read_secrets(base_dir, &self.api.write_token_file)?;
+                self.api.write_token = self.api.write_tokens.first().cloned().unwrap_or_default();
             }
         }
         Ok(())
@@ -679,9 +730,21 @@ impl Config {
         if self.mode == Mode::Bridge {
             validate_base_url(&self.api.base_url)?;
             validate_token(&self.api.token, "bridge read token")?;
+            for token in &self.api.read_tokens {
+                validate_token(token, "bridge read token")?;
+            }
             if self.api.write_enabled {
                 validate_token(&self.api.write_token, "bridge write token")?;
-                if self.api.write_token.trim() == self.api.token.trim() {
+                for token in &self.api.write_tokens {
+                    validate_token(token, "bridge write token")?;
+                }
+                let read_tokens = self.api.tokens(false);
+                let overlap = self
+                    .api
+                    .tokens(true)
+                    .iter()
+                    .any(|token| read_tokens.contains(token));
+                if overlap {
                     return Err(Error::Config(
                         "read and write tokens must be distinct".to_owned(),
                     ));
@@ -944,7 +1007,9 @@ fn validate_token(raw: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_secret(base_dir: &Path, configured: &str) -> Result<String> {
+/// Reads a rotation token file: every non-blank, non-comment line is one
+/// token, in file order, capped at [`MAX_ROTATION_TOKENS`] like Gate.
+fn read_secrets(base_dir: &Path, configured: &str) -> Result<Vec<String>> {
     let path = Path::new(configured);
     let path = if path.is_absolute() {
         path.to_path_buf()
@@ -953,19 +1018,25 @@ fn read_secret(base_dir: &Path, configured: &str) -> Result<String> {
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-    let token = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .unwrap_or("")
-        .to_owned();
-    if token.is_empty() {
+    let mut tokens: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !tokens.iter().any(|existing| existing == line) {
+            tokens.push(line.to_owned());
+        }
+        if tokens.len() >= MAX_ROTATION_TOKENS {
+            break;
+        }
+    }
+    if tokens.is_empty() {
         return Err(Error::Config(format!(
             "{} does not contain a token",
             path.display()
         )));
     }
-    Ok(token)
+    Ok(tokens)
 }
 
 fn env_secret(names: &[&str]) -> String {
@@ -1240,7 +1311,19 @@ allowed_plugins = ["speedcontrol"]
         let cfg = Config::load(dir.path().join("config.toml"))?;
         assert_eq!(cfg.api.base_url, "https://[::1]:8737");
         assert_eq!(cfg.api.token, "read-token-0123456789abcdef");
+        assert_eq!(
+            cfg.api.read_tokens,
+            vec![
+                "read-token-0123456789abcdef".to_owned(),
+                "second-token-0123456789".to_owned()
+            ]
+        );
+        assert_eq!(cfg.api.tokens(false), cfg.api.read_tokens);
         assert_eq!(cfg.api.write_token, "write-token-fedcba9876543210");
+        assert_eq!(
+            cfg.api.write_tokens,
+            vec!["write-token-fedcba9876543210".to_owned()]
+        );
         assert_eq!(cfg.request_timeout(), Duration::from_millis(250));
         assert_eq!(cfg.refresh_interval(), Duration::from_secs(5));
         assert_eq!(cfg.sse_poll_interval(), Duration::from_secs(1));
@@ -1253,6 +1336,26 @@ allowed_plugins = ["speedcontrol"]
         assert!(cfg.chat.enabled);
         assert!(cfg.chat.display);
         assert!(cfg.ipc.allows("speedcontrol"));
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_token_file_caps_at_four_tokens()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut lines = String::new();
+        for i in 0..6 {
+            lines.push_str(&format!("token-{i}-0123456789abcdef\n"));
+        }
+        std::fs::write(dir.path().join("read.token"), lines)?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "mode = \"bridge\"\nserver_name = \"p\"\n[api]\nbase_url = \"http://127.0.0.1:8737\"\ntoken_file = \"read.token\"\n",
+        )?;
+        let cfg = Config::load(dir.path().join("config.toml"))?;
+        assert_eq!(cfg.api.read_tokens.len(), MAX_ROTATION_TOKENS);
+        assert_eq!(cfg.api.token, "token-0-0123456789abcdef");
+        assert_eq!(cfg.api.tokens(false).len(), MAX_ROTATION_TOKENS);
         Ok(())
     }
 
