@@ -310,7 +310,7 @@ mode.
 | Permission evaluation, contexts, ETag caching, credential model | Yes | Yes |
 | `fail_closed` / stale-grace policy | Yes | Yes |
 | `/stonyperms` diagnostics and the full `user`/`group`/`track` trees | Yes | Yes |
-| Write tier | Yes; bridge `api.write_enabled` + token, standalone `standalone.write_enabled`, plus `stonyperms-pumpkin:write`/`admin` (operators pass) | Yes, plus a `stonyperms.write` node |
+| Write tier | Yes; bridge `api.write_enabled` + token, standalone `standalone.write_enabled`, plus the matching command/subtree node or write/admin in either spelling (operators pass) | Yes, plus matching Gate command/subtree nodes or `stonyperms.write` |
 | Standalone JSON storage | Yes, with expiry | Yes, with expiry |
 | Standalone SQLite storage (`sqlite` feature) | Yes, Gate's schema; `mysql`/`mariadb`/`postgres` refused | Yes, via HikariCP |
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |

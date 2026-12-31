@@ -164,8 +164,8 @@ web_paste_url = "https://stonyperms-paste.192015145.xyz" # set "" to disable rel
 ### Permissions & First-Time Setup
 
 - **Initial access:** The server console and operators (OP level 3+) have break-glass access to \`/stonyperms\` / \`/sp\` immediately on a fresh install.
-- **Permission nodes:** \`stonyperms-pumpkin:write\` grants general \`/sp\` usage and user/group/track/editor mutations (in \`bridge\` mode, mutations also require \`bridge.write_enabled = true\` and a distinct \`write_token\` / \`write_token_file\`); \`stonyperms-pumpkin:admin\` inherits \`write\` and unlocks \`reload\`, \`reloadconfig\`, \`sync\`, \`log\`, \`export\`, and \`import\`.
-- **Command-list refresh note:** Pumpkin's WIT v0.2 API does not expose a live command-tree resend call yet, so permission changes take effect immediately on checks while client-side tab-completion lists refresh on reconnect.
+- **Permission nodes:** Admin and write nodes work in either spelling (\`stonyperms.admin\` / \`stonyperms-pumpkin:admin\` and \`stonyperms.write\` / \`stonyperms-pumpkin:write\`). Fine-grained Gate nodes such as \`stonyperms.info\`, \`stonyperms.check\`, \`stonyperms.user\`, and \`stonyperms.group\` authorize their corresponding commands and subtrees. Mutating routes also require the write tier plus the matching command/subtree node or generic write/admin; operators pass as break-glass.
+- **Command-list refresh:** The adapter resends command trees after snapshot changes, failed refreshes or interrupted event reads, and context-changing \`reloadconfig\` runs, so permission changes update client tab-completion without reconnecting.
 
 ---
 

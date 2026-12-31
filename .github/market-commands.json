@@ -2,7 +2,7 @@
   {
     "name": "stonyperms",
     "aliases": ["sp"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.use",
     "description": {
       "en-US": "Root command for managing permissions, groups, tracks, prefixes, suffixes, metadata, bulk updates, exports, and StonyPermsWeb sessions."
     },
@@ -11,7 +11,7 @@
   {
     "name": "stonyperms help [topic|page]",
     "aliases": ["sp help", "stonyperms ?", "sp ?"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.use",
     "description": {
       "en-US": "Show interactive help pages (1-4) or topic guides (general, user, group, track, meta, bulkupdate, editor, log, contexts)."
     },
@@ -20,7 +20,7 @@
   {
     "name": "stonyperms info",
     "aliases": ["stonyperms status", "sp info", "sp status"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.info",
     "description": {
       "en-US": "Show version, platform, mode, server context, storage/API source, revision, write state, cache count, observed permissions, and SSE/poll status."
     },
@@ -29,7 +29,7 @@
   {
     "name": "stonyperms health",
     "aliases": ["sp health"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.info",
     "description": {
       "en-US": "Check local store or connected Gate/Velocity hub health, schema version, revision, write state, and SSE status."
     },
@@ -38,7 +38,7 @@
   {
     "name": "stonyperms refresh [player]",
     "aliases": ["sp refresh"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.info",
     "description": {
       "en-US": "Refresh cached permission snapshots for all online players or one specific player."
     },
@@ -47,7 +47,7 @@
   {
     "name": "stonyperms check <player> <permission>",
     "aliases": ["sp check"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.check",
     "description": {
       "en-US": "Evaluate a permission node for a player (supports unquoted colon nodes such as minecraft:command.teleport) and display the matching source."
     },
@@ -56,7 +56,7 @@
   {
     "name": "stonyperms search <query>",
     "aliases": ["sp search"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.search",
     "description": {
       "en-US": "Search groups and users for matching permission nodes, with paginated results."
     },
@@ -65,7 +65,7 @@
   {
     "name": "stonyperms verbose <record|stop|show|paste|clear>",
     "aliases": ["stonyperms v", "sp verbose", "sp v"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.verbose",
     "description": {
       "en-US": "Record, inspect, clear, or paste live permission checks (with optional subject/query filters) to StonyPermsWeb."
     },
@@ -74,7 +74,7 @@
   {
     "name": "stonyperms tree [root] [player]",
     "aliases": ["sp tree"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.tree",
     "description": {
       "en-US": "Generate a StonyPermsWeb permission tree viewer link, optionally filtered by root prefix and color-coded for a player."
     },
@@ -83,7 +83,7 @@
   {
     "name": "stonyperms editor",
     "aliases": ["stonyperms ed", "sp editor", "sp ed"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.editor",
     "description": {
       "en-US": "Open StonyPermsWeb with live-save in bridge mode or zero-knowledge SP1E encrypted links (with offline fallback) in standalone mode."
     },
@@ -92,7 +92,7 @@
   {
     "name": "stonyperms applyedits <code|file <name>>",
     "aliases": ["stonyperms applyedit", "sp applyedits", "sp applyedit"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.applyedits",
     "description": {
       "en-US": "Apply changes saved from StonyPermsWeb using an sp_, p1_, sp1_, or sp2_ code or an exported .spedit file."
     },
@@ -101,7 +101,7 @@
   {
     "name": "stonyperms bulkupdate <scope> <action> ...",
     "aliases": ["sp bulkupdate"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.bulkupdate",
     "description": {
       "en-US": "Preview and confirm bulk permission/context updates or deletions across all, groups, or users with where/and constraints."
     },
@@ -110,7 +110,7 @@
   {
     "name": "stonyperms reload [remote]",
     "aliases": ["sp reload"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.sync",
     "description": {
       "en-US": "Reload local storage/caches, or pass remote to reload the connected Gate/Velocity hub."
     },
@@ -119,7 +119,7 @@
   {
     "name": "stonyperms reloadconfig",
     "aliases": ["sp reloadconfig"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.sync",
     "description": {
       "en-US": "Hot-reload standalone web_base_url and web_paste_url settings from config.toml and report fields requiring a restart."
     },
@@ -128,7 +128,7 @@
   {
     "name": "stonyperms sync",
     "aliases": ["stonyperms networksync", "sp sync", "sp networksync"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.sync",
     "description": {
       "en-US": "Reload permissions from storage/hub and refresh all online players across the network."
     },
@@ -137,7 +137,7 @@
   {
     "name": "stonyperms log [filters]",
     "aliases": ["stonyperms logs", "stonyperms history", "sp log", "sp logs", "sp history"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.log",
     "description": {
       "en-US": "Inspect the audit log (recent, userhistory, grouphistory, trackhistory, or search filters)."
     },
@@ -146,7 +146,7 @@
   {
     "name": "stonyperms export [name]",
     "aliases": ["sp export"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.export",
     "description": {
       "en-US": "Export groups, users, tracks, and logs to a Gate/Java-compatible .json or .json.gz bundle."
     },
@@ -155,7 +155,7 @@
   {
     "name": "stonyperms import [luckperms] <name> [--replace]",
     "aliases": ["sp import"],
-    "permission": "stonyperms-pumpkin:admin",
+    "permission": "stonyperms.import",
     "description": {
       "en-US": "Import a StonyPerms bundle or LuckPerms export (.json / .json.gz), merging by default or replacing with --replace."
     },
@@ -164,7 +164,7 @@
   {
     "name": "stonyperms creategroup <name> [weight] [display]",
     "aliases": ["sp creategroup"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.creategroup",
     "description": {
       "en-US": "Create a new permission group with optional weight and display name."
     },
@@ -173,7 +173,7 @@
   {
     "name": "stonyperms deletegroup <name>",
     "aliases": ["sp deletegroup"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.deletegroup",
     "description": {
       "en-US": "Delete a permission group and clean up dangling references."
     },
@@ -182,7 +182,7 @@
   {
     "name": "stonyperms listgroups",
     "aliases": ["stonyperms groups", "sp listgroups", "sp groups"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.listgroups",
     "description": {
       "en-US": "List all permission groups ordered by weight with quick Info/Members actions."
     },
@@ -191,7 +191,7 @@
   {
     "name": "stonyperms createtrack <name> [groups...]",
     "aliases": ["sp createtrack"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.createtrack",
     "description": {
       "en-US": "Create a promotion track with an optional ordered list of groups."
     },
@@ -200,7 +200,7 @@
   {
     "name": "stonyperms deletetrack <name>",
     "aliases": ["sp deletetrack"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.deletetrack",
     "description": {
       "en-US": "Delete a promotion track."
     },
@@ -209,7 +209,7 @@
   {
     "name": "stonyperms listtracks",
     "aliases": ["stonyperms tracks", "sp listtracks", "sp tracks"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.listtracks",
     "description": {
       "en-US": "List all promotion tracks and their ordered group chains."
     },
@@ -218,7 +218,7 @@
   {
     "name": "stonyperms user <player> <action>",
     "aliases": ["stonyperms u", "sp user", "sp u"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.user",
     "description": {
       "en-US": "Manage a user: info, groups, parents, permission|perm|p|perms|permissions (info/check/set/settemp/unset/unsettemp/clear), parent (info/add/addtemp/accumulate/set/remove/removetemp/setprimary/switchprimarygroup/settrack/cleartrack/clear), meta|m, prefix, suffix, add, remove, setprimary|primarygroup, promote, demote, showtracks, editor|ed, clone, clear."
     },
@@ -227,7 +227,7 @@
   {
     "name": "stonyperms group <name|list> <action>",
     "aliases": ["stonyperms g", "sp group", "sp g"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.group",
     "description": {
       "en-US": "Manage a group: list, info, members|listmembers, showtracks, create, delete, rename, clone, clear, setweight|weight, displayname|setdisplayname, editor|ed, permission|perm|p|perms|permissions (info/check/set/settemp/unset/unsettemp/clear), parent (info/add/addtemp/accumulate/set/remove/removetemp/settrack/cleartrack/clear), meta|m, prefix, suffix."
     },
@@ -236,7 +236,7 @@
   {
     "name": "stonyperms track <name|list> <action>",
     "aliases": ["stonyperms t", "sp track", "sp t"],
-    "permission": "stonyperms-pumpkin:write",
+    "permission": "stonyperms.track",
     "description": {
       "en-US": "Manage a promotion track: list, info, create, delete, set, append|add, insert, remove, clear, rename, clone, editor|ed."
     },
