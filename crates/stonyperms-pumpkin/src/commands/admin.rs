@@ -1030,9 +1030,15 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
         context.send("&cUsage: /stonyperms reloadconfig (local configuration only)");
         return;
     }
+    let mut resend_command_trees = false;
+    let mut restore_display_names = false;
     if reload_config {
         match context.runtime.reload_config() {
-            Ok(summary) => send_config_reload_summary(context, &summary),
+            Ok(summary) => {
+                resend_command_trees = summary.contexts_changed;
+                restore_display_names = summary.display_disabled;
+                send_config_reload_summary(context, &summary);
+            }
             Err(error) => {
                 context.send_err(
                     "Config reload failed; keeping the previous configuration",
@@ -1041,6 +1047,15 @@ pub(crate) async fn reload(context: &Ctx<'_>, remote: bool, reload_config: bool)
                 return;
             }
         }
+    }
+    if resend_command_trees {
+        // Context changes can grant or revoke root literals. Resend immediately,
+        // before the subsequent storage reload, so even a failed data reload cannot
+        // leave standalone players with the old command graph.
+        context.runtime.reload_commands().await;
+    }
+    if restore_display_names {
+        context.runtime.restore_display_names(context.server);
     }
     if context.runtime.is_standalone() {
         let actor = context.actor();

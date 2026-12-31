@@ -110,8 +110,11 @@ codes and `imports/<name>.spedit` files (`/stonyperms applyedits file <name>`) r
 supported. Run `/stonyperms reloadconfig` to hot-reload `web_base_url` and
 `web_paste_url`, chat/display settings, IPC allowlists, and bridge failure/stale/OP
 policy in either mode. Connection, credential, storage, mode, actor, and scheduler
-changes are reported as restart-required instead of being half-applied. Bridge mode
-still asks Gate or Velocity for a live-save session instead.
+changes are reported as restart-required instead of being half-applied. Context
+changes resend command trees even if the following data reload fails. Disabling
+display formatting restores only names previously written by this adapter, leaving
+other plugins' custom names untouched. Bridge mode still asks Gate or Velocity for
+a live-save session instead.
 
 `/stonyperms reload` reloads permission data only; `/stonyperms reloadconfig`
 re-reads configuration and then reloads data; `/stonyperms sync` reloads the
