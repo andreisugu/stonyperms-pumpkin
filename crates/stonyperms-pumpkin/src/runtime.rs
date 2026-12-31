@@ -822,6 +822,11 @@ impl Runtime {
             }
             Err(error) => {
                 self.record_error(&error);
+                // Mirror Paper's `applyUnavailable` resync: a failed refresh
+                // can leave the player with no usable snapshot (fail-closed
+                // deny), so the client graph must be rebuilt against the
+                // deny instead of keeping roots the server will refuse.
+                self.reload_commands().await;
                 return Err(error);
             }
         };
@@ -920,6 +925,9 @@ impl Runtime {
                     }
                     Err(error) => {
                         self.record_error(&error);
+                        // Same unavailable-state resync as `refresh_uuid`:
+                        // rebuild client command graphs against the deny.
+                        self.reload_commands().await;
                         return Err(error);
                     }
                 }
@@ -1024,7 +1032,13 @@ impl Runtime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *slot = Some(reader);
         }
-        let read = outcome?;
+        let read = match outcome {
+            Ok(read) => read,
+            Err(error) => {
+                self.reload_commands().await;
+                return Err(error);
+            }
+        };
         let revision = read.max_revision();
         let connected_gen = read.connected_generation();
         let changes = read.change_frames().count();
