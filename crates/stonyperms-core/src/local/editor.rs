@@ -36,7 +36,7 @@ pub const MAX_PORTABLE_CODE_BYTES: usize = 64 << 10;
 /// Maximum number of users included in an editor snapshot, matching Gate/Java.
 pub(crate) const MAX_EDITOR_USERS: usize = 500;
 /// Maximum number of known permissions included in an editor snapshot, matching Gate/Java.
-pub(crate) const MAX_KNOWN_PERMISSIONS: usize = 5000;
+pub const MAX_KNOWN_PERMISSIONS: usize = 5000;
 /// Maximum entries allowed in one context map.
 const MAX_EDITOR_CONTEXTS: usize = 16;
 /// Maximum bytes in editor text fields (display name, metadata value, context value).

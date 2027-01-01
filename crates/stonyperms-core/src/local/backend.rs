@@ -479,6 +479,31 @@ impl<S: LocalStorage> LocalBackend<S> {
         json!({ "revision": revision, "groups": groups })
     }
 
+    /// Returns sorted unique permission node keys stored on groups and users.
+    #[must_use]
+    pub fn stored_permission_keys(&self) -> Vec<String> {
+        let engine = self.engine();
+        let data = engine.data();
+        let mut keys = BTreeSet::new();
+        for group in data.groups.values() {
+            for node in &group.nodes {
+                let key = node.key.trim();
+                if !key.is_empty() {
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        for user in data.users.values() {
+            for node in &user.nodes {
+                let key = node.key.trim();
+                if !key.is_empty() {
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        keys.into_iter().collect()
+    }
+
     /// Mirrors `GET /v1/groups/{name}`.
     ///
     /// Returns a `404 group_not_found` API error for unknown groups.

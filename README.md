@@ -170,11 +170,15 @@ and `banip`/`pardonip` without hyphens), StonyPerms checks the exact
 `minecraft:command.<cmd>` node first and falls back to `minecraft.command.<cmd>`
 (dot, mapping `banip` → `ban-ip` and `pardonip` → `pardon-ip`) only when the exact
 node evaluates to `undefined`, so shared cross-network rules work seamlessly
-alongside Paper and Fabric `VanillaPermissions`. Because Pumpkin's WIT v0.2 host
-API has no permission-registry listing method, autocomplete suggests only StonyPerms'
-own nodes, nodes stored in your groups/users, and nodes actually observed in
-`PlayerPermissionCheckEvent` (use `/sp verbose record` to discover checks that have
-not fired yet). Pumpkin's WIT v0.2 API exposes `reload-commands-for-everyone` on the host context
+alongside Paper and Fabric `VanillaPermissions`. Because Pumpkin's plugin API exposes `Server::get_all_permissions()`
+(WIT `get-all-permissions`), autocomplete suggests StonyPerms' own nodes, every
+permission registered by Pumpkin or an installed plugin, nodes stored in your
+groups/users (standalone), and nodes actually observed in
+`PlayerPermissionCheckEvent` (use `/sp verbose record` to discover checks that
+have not fired yet). The same merged vocabulary feeds editor/tree sessions and
+backend catalog reports so plugin-registered nodes such as StonyObelisks'
+`command.menu`/`command.warp` appear even when their manager short-circuits the
+permission check. Pumpkin's WIT v0.2 API exposes `reload-commands-for-everyone` on the host context
 (whole-server, no per-player variant), so the adapter resends command trees after snapshot
 refreshes store new or changed data — and after failed refreshes — mirroring the Java
 adapters' mid-session `updateCommands()` resync; root literals filtered from the
