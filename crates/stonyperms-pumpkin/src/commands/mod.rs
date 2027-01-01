@@ -2030,17 +2030,27 @@ mod tests {
     }
 
     #[test]
-    fn suggest_permissions_returns_only_declared_and_observed_nodes() {
+    fn suggest_permissions_returns_declared_registered_and_observed_nodes() {
         let cfg = stonyperms_core::Config {
             mode: stonyperms_core::config::Mode::Bridge,
             ..stonyperms_core::Config::default()
         };
         let rt = Runtime::bridge(cfg, std::path::PathBuf::from("/tmp/sp-obs-test"));
+        rt.set_registered_permissions_for_test(&[
+            "stonyobelisks:command.menu",
+            "stonyobelisks:command.warp",
+        ]);
         let initial = rt.known_permissions();
         assert!(initial.contains(&"stonyperms-pumpkin:admin".to_owned()));
+        assert!(initial.contains(&"stonyobelisks:command.menu".to_owned()));
+        assert!(initial.contains(&"stonyobelisks:command.warp".to_owned()));
         assert!(!initial.iter().any(|p| p.starts_with("gate.")));
         assert!(!initial.iter().any(|p| p.starts_with("minecraft:")));
         assert!(!initial.iter().any(|p| p.starts_with("minecraft.")));
+        assert_eq!(
+            suggest_permissions_from(&initial, "stonyobelisks:command."),
+            vec!["stonyobelisks:command.menu", "stonyobelisks:command.warp",]
+        );
 
         rt.record_observed_permission("minecraft:command.gamemode");
         rt.record_observed_permission("myplugin:fly");
