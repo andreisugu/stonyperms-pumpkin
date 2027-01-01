@@ -201,6 +201,26 @@ const MAX_REGISTERED_PERMISSIONS: usize = 20_000;
 /// Maximum byte length of a single observed or registered permission node.
 const MAX_OBSERVED_PERM_LEN: usize = 256;
 
+/// Base extras always preserved for a session plus optional registry additions that fit
+/// within the editor's known-permission budget.
+struct PermissionExtrasPlan {
+    extras: Vec<String>,
+    registry: Vec<String>,
+}
+
+/// Writes the planned base extras and up to `registry_limit` optional registry additions.
+fn apply_permission_extras_plan(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    plan: &PermissionExtrasPlan,
+    registry_limit: usize,
+) {
+    let mut extras = plan.extras.clone();
+    extras.extend(plan.registry.iter().take(registry_limit).cloned());
+    if !extras.is_empty() {
+        obj.insert("extraPermissions".to_owned(), serde_json::json!(extras));
+    }
+}
+
 /// Returns a trimmed, printable permission node, or `None` when the input is unusable.
 fn normalized_permission_node(raw: &str) -> Option<&str> {
     let clean = raw.trim();
@@ -462,12 +482,17 @@ impl Runtime {
     }
 
     fn merge_observed_permissions(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
-        let mut discovered: BTreeSet<String> = self.observed_permissions().into_iter().collect();
-        discovered.extend(self.registered_permissions());
-        discovered.extend(self.stored_permissions());
-        if discovered.is_empty() {
-            return;
-        }
+        let plan = self.permission_extras_plan(obj);
+        apply_permission_extras_plan(obj, &plan, plan.registry.len());
+    }
+
+    /// Splits extra editor vocabulary into always-preserved entries (existing caller extras,
+    /// observed nodes, and stored standalone nodes) and optional server-registry additions
+    /// that may fill the remaining editor budget.
+    fn permission_extras_plan(
+        &self,
+        obj: &serde_json::Map<String, serde_json::Value>,
+    ) -> PermissionExtrasPlan {
         let mut extras: Vec<String> = obj
             .get("extraPermissions")
             .and_then(serde_json::Value::as_array)
@@ -479,12 +504,38 @@ impl Runtime {
             })
             .unwrap_or_default();
         let mut seen: BTreeSet<String> = extras.iter().cloned().collect();
-        for permission in discovered {
+        let mut vocabulary: BTreeSet<String> = stonyperms_core::local::DEFAULT_KNOWN_PERMISSIONS
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        vocabulary.extend(extras.iter().cloned());
+        let observed = self.observed_permissions();
+        let stored = self.stored_permissions();
+        for permission in observed.into_iter().chain(stored) {
             if seen.insert(permission.clone()) {
-                extras.push(permission);
+                extras.push(permission.clone());
             }
+            vocabulary.insert(permission);
         }
-        obj.insert("extraPermissions".to_owned(), serde_json::json!(extras));
+
+        let mut remaining =
+            stonyperms_core::local::MAX_KNOWN_PERMISSIONS.saturating_sub(vocabulary.len());
+        let mut registry = Vec::new();
+        for permission in self.registered_permissions() {
+            if seen.contains(&permission) {
+                continue;
+            }
+            let adds_vocabulary = !vocabulary.contains(&permission);
+            if adds_vocabulary {
+                if remaining == 0 {
+                    continue;
+                }
+                remaining -= 1;
+                vocabulary.insert(permission.clone());
+            }
+            registry.push(permission);
+        }
+        PermissionExtrasPlan { extras, registry }
     }
 
     /// Returns a sorted snapshot of runtime-observed permission nodes only.
@@ -2068,11 +2119,13 @@ impl Runtime {
         mut request: serde_json::Value,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<CreatedSession> {
-        if let Some(obj) = request.as_object_mut() {
-            self.merge_observed_permissions(obj);
-        }
         match &self.backend {
-            Backend::Bridge(client) => client.create_editor_session(request, actor).await,
+            Backend::Bridge(client) => {
+                if let Some(obj) = request.as_object_mut() {
+                    self.merge_observed_permissions(obj);
+                }
+                client.create_editor_session(request, actor).await
+            }
             Backend::Standalone(local) => {
                 let config = self.config();
                 if !config.standalone.write_enabled {
@@ -2093,7 +2146,39 @@ impl Runtime {
                         obj.insert("extraContexts".to_owned(), serde_json::json!(extras));
                     }
                 }
-                let prepared = local.prepare_editor_session(&request, actor)?;
+                let plan = request.as_object().map_or_else(
+                    || PermissionExtrasPlan {
+                        extras: Vec::new(),
+                        registry: Vec::new(),
+                    },
+                    |obj| self.permission_extras_plan(obj),
+                );
+                let make_request = |registry_limit: usize| {
+                    let mut candidate = request.clone();
+                    if let Some(obj) = candidate.as_object_mut() {
+                        apply_permission_extras_plan(obj, &plan, registry_limit);
+                    }
+                    candidate
+                };
+                let prepare =
+                    |candidate: &serde_json::Value| local.prepare_editor_session(candidate, actor);
+                let mut prepared = prepare(&make_request(plan.registry.len()))?;
+                let web_base_url = self.web_base_url();
+                let web_paste_url = self.web_paste_url();
+                let inline_only = web_paste_url.trim().is_empty();
+                if inline_only
+                    && prepared.payload_json.len() > MAX_PORTABLE_CODE_BYTES
+                    && let Some(fitted) = fit_inline_registry_budget(
+                        &request,
+                        &plan,
+                        prepare,
+                        |candidate: &stonyperms_core::local::PreparedEditorSession| {
+                            candidate.payload_json.len()
+                        },
+                    )?
+                {
+                    prepared = fitted;
+                }
                 let route = if prepared.target_query.is_empty() {
                     "/editor".to_owned()
                 } else {
@@ -2102,16 +2187,58 @@ impl Runtime {
                         url_escape_simple(&prepared.target_query)
                     )
                 };
-                let web_base_url = self.web_base_url();
-                let web_paste_url = self.web_paste_url();
-                let url = build_session_url(
+                let url = match build_session_url(
                     &web_base_url,
                     &web_paste_url,
                     &route,
                     PURPOSE_EDITOR_SESSION,
                     &prepared.payload_json,
                 )
-                .await?;
+                .await
+                {
+                    Ok(url) => url,
+                    Err(error) => {
+                        let inline_too_large = matches!(
+                            &error,
+                            Error::Api { status: 413, code, .. } if code == "payload_too_large"
+                        );
+                        if !inline_only
+                            && inline_too_large
+                            && !plan.registry.is_empty()
+                            && let Some(fitted) = fit_inline_registry_budget(
+                                &request,
+                                &plan,
+                                prepare,
+                                |candidate: &stonyperms_core::local::PreparedEditorSession| {
+                                    candidate.payload_json.len()
+                                },
+                            )?
+                        {
+                            let route = if fitted.target_query.is_empty() {
+                                "/editor".to_owned()
+                            } else {
+                                format!(
+                                    "/editor?target={}",
+                                    url_escape_simple(&fitted.target_query)
+                                )
+                            };
+                            let url = encode_inline_fallback_url(
+                                &web_base_url,
+                                &route,
+                                &fitted.payload_json,
+                            )?;
+                            return Ok(CreatedSession {
+                                token: fitted.token,
+                                url,
+                                apply_code: String::new(),
+                                expires_at: fitted.expires_at,
+                                live_save: false,
+                                count: 0,
+                            });
+                        }
+                        return Err(error);
+                    }
+                };
                 Ok(CreatedSession {
                     token: prepared.token,
                     url,
@@ -2134,23 +2261,91 @@ impl Runtime {
         mut request: serde_json::Value,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<CreatedSession> {
-        if let Some(obj) = request.as_object_mut() {
-            self.merge_observed_permissions(obj);
-        }
         match &self.backend {
-            Backend::Bridge(client) => client.create_tree_session(request, actor).await,
+            Backend::Bridge(client) => {
+                if let Some(obj) = request.as_object_mut() {
+                    self.merge_observed_permissions(obj);
+                }
+                client.create_tree_session(request, actor).await
+            }
             Backend::Standalone(local) => {
-                let prepared = local.prepare_tree_session(&request, actor)?;
+                let plan = request.as_object().map_or_else(
+                    || PermissionExtrasPlan {
+                        extras: Vec::new(),
+                        registry: Vec::new(),
+                    },
+                    |obj| self.permission_extras_plan(obj),
+                );
+                let make_request = |registry_limit: usize| {
+                    let mut candidate = request.clone();
+                    if let Some(obj) = candidate.as_object_mut() {
+                        apply_permission_extras_plan(obj, &plan, registry_limit);
+                    }
+                    candidate
+                };
+                let prepare =
+                    |candidate: &serde_json::Value| local.prepare_tree_session(candidate, actor);
+                let mut prepared = prepare(&make_request(plan.registry.len()))?;
                 let web_base_url = self.web_base_url();
                 let web_paste_url = self.web_paste_url();
-                let url = build_session_url(
+                let inline_only = web_paste_url.trim().is_empty();
+                if inline_only
+                    && prepared.payload_json.len() > MAX_PORTABLE_CODE_BYTES
+                    && let Some(fitted) = fit_inline_registry_budget(
+                        &request,
+                        &plan,
+                        prepare,
+                        |candidate: &stonyperms_core::local::PreparedTreeSession| {
+                            candidate.payload_json.len()
+                        },
+                    )?
+                {
+                    prepared = fitted;
+                }
+                let url = match build_session_url(
                     &web_base_url,
                     &web_paste_url,
                     "/tree",
                     PURPOSE_TREE_SESSION,
                     &prepared.payload_json,
                 )
-                .await?;
+                .await
+                {
+                    Ok(url) => url,
+                    Err(error) => {
+                        let inline_too_large = matches!(
+                            &error,
+                            Error::Api { status: 413, code, .. } if code == "payload_too_large"
+                        );
+                        if !inline_only
+                            && inline_too_large
+                            && !plan.registry.is_empty()
+                            && let Some(fitted) = fit_inline_registry_budget(
+                                &request,
+                                &plan,
+                                prepare,
+                                |candidate: &stonyperms_core::local::PreparedTreeSession| {
+                                    candidate.payload_json.len()
+                                },
+                            )?
+                        {
+                            let url = encode_inline_fallback_url(
+                                &web_base_url,
+                                "/tree",
+                                &fitted.payload_json,
+                            )?;
+                            return Ok(CreatedSession {
+                                token: fitted.token,
+                                url,
+                                apply_code: String::new(),
+                                expires_at: fitted.expires_at,
+                                live_save: false,
+                                count: fitted.count,
+                            });
+                        }
+                        return Err(error);
+                    }
+                };
                 Ok(CreatedSession {
                     token: prepared.token,
                     url,
@@ -3284,6 +3479,45 @@ fn decode_paste_apply_response(
         ));
     }
     open_envelope(body, key, PURPOSE_EDITOR_APPLY, MAX_PASTE_APPLY_JSON_BYTES)
+}
+
+/// Finds the largest optional registry-extra count whose serialized session still fits the
+/// inline `#data=sp1_` byte limit. Returns `None` when even the base session (without optional
+/// registry additions) is over budget.
+fn fit_inline_registry_budget<T>(
+    base_request: &serde_json::Value,
+    plan: &PermissionExtrasPlan,
+    prepare: impl Fn(&serde_json::Value) -> stonyperms_core::Result<T>,
+    payload_len: impl Fn(&T) -> usize,
+) -> stonyperms_core::Result<Option<T>> {
+    if plan.registry.is_empty() {
+        return Ok(None);
+    }
+    let make_request = |registry_limit: usize| {
+        let mut candidate = base_request.clone();
+        if let Some(obj) = candidate.as_object_mut() {
+            apply_permission_extras_plan(obj, plan, registry_limit);
+        }
+        candidate
+    };
+    let base = prepare(&make_request(0))?;
+    if payload_len(&base) > MAX_PORTABLE_CODE_BYTES {
+        return Ok(None);
+    }
+    let mut low = 0usize;
+    let mut high = plan.registry.len();
+    let mut best = base;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        let candidate = prepare(&make_request(mid))?;
+        if payload_len(&candidate) <= MAX_PORTABLE_CODE_BYTES {
+            best = candidate;
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Ok(Some(best))
 }
 
 /// Encodes a session payload as an inline `#data=sp1_...` fallback URL, rejecting payloads
@@ -4770,5 +5004,153 @@ allowed_plugins = ["new-plugin"]
         );
         assert!(suggestions.contains(&"stonyobelisks:command.menu".to_owned()));
         assert!(suggestions.contains(&"stonyobelisks:command.warp".to_owned()));
+    }
+
+    #[test]
+    fn registry_fill_preserves_existing_editor_suggestions_before_budget() {
+        let directory =
+            std::env::temp_dir().join(format!("sp-registry-budget-{}", uuid::Uuid::new_v4()));
+        assert!(std::fs::create_dir_all(&directory).is_ok());
+        let mut config = Config {
+            mode: Mode::Standalone,
+            ..Config::default()
+        };
+        config.standalone.storage_type = "json".to_owned();
+        config.standalone.storage_dir = "data".to_owned();
+        config.standalone.web_base_url = "https://editor.example.com".to_owned();
+        config.standalone.web_paste_url = String::new();
+        let runtime = Runtime::standalone(config, directory.clone());
+        assert!(runtime.is_ok(), "standalone runtime init failed");
+        let Ok(runtime) = runtime else {
+            return;
+        };
+        let registry: Vec<String> = (0..5000)
+            .map(|index| format!("aaa:node.{index:04}"))
+            .collect();
+        let registry_refs: Vec<&str> = registry.iter().map(String::as_str).collect();
+        runtime.set_registered_permissions_for_test(&registry_refs);
+        runtime.record_observed_permission("zzz.observed.node");
+        let stored = block_on(runtime.group_set_permission(
+            "default",
+            "zzz.stored.node",
+            true,
+            0,
+            &BTreeMap::new(),
+            Some("Tester"),
+        ));
+        assert!(stored.is_ok(), "stored permission setup failed: {stored:?}");
+
+        let mut editor_req = serde_json::json!({"extraPermissions": ["zzz.explicit.node"]});
+        if let Some(obj) = editor_req.as_object_mut() {
+            runtime.merge_observed_permissions(obj);
+        }
+        let Backend::Standalone(local) = &runtime.backend else {
+            assert!(matches!(runtime.backend, Backend::Standalone(_)));
+            return;
+        };
+        let prepared = local.prepare_editor_session(&editor_req, Some("Tester"));
+        assert!(
+            prepared.is_ok(),
+            "prepare_editor_session failed: {prepared:?}"
+        );
+        let Ok(prepared) = prepared else {
+            return;
+        };
+        let decoded: Result<serde_json::Value, _> = serde_json::from_slice(&prepared.payload_json);
+        assert!(decoded.is_ok(), "editor payload JSON invalid");
+        let Ok(decoded) = decoded else {
+            return;
+        };
+        let known: Vec<&str> = decoded["knownPermissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for expected in [
+            "stonyperms.admin",
+            "stonyperms-pumpkin:admin",
+            "zzz.stored.node",
+            "zzz.explicit.node",
+            "zzz.observed.node",
+            "aaa:node.0000",
+        ] {
+            assert!(
+                known.contains(&expected),
+                "missing preserved suggestion {expected} in {known:?}"
+            );
+        }
+        assert!(
+            known.len() <= 5000,
+            "knownPermissions exceeded budget: {}",
+            known.len()
+        );
+        assert!(
+            !known.contains(&"aaa:node.4999"),
+            "registry overflow should be truncated, not displace existing suggestions"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn large_registry_fits_inline_editor_and_tree_sessions() {
+        let directory =
+            std::env::temp_dir().join(format!("sp-registry-inline-{}", uuid::Uuid::new_v4()));
+        assert!(std::fs::create_dir_all(&directory).is_ok());
+        let mut config = Config {
+            mode: Mode::Standalone,
+            ..Config::default()
+        };
+        config.standalone.storage_type = "json".to_owned();
+        config.standalone.storage_dir = "data".to_owned();
+        config.standalone.web_base_url = "https://editor.example.com".to_owned();
+        config.standalone.web_paste_url = String::new();
+        let runtime = Runtime::standalone(config, directory.clone());
+        assert!(runtime.is_ok(), "standalone runtime init failed");
+        let Ok(runtime) = runtime else {
+            return;
+        };
+        let registry: Vec<String> = (0..2500)
+            .map(|index| format!("demo:command.generated.{index:04}"))
+            .collect();
+        let registry_refs: Vec<&str> = registry.iter().map(String::as_str).collect();
+        runtime.set_registered_permissions_for_test(&registry_refs);
+
+        let editor = block_on(runtime.create_editor_session(
+            serde_json::json!({"actor": "Tester", "extraPermissions": ["keep.node"]}),
+            Some("Tester"),
+        ));
+        assert!(
+            editor.is_ok(),
+            "inline editor session should fit optional registry extras: {:?}",
+            editor.as_ref().err()
+        );
+        if let Ok(session) = editor {
+            assert!(!session.token.is_empty());
+            assert!(
+                session
+                    .url
+                    .starts_with("https://editor.example.com/editor#data=sp1_")
+            );
+        }
+
+        let tree = block_on(runtime.create_tree_session(
+            serde_json::json!({"actor": "Tester", "root": "."}),
+            Some("Tester"),
+        ));
+        assert!(
+            tree.is_ok(),
+            "inline tree session should fit optional registry extras: {:?}",
+            tree.as_ref().err()
+        );
+        if let Ok(tree) = tree {
+            assert!(!tree.token.is_empty());
+            assert!(tree.count > 0);
+            assert!(
+                tree.url
+                    .starts_with("https://editor.example.com/tree#data=sp1_")
+            );
+        }
+        std::fs::remove_dir_all(&directory).ok();
     }
 }
