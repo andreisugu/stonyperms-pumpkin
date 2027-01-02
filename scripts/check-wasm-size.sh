@@ -8,7 +8,7 @@
 # exceeds the ceiling, before any release step can publish it.
 #
 # Usage (from anywhere; the repository root is resolved from this file):
-#   scripts/check-wasm-size.sh [--max-bytes N] [path/to/component.wasm]
+#   scripts/check-wasm-size.sh [--max-bytes N] [--path PATH | path/to/component.wasm]
 #
 # With no argument, checks target/wasm32-wasip3/release/stonyperms_pumpkin.wasm.
 # Environment overrides: WASM_PATH (artifact path), WASM_MAX_BYTES (byte ceiling).
@@ -17,7 +17,7 @@
 # Exit status: 0 at or below the ceiling; 1 missing, empty, or oversized artifact; 2 bad usage.
 
 set -euo pipefail
-LC_ALL=C
+export LC_ALL=C
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DEFAULT_MAX_BYTES=5242880
@@ -105,10 +105,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ "$MAX_BYTES" =~ ^[0-9]+$ ]] ||
-    usage_error "max bytes must be a positive integer, got '$MAX_BYTES'"
-MAX_BYTES=$((10#$MAX_BYTES))
-(( MAX_BYTES > 0 )) || usage_error "max bytes must be a positive integer, got '$MAX_BYTES'"
+RAW_MAX_BYTES="$MAX_BYTES"
+[[ "$RAW_MAX_BYTES" =~ ^[0-9]+$ ]] ||
+    usage_error "max bytes must be a positive integer, got '$RAW_MAX_BYTES'"
+CANONICAL_MAX_BYTES="${RAW_MAX_BYTES#"${RAW_MAX_BYTES%%[!0]*}"}"
+[[ -n "$CANONICAL_MAX_BYTES" ]] ||
+    usage_error "max bytes must be a positive integer, got '$RAW_MAX_BYTES'"
+MAX_BYTES=$((10#$CANONICAL_MAX_BYTES))
+[[ "$MAX_BYTES" == "$CANONICAL_MAX_BYTES" ]] ||
+    usage_error "max bytes exceeds 64-bit integer range, got '$RAW_MAX_BYTES'"
 
 mib() {
     awk -v bytes="$1" 'BEGIN { printf "%.2f", bytes / 1048576 }'
@@ -117,6 +122,7 @@ mib() {
 [[ -n "$WASM_PATH" ]] || usage_error "artifact path must not be empty"
 [[ -e "$WASM_PATH" ]] || fail "artifact not found: $WASM_PATH (ceiling: $MAX_BYTES bytes; build it with: cargo build -p stonyperms-pumpkin --release --locked --target wasm32-wasip3)"
 [[ -f "$WASM_PATH" ]] || fail "artifact is not a regular file: $WASM_PATH (ceiling: $MAX_BYTES bytes)"
+[[ -r "$WASM_PATH" ]] || fail "artifact is not readable: $WASM_PATH (ceiling: $MAX_BYTES bytes)"
 [[ -s "$WASM_PATH" ]] || fail "artifact is empty: $WASM_PATH (0 bytes; ceiling: $MAX_BYTES bytes)"
 
 size=$(wc -c <"$WASM_PATH")
@@ -125,7 +131,9 @@ size="${size//[[:space:]]/}"
 
 if (( size > MAX_BYTES )); then
     excess=$((size - MAX_BYTES))
-    fail "$WASM_PATH is $size bytes ($(mib "$size") MiB), exceeding the $MAX_BYTES-byte ($(mib "$MAX_BYTES") MiB) Pumpkin Market ceiling by $excess bytes"
+    unit="bytes"
+    (( excess == 1 )) && unit="byte"
+    fail "$WASM_PATH is $size bytes ($(mib "$size") MiB), exceeding the $MAX_BYTES-byte ($(mib "$MAX_BYTES") MiB) Pumpkin Market ceiling by $excess $unit"
 fi
 
 headroom=$((MAX_BYTES - size))
