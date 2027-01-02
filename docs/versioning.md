@@ -83,6 +83,11 @@ replace it:
 
 ## Releasing
 
+Every versioned tag must include a curated description committed at `docs/releases/vX.Y.Z.md`
+with the exact heading `` ## Highlights in `vX.Y.Z` `` and bulleted highlights. The release
+script and workflow fail before publishing when it is missing or malformed; commit-only notes are
+not accepted.
+
 The version is not bumped; it is tagged, in all three repositories, identically:
 
 ```bash

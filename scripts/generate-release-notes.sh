@@ -4,7 +4,9 @@
 #
 # Shared across stonyperms-gate, stonyperms-java, and stonyperms-pumpkin.
 # Combines:
-#   1. Optional curated highlights from docs/releases/<tag>.md (when present).
+#   1. Required curated highlights from docs/releases/<tag>.md for versioned vX.Y.Z
+#      releases (the release fails if the file, its exact Highlights heading, or its
+#      section bullets are missing).
 #   2. Automatically categorized commit notes from <previous_tag>..<target_ref>.
 #
 # Usage:
@@ -19,8 +21,9 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -lt 1 ]]; then
     cat <<'USAGE'
 usage: scripts/generate-release-notes.sh <tag> [previous_tag] [repo_slug] [target_ref]
 
-Generates structured Markdown patch notes for <tag> from docs/releases/<tag>.md
-(if present) and categorized git commits since [previous_tag].
+Generates structured Markdown patch notes for <tag> from the required curated
+docs/releases/<tag>.md (for versioned tags) and categorized git commits since
+[previous_tag].
 USAGE
     [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && exit 0 || exit 2
 fi
@@ -44,7 +47,24 @@ fi
 
 CURATED_FILE="docs/releases/${TAG}.md"
 HAS_CURATED=false
-if [[ -f "$CURATED_FILE" && -s "$CURATED_FILE" ]]; then
+if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+    if [[ ! -s "$CURATED_FILE" ]]; then
+        printf 'generate-release-notes: missing curated release description %s; write and commit version highlights for %s before releasing\n' "$CURATED_FILE" "$TAG" >&2
+        exit 1
+    fi
+    expected_heading="## Highlights in \`${TAG}\`"
+    if ! grep -Fqx "$expected_heading" "$CURATED_FILE"; then
+        printf 'generate-release-notes: %s must contain the exact heading: %s\n' "$CURATED_FILE" "$expected_heading" >&2
+        exit 1
+    fi
+    if ! grep -Eq '^###[[:space:]]+[^[:space:]]' "$CURATED_FILE" || ! grep -Eq '^- .+' "$CURATED_FILE"; then
+        printf 'generate-release-notes: %s must include at least one ### section and a bulleted highlight\n' "$CURATED_FILE" >&2
+        exit 1
+    fi
+    HAS_CURATED=true
+    cat "$CURATED_FILE"
+    printf '\n'
+elif [[ -f "$CURATED_FILE" && -s "$CURATED_FILE" ]]; then
     HAS_CURATED=true
     cat "$CURATED_FILE"
     printf '\n'
