@@ -1,13 +1,13 @@
 ![StonyPerms Pumpkin](https://raw.githubusercontent.com/andreisugu/stonyperms-pumpkin/main/docs/assets/storefront-banner-pumpkin.png)
 
 [![Pumpkin Host](https://img.shields.io/badge/Pumpkin-0.3.1%2B26.4.1--26.70-f97316?style=flat-square)](https://pumpkinmc.org/)
-[![WIT API](https://img.shields.io/badge/WIT_API-0.2.0-f59e0b?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
-[![Rust SDK](https://img.shields.io/badge/Rust_SDK-0.3.0%2B26.4--26.70-ea580c?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
+[![WIT API](https://img.shields.io/badge/WIT_API-0.2.1-f59e0b?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
+[![Rust SDK](https://img.shields.io/badge/Rust_SDK-0.3.1%2B26.4.1--26.70-ea580c?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![Rust](https://img.shields.io/badge/Rust_2024-1.100.1-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![WASM Target](https://img.shields.io/badge/Target-wasm32--wasip3-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](https://github.com/andreisugu/stonyperms-pumpkin/blob/main/LICENSE)
 
-**StonyPerms Pumpkin** is an Apache-2.0 WebAssembly permissions plugin (`wasm32-wasip3`, verified on Pumpkin `0.3.1+26.4.1-26.70` / v0.2 WIT / `pumpkin-plugin-api 0.3.0+26.4-26.70`) for **[PumpkinMC](https://pumpkinmc.org/)**. It runs standalone with zero proxy requirement or bridges to a Gate/Velocity hub in mixed Pumpkin + Java server networks, paired with a port-free encrypted web editor.
+**StonyPerms Pumpkin** is an Apache-2.0 WebAssembly permissions plugin (`wasm32-wasip3`, verified on Pumpkin `0.3.1+26.4.1-26.70` / v0.2 WIT / `pumpkin-plugin-api 0.3.1+26.4.1-26.70`) for **[PumpkinMC](https://pumpkinmc.org/)**. It runs standalone with zero proxy requirement or bridges to a Gate/Velocity hub in mixed Pumpkin + Java server networks, paired with a port-free encrypted web editor.
 
 **Try the browser UI right now:** [Launch StonyPermsWeb Live Demo](https://stonyperms.192015145.xyz/editor?demo=1)
 

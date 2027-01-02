@@ -612,7 +612,7 @@ evidence = [
 [[claims]]
 id = "third-party-api"
 capability = "Third-party API surface"
-pumpkin = "Allowlisted JSON IPC over `pumpkin:plugin/ipc@0.2.0` with separate read (`ipc.allowed_plugins`) and write (`ipc.write_plugins`) consent, both empty by default: subject reads (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`, `checkAuthoritative`), admin reads (`health`, `status`, `search`, `listUsers`, `user`, `resolveUser`, `listGroups`, `group`, `groupMembers`, `listTracks`, `track`, `logs`), and opt-in mutations across users/groups/tracks plus `bulkUpdate` and `reload`"
+pumpkin = "Allowlisted JSON IPC over `pumpkin:plugin/ipc@0.2.1` with separate read (`ipc.allowed_plugins`) and write (`ipc.write_plugins`) consent, both empty by default: subject reads (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`, `checkAuthoritative`), admin reads (`health`, `status`, `search`, `listUsers`, `user`, `resolveUser`, `listGroups`, `group`, `groupMembers`, `listTracks`, `track`, `logs`), and opt-in mutations across users/groups/tracks plus `bulkUpdate` and `reload`"
 siblings = "`StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()`"
 status = "partial"
 assessment = "Partial"
@@ -767,7 +767,7 @@ Pumpkin has no
 PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
 into. What exists instead is IPC: `handle-ipc-message` receives the sender's
 plugin id, so a plugin that knows this one's id can read permissions and (with
-separate explicit write consent) mutate them over `pumpkin:plugin/ipc@0.2.0` —
+separate explicit write consent) mutate them over `pumpkin:plugin/ipc@0.2.1` —
 see `[ipc]` in [configuration.md](configuration.md). Reads require
 `ipc.allowed_plugins` and writes require `ipc.write_plugins`; both lists default
 empty and refuse every caller until they name plugins. Push events remain

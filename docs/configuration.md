@@ -196,7 +196,7 @@ Larger sets are rejected at startup instead of failing every player refresh.
 
 ## `[ipc]`
 
-The adapter can answer another Pumpkin plugin over `pumpkin:plugin/ipc@0.2.0`.
+The adapter can answer another Pumpkin plugin over `pumpkin:plugin/ipc@0.2.1`.
 A caller sends `send-ipc-message("stonyperms-pumpkin", <bytes>)` and awaits the
 reply, and the host passes this adapter the sender's plugin id. Consent is
 therefore a list of names, not a switch, and reads and writes have separate lists.

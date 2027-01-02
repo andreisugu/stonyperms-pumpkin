@@ -82,7 +82,7 @@ cat > "$STAGE/pumpkin.md" <<EOF
 ![StonyPerms Pumpkin](https://raw.githubusercontent.com/andreisugu/stonyperms-pumpkin/main/docs/assets/storefront-banner-pumpkin.png)
 
 [![Pumpkin Host](https://img.shields.io/badge/Pumpkin-${PUMPKIN_HOST_BADGE}-f97316?style=flat-square)](https://pumpkinmc.org/)
-[![WIT API](https://img.shields.io/badge/WIT_API-0.2.0-f59e0b?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
+[![WIT API](https://img.shields.io/badge/WIT_API-0.2.1-f59e0b?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![Rust SDK](https://img.shields.io/badge/Rust_SDK-${PUMPKIN_API_BADGE}-ea580c?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
 [![Rust](https://img.shields.io/badge/Rust_${RUST_EDITION}-${RUST_CHANNEL}-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![WASM Target](https://img.shields.io/badge/Target-${WASM_TARGET//-/--}-7c3aed?style=flat-square)](https://docs.pumpkinmc.org/plugin-dev/introduction)
