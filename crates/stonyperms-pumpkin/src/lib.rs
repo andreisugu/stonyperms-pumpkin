@@ -374,7 +374,7 @@ impl Plugin for StonyPermsPlugin {
         let Some(runtime) = self.runtime.get() else {
             return Err("stonyperms-pumpkin is not loaded".to_owned());
         };
-        Ok(ipc::handle(runtime, &sender, &message))
+        Ok(ipc::handle(runtime, &sender, &message).await)
     }
 }
 

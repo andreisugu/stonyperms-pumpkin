@@ -1,4 +1,4 @@
-//! The read-only inter-plugin IPC surface.
+//! The allowlisted inter-plugin IPC surface.
 //!
 //! Another plugin addresses this one by id through `send-ipc-message` and awaits the reply, which
 //! the host routes into `Plugin::handle_ipc_message`. The wire is JSON in and JSON out, versioned
@@ -8,24 +8,27 @@
 //! { "v": 1, "op": "check", "uuid": "069a79f4-...", "permission": "build.use" }
 //! ```
 //!
-//! Three properties are deliberate:
+//! Deliberate properties:
 //!
-//! - **Read-only.** No operation writes. The surface exists so a caller can read what a permission
-//!   check would answer; a mutating operation would need its own argument about consent.
-//! - **No I/O.** The sender is blocked on the reply, so every operation answers from state the
-//!   runtime already holds. `fetchSnapshot` therefore reports the copy the adapter has and its age
-//!   rather than waiting on Gate.
-//! - **Allowlisted.** `ipc.allowed_plugins` names the plugin ids that may call, and it is empty by
-//!   default: a snapshot carries every resolved permission, so enabling the surface is a
-//!   deliberate act of naming who reads it.
+//! - **Separate read and write consent.** `ipc.allowed_plugins` names readers;
+//!   `ipc.write_plugins` names writers. Both default to empty, and granting read never implies
+//!   write consent.
+//! - **Operational reads and writes mirror the command/API surface.** Snapshot reads stay local;
+//!   administrative reads and mutations are awaited through the same runtime methods the
+//!   `/stonyperms` command tree uses, so answers cannot disagree.
+//! - **No push.** The host has no plugin-defined events or subscriptions, so response envelopes
+//!   carry the current revision for callers to poll.
 //!
 //! [`handle`] takes the sender and raw bytes and returns raw bytes, so the whole surface is
 //! testable without the host; the `Plugin` impl is a thin adapter over it.
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stonyperms_core::local::url_escape_simple;
+use stonyperms_core::model::BulkConstraint;
+use stonyperms_core::{Error as CoreError, ParentMode};
 use uuid::Uuid;
 
 use crate::runtime::Runtime;
@@ -41,20 +44,29 @@ const INTERNAL: &[u8] = br#"{"v":1,"ok":false,"error":{"code":"internal","messag
 
 /// Answers one IPC message from `sender`.
 ///
-/// Authorisation is settled before the body is parsed: a caller that is not named in
-/// `ipc.allowed_plugins` gets `forbidden`, whatever it sent, and an empty list refuses everyone.
-/// Every answer, including a refusal, carries the current revision, so a caller can detect change
-/// without asking a second question.
-#[must_use]
-pub(crate) fn handle(runtime: &Runtime, sender: &str, body: &[u8]) -> Vec<u8> {
-    let revision = runtime.status().revision;
+/// A caller allowed by neither list is refused before the body is parsed. A read-only caller
+/// attempting a write op is refused with `forbidden` after the op is identified. Every answer
+/// carries the current revision (or a mutation's returned revision), so a caller can detect
+/// change without asking a second question.
+pub(crate) async fn handle(runtime: &Runtime, sender: &str, body: &[u8]) -> Vec<u8> {
     let config = runtime.config();
     let ipc = &config.ipc;
-    let outcome = if ipc.allows(sender) {
-        respond(runtime, body)
+    let allowed_read = ipc.allows(sender);
+    let allowed_write = ipc.allows_write(sender);
+    let outcome = if allowed_read || allowed_write {
+        respond(runtime, sender, body, allowed_read, allowed_write).await
     } else {
-        Err(Failure::forbidden(sender, ipc.allowed_plugins.is_empty()))
+        Err(Failure::forbidden_read(
+            sender,
+            ipc.allowed_plugins.is_empty(),
+        ))
     };
+    let revision = outcome
+        .as_ref()
+        .ok()
+        .and_then(|result| result.get("revision"))
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| runtime.status().revision);
     encode(outcome, revision)
 }
 
@@ -63,6 +75,7 @@ pub(crate) fn handle(runtime: &Runtime, sender: &str, body: &[u8]) -> Vec<u8> {
 /// Unknown fields are ignored, which is what lets a caller written against a newer protocol talk
 /// to this server without failing.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Request {
     /// Protocol version. Read as a `Value` so a wrong version is reported as a version problem
     /// rather than as a broken body.
@@ -71,18 +84,74 @@ struct Request {
     op: Option<String>,
     /// Subject UUID, for the subject-scoped operations.
     uuid: Option<String>,
-    /// Permission node, for `check`.
+    /// Permission node, for `check` and permission writes.
     permission: Option<String>,
-    /// Group name, for `inGroup`.
+    /// Group name, for `inGroup` and group operations.
     group: Option<String>,
-    /// Metadata key, for `meta`.
+    /// Permission node key for user/group permission writes.
     key: Option<String>,
-    /// Contexts the caller wants the answer resolved with.
+    /// Explicit contexts for a write, or extra contexts for a read.
     contexts: Option<BTreeMap<String, String>>,
+    /// User id or username for user operations.
+    id: Option<String>,
+    /// Username for `ensureUser` / `resolveUser`.
+    username: Option<String>,
+    /// Group or track name for named operations.
+    name: Option<String>,
+    /// Parent group name.
+    parent: Option<String>,
+    /// Track name.
+    track: Option<String>,
+    /// Existing name for renames.
+    old_name: Option<String>,
+    /// New name for renames.
+    new_name: Option<String>,
+    /// Boolean value for permission writes or string value for meta/affix writes.
+    value: Option<Value>,
+    /// Duration in seconds for temporary records (`0` = permanent).
+    duration_seconds: Option<i64>,
+    /// Priority for affix/meta writes.
+    priority: Option<i32>,
+    /// Weight for group create/patch.
+    weight: Option<i32>,
+    /// Display name for group create/patch.
+    display_name: Option<String>,
+    /// Parent mode (`add`, `set`, `accumulate`, `replace`, `deny`).
+    mode: Option<String>,
+    /// Only touch temporary entries for unset operations.
+    temporary: Option<bool>,
+    /// Primary-group flag for `addParent`.
+    set_primary: Option<bool>,
+    /// Allow creating an offline user for `ensureUser`.
+    create_offline: Option<bool>,
+    /// Clear scope for `clearUser`.
+    scope: Option<String>,
+    /// Ordered group list for track writes.
+    groups: Option<Vec<String>>,
+    /// Search query or log filters.
+    query: Option<String>,
+    /// Page size for list operations.
+    limit: Option<usize>,
+    /// Page offset for list operations.
+    offset: Option<usize>,
+    /// Audit log target type filter.
+    target_type: Option<String>,
+    /// Audit log target filter.
+    target: Option<String>,
+    /// Actor recorded on mutations; falls back to the configured default actor.
+    actor: Option<String>,
+    /// Bulk-update action.
+    action: Option<String>,
+    /// Bulk-update field or audit log actor filter.
+    field: Option<String>,
+    /// Bulk-update dry-run flag.
+    dry_run: Option<bool>,
+    /// Bulk-update predicates.
+    constraints: Option<Vec<BulkConstraint>>,
 }
 
 impl Request {
-    /// Contexts to resolve with: the adapter's operator defaults, overlaid with the caller's.
+    /// Contexts to resolve read operations with: operator defaults overlaid with the caller's.
     ///
     /// Starting from the operator defaults keeps `server` and every `chat.contexts` entry present,
     /// exactly as they are for a permission check, so a caller adds only what the adapter cannot
@@ -96,12 +165,130 @@ impl Request {
         contexts
     }
 
+    /// Contexts for a mutation: only what the caller sent, normalized like HTTP API writes.
+    fn write_contexts(&self) -> BTreeMap<String, String> {
+        stonyperms_core::context::normalize(self.contexts.clone().unwrap_or_default())
+    }
+
     /// Parses the subject UUID.
     fn uuid(&self) -> Result<Uuid, Failure> {
         let raw = field(self.uuid.as_ref(), "uuid")?;
         Uuid::parse_str(raw).map_err(|error| {
             Failure::invalid_body(format!("`uuid` is not a UUID ({raw}): {error}"))
         })
+    }
+
+    /// Actor override, or `None` so the runtime applies its configured default.
+    fn actor(&self) -> Option<&str> {
+        self.actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+    }
+
+    /// Required user id or username.
+    fn user_target(&self, name: &str) -> Result<&str, Failure> {
+        field(self.id.as_ref().or(self.username.as_ref()), name)
+    }
+
+    /// Required named subject (`name`, then `id`).
+    fn named_target(&self, name: &str) -> Result<&str, Failure> {
+        field(self.name.as_ref().or(self.id.as_ref()), name)
+    }
+
+    /// Required group name or id fallback.
+    fn group_name(&self) -> Result<&str, Failure> {
+        field(self.group.as_ref().or(self.name.as_ref()), "group")
+    }
+
+    /// Required group field without falling back to a different `name`.
+    fn group_field(&self) -> Result<&str, Failure> {
+        field(self.group.as_ref(), "group")
+    }
+
+    /// Required permission key.
+    fn key(&self) -> Result<&str, Failure> {
+        field(self.key.as_ref().or(self.permission.as_ref()), "key")
+    }
+
+    /// Required parent group, falling back to `group` for user parent writes.
+    fn parent_name(&self) -> Result<&str, Failure> {
+        field(self.parent.as_ref().or(self.group.as_ref()), "parent")
+    }
+
+    /// Required track field without falling back to a different `name`.
+    fn track_field(&self) -> Result<&str, Failure> {
+        field(self.track.as_ref(), "track")
+    }
+
+    /// Required boolean `value`.
+    fn bool_value(&self) -> Result<bool, Failure> {
+        match self.value.as_ref() {
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(other) => Err(Failure::invalid_body(format!(
+                "`value` must be a boolean, got {other}"
+            ))),
+            None => Err(Failure::invalid_body(
+                "this operation needs a boolean `value`",
+            )),
+        }
+    }
+
+    /// Required string `value`.
+    fn text_value(&self) -> Result<&str, Failure> {
+        match self.value.as_ref() {
+            Some(Value::String(value)) => Ok(value.as_str()),
+            Some(other) => Err(Failure::invalid_body(format!(
+                "`value` must be a string, got {other}"
+            ))),
+            None => Err(Failure::invalid_body(
+                "this operation needs a string `value`",
+            )),
+        }
+    }
+
+    /// Optional duration in seconds, defaulting to permanent (`0`).
+    fn duration_seconds(&self) -> i64 {
+        self.duration_seconds.unwrap_or(0)
+    }
+
+    /// Optional priority, defaulting to zero.
+    fn priority(&self) -> i32 {
+        self.priority.unwrap_or(0)
+    }
+
+    /// Parses the parent mode, rejecting unknown spellings.
+    fn parent_mode(&self) -> Result<ParentMode, Failure> {
+        let raw = self.mode.as_deref().unwrap_or("add").trim();
+        match raw.to_ascii_lowercase().as_str() {
+            "add" | "set" | "accumulate" | "accum" | "replace" | "deny" => {
+                Ok(ParentMode::parse(raw))
+            }
+            _ => Err(Failure::invalid_body(format!(
+                "unknown parent mode '{raw}'; expected add, set, accumulate, replace, or deny"
+            ))),
+        }
+    }
+
+    /// Builds the query string `Runtime::logs` expects from the optional filters.
+    fn log_query(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(limit) = self.limit {
+            parts.push(format!("limit={limit}"));
+        }
+        if let Some(target_type) = self.target_type.as_deref().filter(|v| !v.trim().is_empty()) {
+            parts.push(format!(
+                "targetType={}",
+                url_escape_simple(target_type.trim())
+            ));
+        }
+        if let Some(target) = self.target.as_deref().filter(|v| !v.trim().is_empty()) {
+            parts.push(format!("target={}", url_escape_simple(target.trim())));
+        }
+        if let Some(actor) = self.actor.as_deref().filter(|v| !v.trim().is_empty()) {
+            parts.push(format!("actor={}", url_escape_simple(actor.trim())));
+        }
+        parts.join("&")
     }
 }
 
@@ -118,15 +305,15 @@ fn field<'a>(value: Option<&'a String>, name: &str) -> Result<&'a str, Failure> 
 /// Why a request could not be answered.
 struct Failure {
     /// Machine-readable code, stable for as long as `v` is `1`.
-    code: &'static str,
+    code: String,
     /// Detail for the caller's operator: names the offending field, op, or version.
     message: String,
 }
 
 impl Failure {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
         }
     }
@@ -156,7 +343,7 @@ impl Failure {
         )
     }
 
-    fn forbidden(sender: &str, list_is_empty: bool) -> Self {
+    fn forbidden_read(sender: &str, list_is_empty: bool) -> Self {
         let message = if list_is_empty {
             format!(
                 "plugin '{sender}' is not allowed to read StonyPerms: ipc.allowed_plugins is \
@@ -167,10 +354,98 @@ impl Failure {
         };
         Self::new("forbidden", message)
     }
+
+    fn forbidden_write(sender: &str, list_is_empty: bool) -> Self {
+        let message = if list_is_empty {
+            format!(
+                "plugin '{sender}' is not allowed to write StonyPerms: ipc.write_plugins is \
+                 empty, so every mutation is refused"
+            )
+        } else {
+            format!("plugin '{sender}' is not listed in ipc.write_plugins")
+        };
+        Self::new("forbidden", message)
+    }
+
+    fn from_core(error: CoreError) -> Self {
+        match error {
+            CoreError::Api { code, message, .. } => Self::new(code, message),
+            CoreError::WriteDisabled => Self::new("write_disabled", error.to_string()),
+            CoreError::NotFound(message) => Self::new("not_found", message),
+            CoreError::Unsupported(message) => Self::new("unsupported", message),
+            CoreError::Transport(message) => Self::new("transport_error", message),
+            CoreError::Config(message) => Self::new("invalid_config", message),
+            CoreError::Storage(message) => Self::new("storage_error", message),
+            other => Self::new("backend_error", other.to_string()),
+        }
+    }
+}
+
+/// Returns true for operations that require `ipc.write_plugins`.
+fn is_write_op(op: &str) -> bool {
+    matches!(
+        op,
+        "reload"
+            | "ensureUser"
+            | "deleteUser"
+            | "setPrimaryGroup"
+            | "addParent"
+            | "removeParent"
+            | "setPermission"
+            | "unsetPermission"
+            | "setMeta"
+            | "unsetMeta"
+            | "setPrefix"
+            | "addPrefix"
+            | "removePrefix"
+            | "setSuffix"
+            | "addSuffix"
+            | "removeSuffix"
+            | "clearUser"
+            | "promote"
+            | "demote"
+            | "setUserTrack"
+            | "clearUserTrack"
+            | "createGroup"
+            | "patchGroup"
+            | "deleteGroup"
+            | "renameGroup"
+            | "setGroupPermission"
+            | "unsetGroupPermission"
+            | "addGroupParent"
+            | "removeGroupParent"
+            | "setGroupMeta"
+            | "unsetGroupMeta"
+            | "setGroupPrefix"
+            | "addGroupPrefix"
+            | "removeGroupPrefix"
+            | "setGroupSuffix"
+            | "addGroupSuffix"
+            | "removeGroupSuffix"
+            | "setGroupTrack"
+            | "clearGroupTrack"
+            | "createTrack"
+            | "putTrack"
+            | "renameTrack"
+            | "deleteTrack"
+            | "bulkUpdate"
+    )
+}
+
+/// Converts one typed result into JSON, preserving serialization failures as a refusal.
+fn as_json<T: Serialize>(value: T) -> Result<Value, Failure> {
+    serde_json::to_value(value)
+        .map_err(|error| Failure::new("internal", format!("response encoding failed: {error}")))
 }
 
 /// Parses one message and dispatches it to its operation.
-fn respond(runtime: &Runtime, body: &[u8]) -> Result<Value, Failure> {
+async fn respond(
+    runtime: &Runtime,
+    sender: &str,
+    body: &[u8],
+    allowed_read: bool,
+    allowed_write: bool,
+) -> Result<Value, Failure> {
     let parsed: Value = serde_json::from_slice(body)
         .map_err(|error| Failure::invalid_body(format!("the body is not JSON: {error}")))?;
     if !parsed.is_object() {
@@ -191,6 +466,15 @@ fn respond(runtime: &Runtime, body: &[u8]) -> Result<Value, Failure> {
         }
     }
     let op = field(request.op.as_ref(), "op")?;
+    if is_write_op(op) {
+        if !allowed_write {
+            let empty = runtime.config().ipc.write_plugins.is_empty();
+            return Err(Failure::forbidden_write(sender, empty));
+        }
+    } else if !allowed_read {
+        let empty = runtime.config().ipc.allowed_plugins.is_empty();
+        return Err(Failure::forbidden_read(sender, empty));
+    }
     let contexts = request.contexts(runtime);
     match op {
         "check" => check(runtime, &request, &contexts),
@@ -203,8 +487,701 @@ fn respond(runtime: &Runtime, body: &[u8]) -> Result<Value, Failure> {
         "meta" => meta(runtime, &request, &contexts),
         "allMeta" => all_meta(runtime, &request, &contexts),
         "fetchSnapshot" => fetch_snapshot(runtime, &request, &contexts),
+        "health" => as_json(runtime.health().await.map_err(Failure::from_core)?),
+        "status" => status(runtime),
+        "search" => {
+            let query = field(request.query.as_ref(), "query")?;
+            as_json(runtime.search(query).await.map_err(Failure::from_core)?)
+        }
+        "listUsers" => {
+            let group = request.group.as_deref();
+            let limit = request.limit.unwrap_or(50);
+            let offset = request.offset.unwrap_or(0);
+            as_json(
+                runtime
+                    .list_users(group, limit, offset)
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "user" => {
+            let target = field(request.id.as_ref().or(request.username.as_ref()), "id")?;
+            as_json(runtime.user(target).await.map_err(Failure::from_core)?)
+        }
+        "resolveUser" => {
+            let username = field(request.username.as_ref(), "username")?;
+            as_json(
+                runtime
+                    .user_by_name(username)
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "listGroups" => as_json(runtime.groups().await.map_err(Failure::from_core)?),
+        "group" => {
+            let name = field(request.name.as_ref().or(request.group.as_ref()), "name")?;
+            as_json(runtime.group(name).await.map_err(Failure::from_core)?)
+        }
+        "groupMembers" => {
+            let name = field(request.name.as_ref().or(request.group.as_ref()), "name")?;
+            as_json(
+                runtime
+                    .group_members(name)
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "listTracks" => as_json(runtime.tracks().await.map_err(Failure::from_core)?),
+        "track" => {
+            let name = field(request.name.as_ref().or(request.track.as_ref()), "name")?;
+            as_json(runtime.track(name).await.map_err(Failure::from_core)?)
+        }
+        "logs" => {
+            let query = request.log_query();
+            as_json(runtime.logs(&query).await.map_err(Failure::from_core)?)
+        }
+        "checkAuthoritative" => {
+            let uuid = request.uuid()?;
+            let permission = field(request.permission.as_ref(), "permission")?;
+            as_json(
+                runtime
+                    .check_authoritative(uuid, permission, &contexts)
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "reload" => as_json(
+            runtime
+                .reload(request.actor())
+                .await
+                .map_err(Failure::from_core)?,
+        ),
+        "ensureUser" => {
+            let uuid = request.uuid.as_deref().map(Uuid::parse_str);
+            let uuid = match uuid {
+                Some(Ok(uuid)) => Some(uuid),
+                Some(Err(error)) => {
+                    return Err(Failure::invalid_body(format!("`uuid` is invalid: {error}")));
+                }
+                None => None,
+            };
+            let username = field(request.username.as_ref(), "username")?;
+            let create_offline = request.create_offline.unwrap_or(false);
+            as_json(
+                runtime
+                    .ensure_user(uuid, username, create_offline, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "deleteUser" => {
+            let id = request.user_target("id")?;
+            let actor = request.actor();
+            as_json(
+                runtime
+                    .delete_user(id, actor)
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setPrimaryGroup" => {
+            let id = request.user_target("id")?;
+            let group = request.group_name()?;
+            as_json(
+                runtime
+                    .set_primary_group(id, group, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addParent" => {
+            let id = request.user_target("id")?;
+            let group = request.group_name()?;
+            let mode = request.parent_mode()?;
+            as_json(
+                runtime
+                    .add_parent(
+                        id,
+                        group,
+                        mode,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.set_primary.unwrap_or(false),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removeParent" => {
+            let id = request.user_target("id")?;
+            let group = request.group_name()?;
+            as_json(
+                runtime
+                    .remove_parent_if(
+                        id,
+                        group,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setPermission" => {
+            let id = request.user_target("id")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .set_permission(
+                        id,
+                        key,
+                        request.bool_value()?,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "unsetPermission" => {
+            let id = request.user_target("id")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .unset_permission(
+                        id,
+                        key,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setMeta" => {
+            let id = request.user_target("id")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .set_meta(
+                        id,
+                        key,
+                        request.text_value()?,
+                        request.priority,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "unsetMeta" => {
+            let id = request.user_target("id")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .unset_meta(
+                        id,
+                        key,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setPrefix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .set_prefix(
+                        id,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addPrefix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .add_prefix(
+                        id,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removePrefix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .remove_prefix(id, request.priority(), request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setSuffix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .set_suffix(
+                        id,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addSuffix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .add_suffix(
+                        id,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removeSuffix" => {
+            let id = request.user_target("id")?;
+            as_json(
+                runtime
+                    .remove_suffix(id, request.priority(), request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "clearUser" => {
+            let id = request.user_target("id")?;
+            let scope = request.scope.as_deref().unwrap_or("all");
+            as_json(
+                runtime
+                    .clear_user(id, scope, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "promote" => {
+            let id = request.user_target("id")?;
+            let track = request.track_field()?;
+            as_json(
+                runtime
+                    .promote(id, track, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "demote" => {
+            let id = request.user_target("id")?;
+            let track = request.track_field()?;
+            as_json(
+                runtime
+                    .demote(id, track, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setUserTrack" => {
+            let id = request.user_target("id")?;
+            let track = request.track_field()?;
+            let group = request.group_field()?;
+            as_json(
+                runtime
+                    .set_track(id, track, group, &request.write_contexts(), request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "clearUserTrack" => {
+            let id = request.user_target("id")?;
+            let track = request.track_field()?;
+            as_json(
+                runtime
+                    .clear_track(id, track, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "createGroup" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .create_group(
+                        name,
+                        request.weight.unwrap_or(0),
+                        request.display_name.as_deref().unwrap_or(""),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "patchGroup" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .patch_group(
+                        name,
+                        request.weight,
+                        request.display_name.as_deref(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "deleteGroup" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .delete_group(name, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "renameGroup" => {
+            let old = field(
+                request.old_name.as_ref().or(request.name.as_ref()),
+                "oldName",
+            )?;
+            let new = field(request.new_name.as_ref(), "newName")?;
+            as_json(
+                runtime
+                    .rename_group(old, new, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setGroupPermission" => {
+            let name = request.named_target("name")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .group_set_permission(
+                        name,
+                        key,
+                        request.bool_value()?,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "unsetGroupPermission" => {
+            let name = request.named_target("name")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .group_unset_permission(
+                        name,
+                        key,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addGroupParent" => {
+            let name = request.named_target("name")?;
+            let parent = request.parent_name()?;
+            as_json(
+                runtime
+                    .group_add_parent_with_mode(
+                        name,
+                        parent,
+                        request.parent_mode()?,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removeGroupParent" => {
+            let name = request.named_target("name")?;
+            let parent = request.parent_name()?;
+            as_json(
+                runtime
+                    .group_remove_parent_if(
+                        name,
+                        parent,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setGroupMeta" => {
+            let name = request.named_target("name")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .group_set_meta(
+                        name,
+                        key,
+                        request.text_value()?,
+                        request.priority,
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "unsetGroupMeta" => {
+            let name = request.named_target("name")?;
+            let key = request.key()?;
+            as_json(
+                runtime
+                    .group_unset_meta(
+                        name,
+                        key,
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setGroupPrefix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_set_prefix(
+                        name,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addGroupPrefix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_add_prefix(
+                        name,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removeGroupPrefix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_remove_prefix(name, request.priority(), request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setGroupSuffix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_set_suffix(
+                        name,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "addGroupSuffix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_add_suffix(
+                        name,
+                        request.text_value()?,
+                        request.priority(),
+                        request.duration_seconds(),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "removeGroupSuffix" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .group_remove_suffix(name, request.priority(), request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "setGroupTrack" => {
+            let name = request.named_target("name")?;
+            let track = request.track_field()?;
+            let group = request.group_field()?;
+            as_json(
+                runtime
+                    .set_group_track(
+                        name,
+                        track,
+                        group,
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "clearGroupTrack" => {
+            let name = request.named_target("name")?;
+            let track = request.track_field()?;
+            as_json(
+                runtime
+                    .clear_group_track(name, track, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "createTrack" => {
+            let name = request.named_target("name")?;
+            let groups = request.groups.clone().unwrap_or_default();
+            as_json(
+                runtime
+                    .create_track(name, &groups, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "putTrack" => {
+            let name = request.named_target("name")?;
+            let groups = request
+                .groups
+                .clone()
+                .ok_or_else(|| Failure::invalid_body("this operation needs `groups`"))?;
+            as_json(
+                runtime
+                    .put_track(name, &groups, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "renameTrack" => {
+            let old = field(
+                request.old_name.as_ref().or(request.name.as_ref()),
+                "oldName",
+            )?;
+            let new = field(request.new_name.as_ref(), "newName")?;
+            as_json(
+                runtime
+                    .rename_track(old, new, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "deleteTrack" => {
+            let name = request.named_target("name")?;
+            as_json(
+                runtime
+                    .delete_track(name, request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
+        "bulkUpdate" => {
+            let request_body = stonyperms_core::model::BulkUpdateRequest {
+                scope: field(request.scope.as_ref(), "scope")?.to_owned(),
+                action: field(request.action.as_ref(), "action")?.to_owned(),
+                field: request.field.clone().unwrap_or_default(),
+                value: match request.value.as_ref() {
+                    Some(Value::String(value)) => value.clone(),
+                    Some(Value::Bool(value)) => value.to_string(),
+                    Some(Value::Number(value)) => value.to_string(),
+                    Some(other) => {
+                        return Err(Failure::invalid_body(format!(
+                            "bulk update `value` must be a string, number, or boolean, got {other}"
+                        )));
+                    }
+                    None => String::new(),
+                },
+                constraints: request.constraints.clone().unwrap_or_default(),
+                dry_run: request.dry_run.unwrap_or(false),
+            };
+            let response = runtime
+                .bulk_update(&request_body, request.actor())
+                .await
+                .map_err(Failure::from_core)?;
+            Ok(json!({
+                "body": response.body,
+                "revision": response.revision,
+                "replayed": response.replayed,
+            }))
+        }
         other => Err(Failure::unknown_op(other)),
     }
+}
+
+/// `status`: adapter mode, write state, default actor, and discovered vocabulary counts.
+fn status(runtime: &Runtime) -> Result<Value, Failure> {
+    let config = runtime.config();
+    let status = runtime.status();
+    Ok(json!({
+        "version": stonyperms_core::VERSION,
+        "mode": runtime.mode_name(),
+        "standalone": runtime.is_standalone(),
+        "writeEnabled": runtime.write_enabled(),
+        "defaultActor": config.bridge.default_actor,
+        "server": config.server_name,
+        "revision": status.revision.max(status.polled_revision),
+        "cachedSnapshots": runtime.cache_len(),
+        "observedPermissions": runtime.observed_permissions().len(),
+        "knownPermissions": runtime.known_permissions().len(),
+    }))
 }
 
 /// Encodes one outcome into the response envelope.
@@ -413,17 +1390,22 @@ mod tests {
     }
 
     fn config(allowed: &[&str]) -> Config {
+        config_with(allowed, &[])
+    }
+
+    fn config_with(allowed: &[&str], writers: &[&str]) -> Config {
         let mut config = Config::with_defaults();
         config.mode = Mode::Standalone;
         config.ipc.allowed_plugins = allowed.iter().map(|name| (*name).to_owned()).collect();
+        config.ipc.write_plugins = writers.iter().map(|name| (*name).to_owned()).collect();
         config
     }
 
     impl Fixture {
-        /// Opens an empty store. Nothing is written, so the subject only has the defaults.
-        fn empty(allowed: &[&str]) -> Self {
+        /// Opens an empty store with separate read and write allowlists.
+        fn empty_with(allowed: &[&str], writers: &[&str]) -> Self {
             let directory = std::env::temp_dir().join(format!("stonyperms-ipc-{}", Uuid::new_v4()));
-            let runtime = Runtime::standalone(config(allowed), directory.clone());
+            let runtime = Runtime::standalone(config_with(allowed, writers), directory.clone());
             assert!(
                 runtime.is_ok(),
                 "standalone runtime failed: {:?}",
@@ -443,7 +1425,11 @@ mod tests {
         /// groups, the subject in both with `vip` primary, a group node, a user node, one metadata
         /// entry, and a prefix and suffix.
         fn seeded(allowed: &[&str]) -> Self {
-            let fixture = Self::empty(allowed);
+            Self::seeded_with(allowed, &[])
+        }
+
+        fn seeded_with(allowed: &[&str], writers: &[&str]) -> Self {
+            let fixture = Self::empty_with(allowed, writers);
             let runtime = &fixture.runtime;
             let id = fixture.uuid.to_string();
             let contexts = BTreeMap::new();
@@ -540,7 +1526,7 @@ mod tests {
     /// Sends `request` from `sender` and decodes the reply.
     fn ask(runtime: &Runtime, sender: &str, request: &Value) -> Value {
         let body = serde_json::to_vec(request).unwrap_or_default();
-        let reply = handle(runtime, sender, &body);
+        let reply = block_on(handle(runtime, sender, &body));
         let decoded: Value = serde_json::from_slice(&reply).unwrap_or(Value::Null);
         assert!(
             decoded.is_object(),
@@ -642,7 +1628,7 @@ mod tests {
             b"{\"v\": 1, \"op\": 7}",
             b"{\"v\": 1}",
         ] {
-            let reply = handle(&fixture.runtime, SENDER, body);
+            let reply = block_on(handle(&fixture.runtime, SENDER, body));
             let decoded: Value = serde_json::from_slice(&reply).unwrap_or(Value::Null);
             assert_eq!(
                 decoded["error"]["code"],
@@ -919,5 +1905,186 @@ mod tests {
             "a refusal must still carry the revision: {response}"
         );
         assert_eq!(response["v"], 1);
+    }
+
+    #[test]
+    fn write_ops_require_the_separate_write_allowlist() {
+        let read_only = Fixture::seeded(&[SENDER]);
+        let refused = read_only.error(
+            json!({
+                "v": 1,
+                "op": "setPermission",
+                "id": read_only.uuid.to_string(),
+                "key": "ipc.try",
+                "value": true,
+            }),
+            "forbidden",
+        );
+        let message = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("write_plugins") && message.contains("empty"),
+            "a write refusal must name the write allowlist: {message}"
+        );
+
+        let write_only = Fixture::seeded_with(&[], &[SENDER]);
+        let refused_read = write_only.error(subject_request("check", write_only.uuid), "forbidden");
+        let message = refused_read["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            message.contains("allowed_plugins"),
+            "a read refusal must name the read allowlist: {message}"
+        );
+        let written = write_only.result(json!({
+            "v": 1,
+            "op": "setPermission",
+            "id": write_only.uuid.to_string(),
+            "key": "ipc.try",
+            "value": true,
+        }));
+        assert!(written["revision"].as_u64().unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn admin_reads_and_core_mutations_round_trip() {
+        let fixture = Fixture::seeded_with(&[SENDER], &[SENDER]);
+        let uuid = fixture.uuid.to_string();
+
+        let status = fixture.result(json!({"v": 1, "op": "status"}));
+        assert_eq!(status["mode"], "standalone");
+        assert_eq!(status["standalone"], true);
+        assert_eq!(status["writeEnabled"], true);
+        let health = fixture.result(json!({"v": 1, "op": "health"}));
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["schemaVersion"], 1);
+
+        let ensured = fixture.result(json!({
+            "v": 1,
+            "op": "ensureUser",
+            "uuid": uuid,
+            "username": "IpcUser",
+            "createOffline": false,
+        }));
+        assert!(ensured["revision"].as_u64().unwrap_or(0) > 0);
+        let resolved = fixture.result(json!({
+            "v": 1, "op": "resolveUser", "username": "IpcUser",
+        }));
+        assert_eq!(resolved["user"]["username"], "IpcUser");
+        let user = fixture.result(json!({"v": 1, "op": "user", "id": uuid}));
+        assert_eq!(user["user"]["username"], "IpcUser");
+        let users = fixture.result(json!({"v": 1, "op": "listUsers", "limit": 10}));
+        assert!(
+            users["users"]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        );
+
+        fixture.result(json!({
+            "v": 1,
+            "op": "setPermission",
+            "id": uuid,
+            "key": "ipc.node",
+            "value": true,
+        }));
+        let checked = fixture.result(json!({
+            "v": 1,
+            "op": "checkAuthoritative",
+            "uuid": uuid,
+            "permission": "ipc.node",
+        }));
+        assert_eq!(checked["value"], "true");
+        fixture.result(json!({
+            "v": 1,
+            "op": "setMeta",
+            "id": uuid,
+            "key": "ipcTag",
+            "value": "gold",
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "setPrefix",
+            "id": uuid,
+            "value": "[IPC] ",
+            "priority": 5,
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "createGroup",
+            "name": "ipcgroup",
+            "weight": 5,
+            "displayName": "IPC Group",
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "setGroupPermission",
+            "name": "ipcgroup",
+            "key": "ipc.group.node",
+            "value": true,
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "addParent",
+            "id": uuid,
+            "group": "ipcgroup",
+            "setPrimary": true,
+        }));
+        let groups = fixture.result(json!({
+            "v": 1, "op": "groups", "uuid": uuid,
+        }));
+        assert!(
+            groups["groups"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|group| group == "ipcgroup")),
+            "new parent must resolve: {groups}"
+        );
+        let group = fixture.result(json!({"v": 1, "op": "group", "name": "ipcgroup"}));
+        assert_eq!(group["group"]["name"], "ipcgroup");
+        let members = fixture.result(json!({"v": 1, "op": "groupMembers", "name": "ipcgroup"}));
+        assert!(members["members"].is_array());
+        let all_groups = fixture.result(json!({"v": 1, "op": "listGroups"}));
+        assert!(all_groups["groups"].is_array());
+
+        fixture.result(json!({
+            "v": 1,
+            "op": "createTrack",
+            "name": "ipctrack",
+            "groups": ["ipcgroup"],
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "putTrack",
+            "name": "ipctrack",
+            "groups": ["ipcgroup"],
+        }));
+        let track = fixture.result(json!({"v": 1, "op": "track", "name": "ipctrack"}));
+        assert_eq!(track["track"]["name"], "ipctrack");
+        let all_tracks = fixture.result(json!({"v": 1, "op": "listTracks"}));
+        assert!(all_tracks["tracks"].is_array());
+
+        let search = fixture.result(json!({
+            "v": 1, "op": "search", "query": "ipc.node",
+        }));
+        assert!(search["userHits"].is_array());
+        let logs = fixture.result(json!({
+            "v": 1, "op": "logs", "limit": 5, "targetType": "group",
+        }));
+        assert!(logs["logs"].is_array());
+
+        let dry_run = fixture.result(json!({
+            "v": 1,
+            "op": "bulkUpdate",
+            "scope": "groups",
+            "action": "delete",
+            "field": "permission",
+            "value": "ipc.group.node",
+            "constraints": [],
+            "dryRun": true,
+        }));
+        assert_eq!(dry_run["body"]["dryRun"], true);
+
+        fixture.result(json!({"v": 1, "op": "reload"}));
+        fixture.result(json!({"v": 1, "op": "deleteUser", "id": uuid}));
+        let gone = fixture.error(json!({"v": 1, "op": "user", "id": uuid}), "user_not_found");
+        assert_eq!(gone["ok"], false);
     }
 }

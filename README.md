@@ -320,6 +320,7 @@ mode.
 | Export / import | Yes, Gate's `ExportBundle` in `.json`/`.json.gz`, interchangeable both ways | Yes, same files |
 | Editor / tree sessions (`editor`, `tree`, `applyedits`) | Yes — live save in bridge mode; zero-knowledge `SP1E` `#p=...` / `p1_...` codes with inline `#data=sp1_...` fallback, `sp1_`/`sp2_` codes, and `.spedit` files in standalone | Yes |
 | Audit log and chat/display formatting | Yes in both modes | Yes |
+| Third-party plugin API | Allowlisted IPC with separate read/write consent, admin reads, user/group/track mutations, `bulkUpdate`, and `reload`; no push events | In-process `StonyPermsAPI` + change listeners |
 | Live SSE updates (`/v1/events`) | Yes, as a bounded poll: one request per `api.sse_poll_seconds`, body dropped after at most 250 ms, off by default — 0.55-1.1 s propagation at a 1 s poll against 28-29 s for polling alone. A held body stalls this plugin's dispatch, so the polling form is deliberate — see [docs/parity.md](docs/parity.md) | Yes |
 | Standalone network SQL, placeholders | No | Yes (SQL, PAPI) |
 | Vault, PlaceholderAPI | Not applicable on Pumpkin | Yes |

@@ -73,7 +73,7 @@ implemented here | **N/A** no equivalent on Pumpkin.
 | Chat formatting | `[chat] enabled/format/display`, prefix and suffix from the resolver | Chat + tablist formatting, nickname support | **Yes** |
 | Placeholders | None | `%stonyperms_*%` (PlaceholderAPI) | **Gap** (no PAPI on Pumpkin) |
 | Vault provider | None | Vault `Permission` / `Chat` | **N/A** |
-| Third-party API surface | A read-only IPC surface over `pumpkin:plugin/ipc@0.2.0`: JSON in, JSON out, `v` on both sides, ten operations (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`) answered from the same runtime `/stonyperms` reads, gated by `[ipc] allowed_plugins`, which is empty by default and so refuses every caller | `StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()` | **Partial** — request/response only, allowlisted, and read-only: a caller can ask what a check resolves to and cannot write. There is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply. Consent names plugins rather than flipping a switch, because a snapshot is the whole resolved permission map |
+| Third-party API surface | Allowlisted JSON IPC over `pumpkin:plugin/ipc@0.2.0` with separate read (`ipc.allowed_plugins`) and write (`ipc.write_plugins`) consent, both empty by default: subject reads (`check`, `snapshot`, `primaryGroup`, `groups`, `inGroup`, `prefix`, `suffix`, `meta`, `allMeta`, `fetchSnapshot`, `checkAuthoritative`), admin reads (`health`, `status`, `search`, `listUsers`, `user`, `resolveUser`, `listGroups`, `group`, `groupMembers`, `listTracks`, `track`, `logs`), and opt-in mutations across users/groups/tracks plus `bulkUpdate` and `reload` | `StonyPermsAPI`, `ServicesManager`, Fabric `StonyPermsFabricMod.api()` | **Partial** — request/response only: there is no in-process service to register into, so a caller must know the plugin id (`stonyperms-pumpkin`) and await a reply, and there is no push event (callers poll `revision`). Reads and writes require separate explicit allowlists, and network-backed ops await Gate/Velocity in bridge mode; editor/paste/export/import commands and placeholders are not exposed over IPC |
 | Update events to plugins | None: a caller polls the `revision` every IPC response carries | `StonyPermsUserUpdateEvent`, `StonyPermsEvents.CHANGE_RECEIVED` | **Gap, host-blocked** — push needs the host to deliver an event another plugin wrote, and `register-event` subscribes only to the closed `pumpkin:plugin/event` union, which nothing outside the host can extend. `ipc.wit` has no subscription, no way to enumerate recipients, and no way to address anyone but a plugin id the caller already knows, so polling the revision is the only honest change signal |
 | Failure policy | `fail_closed` enforced: `bridge:unavailable` is an explicit deny when set, `undefined` otherwise | `fail-closed` enforced | **Yes** |
 | Credential model | Inline / file / env, read + distinct write token, 16-char floor, rotation files (up to 4 tokens per tier, next token retried on 401) | Same model, same env names (`STONYPERMS_*`) | **Yes** |
@@ -145,10 +145,12 @@ implemented here | **N/A** no equivalent on Pumpkin.
 3. **No placeholder or in-process service surface.** Pumpkin has no
    PlaceholderAPI, and there is no `ServicesManager`-style registry to publish
    into. What exists instead is IPC: `handle-ipc-message` receives the sender's
-   plugin id, so a plugin that knows this one's id can read permissions over
-   `pumpkin:plugin/ipc@0.2.0` — see `[ipc]` in
-   [configuration.md](configuration.md). It is read-only and refuses every caller
-   until `ipc.allowed_plugins` names them.
+   plugin id, so a plugin that knows this one's id can read permissions and (with
+   separate explicit write consent) mutate them over `pumpkin:plugin/ipc@0.2.0` —
+   see `[ipc]` in [configuration.md](configuration.md). Reads require
+   `ipc.allowed_plugins` and writes require `ipc.write_plugins`; both lists default
+   empty and refuse every caller until they name plugins. Push events remain
+   unavailable, so callers poll the `revision` in each response.
 
 ## What is genuinely at parity
 

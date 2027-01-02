@@ -713,7 +713,8 @@ impl Runtime {
             || current.bridge.stale_grace_seconds != loaded.bridge.stale_grace_seconds
             || current.bridge.require_write_node != loaded.bridge.require_write_node
             || current.bridge.apply_to_ops != loaded.bridge.apply_to_ops;
-        let ipc_changed = current.ipc.allowed_plugins != loaded.ipc.allowed_plugins;
+        let ipc_changed = current.ipc.allowed_plugins != loaded.ipc.allowed_plugins
+            || current.ipc.write_plugins != loaded.ipc.write_plugins;
         let mut applied_fields = Vec::new();
         if chat_changed {
             applied_fields.push("chat/display");
@@ -721,8 +722,11 @@ impl Runtime {
         if bridge_policy_changed {
             applied_fields.push("bridge/policy");
         }
-        if ipc_changed {
+        if current.ipc.allowed_plugins != loaded.ipc.allowed_plugins {
             applied_fields.push("ipc.allowed_plugins");
+        }
+        if current.ipc.write_plugins != loaded.ipc.write_plugins {
+            applied_fields.push("ipc.write_plugins");
         }
 
         let (web_base_url_changed, web_paste_url_changed) = {
@@ -1749,6 +1753,31 @@ impl Runtime {
                 write_enabled: self.config.standalone.write_enabled,
                 sse_enabled: false,
             }),
+        }
+    }
+
+    /// Fetches one page of stored users.
+    pub async fn list_users(
+        &self,
+        group: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> stonyperms_core::Result<stonyperms_core::model::UsersPage> {
+        match &self.backend {
+            Backend::Bridge(client) => client.list_users(group, limit, offset).await,
+            Backend::Standalone(local) => Ok(local.users_page(limit, offset, group)),
+        }
+    }
+
+    /// Deletes one user record.
+    pub async fn delete_user(
+        &self,
+        id: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.delete_user(id, actor).await.map(mutation),
+            Backend::Standalone(local) => local.delete_user(id, actor),
         }
     }
 
@@ -4553,6 +4582,7 @@ region = "old"
 
 [ipc]
 allowed_plugins = ["old-plugin"]
+write_plugins = ["old-writer"]
 "#;
         assert!(std::fs::write(&config_path, initial_toml).is_ok());
         let loaded = Config::load(&config_path);
@@ -4592,6 +4622,7 @@ region = "new"
 
 [ipc]
 allowed_plugins = ["new-plugin"]
+write_plugins = ["new-writer"]
 "#;
         assert!(std::fs::write(&config_path, updated_toml).is_ok());
         let summary = runtime.reload_config();
@@ -4606,6 +4637,7 @@ allowed_plugins = ["new-plugin"]
         assert!(summary.applied_fields.contains(&"chat/display"));
         assert!(summary.applied_fields.contains(&"bridge/policy"));
         assert!(summary.applied_fields.contains(&"ipc.allowed_plugins"));
+        assert!(summary.applied_fields.contains(&"ipc.write_plugins"));
         assert!(summary.restart_required_fields.contains(&"api.base_url"));
         assert!(
             summary
@@ -4628,6 +4660,8 @@ allowed_plugins = ["new-plugin"]
         assert!(!active.bridge.apply_to_ops);
         assert!(active.ipc.allows("new-plugin"));
         assert!(!active.ipc.allows("old-plugin"));
+        assert!(active.ipc.allows_write("new-writer"));
+        assert!(!active.ipc.allows_write("old-writer"));
         // Structural changes are reported, not half-applied to the live client/schedulers.
         assert_eq!(active.api.base_url, "http://127.0.0.1:8737");
         assert_eq!(active.bridge.refresh_seconds, 30);

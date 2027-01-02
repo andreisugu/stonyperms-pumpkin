@@ -409,24 +409,38 @@ impl Default for ChatConfig {
 pub struct IpcConfig {
     /// Plugin ids allowed to call the read-only IPC surface.
     pub allowed_plugins: Vec<String>,
+    /// Plugin ids allowed to call mutating IPC operations.
+    ///
+    /// Separate from [`Self::allowed_plugins`] so granting read access never implicitly
+    /// grants write access; empty refuses every mutation by default.
+    pub write_plugins: Vec<String>,
 }
 
 impl IpcConfig {
-    /// Returns true when `sender` may call the IPC surface.
+    /// Returns true when `sender` may call the read-only IPC surface.
     ///
     /// Entries are compared after trimming, because a hand-edited TOML list collects stray spaces,
     /// and blank entries grant nothing. The comparison is otherwise exact: the host reports the
     /// sender's plugin id verbatim, so an entry has to name it exactly.
     #[must_use]
     pub fn allows(&self, sender: &str) -> bool {
-        let sender = sender.trim();
-        if sender.is_empty() {
-            return false;
-        }
-        self.allowed_plugins
-            .iter()
-            .any(|allowed| allowed.trim() == sender)
+        sender_in(&self.allowed_plugins, sender)
     }
+
+    /// Returns true when `sender` may call mutating IPC operations.
+    #[must_use]
+    pub fn allows_write(&self, sender: &str) -> bool {
+        sender_in(&self.write_plugins, sender)
+    }
+}
+
+/// Exact, trimmed sender match against a configured allowlist; blank entries grant nothing.
+fn sender_in(allowed: &[String], sender: &str) -> bool {
+    let sender = sender.trim();
+    if sender.is_empty() {
+        return false;
+    }
+    allowed.iter().any(|entry| entry.trim() == sender)
 }
 
 /// Commented canonical TOML template written on fresh installs.
@@ -524,8 +538,10 @@ enabled = true
 format = "{prefix}{name}{suffix}&r&7: &f{message}"
 
 [ipc]
-# Plugin ids allowed to query the read-only IPC surface (empty denies all callers).
+# Plugin ids allowed to query the IPC surface (empty denies all callers).
 allowed_plugins = []
+# Plugin ids allowed to call mutating IPC operations (empty denies all writes).
+write_plugins = []
 "#;
 
 /// Root plugin configuration.
@@ -1293,15 +1309,22 @@ mod tests {
             config.ipc.allowed_plugins.is_empty(),
             "an absent [ipc] section must refuse every caller"
         );
+        assert!(
+            config.ipc.write_plugins.is_empty(),
+            "an absent [ipc] section must refuse every write"
+        );
     }
 
     #[test]
     fn the_ipc_allowlist_grants_nothing_when_empty_and_names_callers_exactly() {
         let mut config = Config::with_defaults();
         assert!(config.ipc.allowed_plugins.is_empty());
+        assert!(config.ipc.write_plugins.is_empty());
         assert!(!config.ipc.allows("stonyperms-web"));
+        assert!(!config.ipc.allows_write("stonyperms-web"));
 
         config.ipc.allowed_plugins = vec![" stonyperms-web ".to_owned(), String::new()];
+        config.ipc.write_plugins = vec![" stonyperms-admin ".to_owned(), String::new()];
         assert!(
             config.ipc.allows("stonyperms-web"),
             "a trimmed entry matches"
@@ -1319,6 +1342,18 @@ mod tests {
             "the host reports the id verbatim, so the match is case-sensitive"
         );
         assert!(!config.ipc.allows(""), "a blank entry grants nothing");
+        assert!(
+            config.ipc.allows_write("stonyperms-admin"),
+            "a trimmed write allowlist entry matches"
+        );
+        assert!(
+            !config.ipc.allows_write("stonyperms-web"),
+            "read consent must never imply write consent"
+        );
+        assert!(
+            !config.ipc.allows_write(""),
+            "a blank write entry grants nothing"
+        );
     }
 
     #[test]
