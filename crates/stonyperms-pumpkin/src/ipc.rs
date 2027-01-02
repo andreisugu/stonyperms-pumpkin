@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use stonyperms_core::local::url_escape_simple;
 use stonyperms_core::model::BulkConstraint;
 use stonyperms_core::{Error as CoreError, ParentMode};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::runtime::Runtime;
@@ -168,6 +169,20 @@ impl Request {
     /// Contexts for a mutation: only what the caller sent, normalized like HTTP API writes.
     fn write_contexts(&self) -> BTreeMap<String, String> {
         stonyperms_core::context::normalize(self.contexts.clone().unwrap_or_default())
+    }
+
+    /// Rejects a non-empty `contexts` map for operations that cannot scope by context.
+    fn reject_contexts(&self) -> Result<(), Failure> {
+        if self
+            .contexts
+            .as_ref()
+            .is_some_and(|contexts| !contexts.is_empty())
+        {
+            return Err(Failure::invalid_body(
+                "this operation does not accept `contexts`",
+            ));
+        }
+        Ok(())
     }
 
     /// Parses the subject UUID.
@@ -432,6 +447,88 @@ fn is_write_op(op: &str) -> bool {
     )
 }
 
+/// Returns true for global writes (groups, tracks, bulk edits, reload) that require rebuilding
+/// all online snapshots rather than refreshing one user target.
+fn is_global_write_op(op: &str) -> bool {
+    matches!(
+        op,
+        "reload"
+            | "createGroup"
+            | "patchGroup"
+            | "deleteGroup"
+            | "renameGroup"
+            | "setGroupPermission"
+            | "unsetGroupPermission"
+            | "addGroupParent"
+            | "removeGroupParent"
+            | "setGroupMeta"
+            | "unsetGroupMeta"
+            | "setGroupPrefix"
+            | "addGroupPrefix"
+            | "removeGroupPrefix"
+            | "setGroupSuffix"
+            | "addGroupSuffix"
+            | "removeGroupSuffix"
+            | "setGroupTrack"
+            | "clearGroupTrack"
+            | "createTrack"
+            | "putTrack"
+            | "renameTrack"
+            | "deleteTrack"
+            | "bulkUpdate"
+    )
+}
+
+/// Returns true for writes targeting one user subject.
+fn is_user_write_op(op: &str) -> bool {
+    matches!(
+        op,
+        "ensureUser"
+            | "deleteUser"
+            | "setPrimaryGroup"
+            | "addParent"
+            | "removeParent"
+            | "setPermission"
+            | "unsetPermission"
+            | "setMeta"
+            | "unsetMeta"
+            | "setPrefix"
+            | "addPrefix"
+            | "removePrefix"
+            | "setSuffix"
+            | "addSuffix"
+            | "removeSuffix"
+            | "clearUser"
+            | "promote"
+            | "demote"
+            | "setUserTrack"
+            | "clearUserTrack"
+    )
+}
+
+/// Refreshes or invalidates cached snapshots after a successful IPC mutation.
+async fn sync_after_ipc_write(runtime: &Runtime, op: &str, request: &Request) {
+    if is_global_write_op(op) {
+        if let Err(error) = runtime.sync_after_global_write().await {
+            warn!(%error, %op, "stonyperms IPC cache rebuild after write failed");
+        }
+        return;
+    }
+    if !is_user_write_op(op) {
+        return;
+    }
+    let target = request
+        .id
+        .as_deref()
+        .or(request.username.as_deref())
+        .or(request.uuid.as_deref())
+        .map(str::trim)
+        .filter(|target| !target.is_empty());
+    if let Some(target) = target {
+        runtime.sync_after_user_write(target).await;
+    }
+}
+
 /// Converts one typed result into JSON, preserving serialization failures as a refusal.
 fn as_json<T: Serialize>(value: T) -> Result<Value, Failure> {
     serde_json::to_value(value)
@@ -471,12 +568,18 @@ async fn respond(
             let empty = runtime.config().ipc.write_plugins.is_empty();
             return Err(Failure::forbidden_write(sender, empty));
         }
+        if !runtime.write_enabled() {
+            return Err(Failure::new(
+                "write_disabled",
+                "StonyPerms write tier is disabled",
+            ));
+        }
     } else if !allowed_read {
         let empty = runtime.config().ipc.allowed_plugins.is_empty();
         return Err(Failure::forbidden_read(sender, empty));
     }
     let contexts = request.contexts(runtime);
-    match op {
+    let outcome = match op {
         "check" => check(runtime, &request, &contexts),
         "snapshot" => snapshot(runtime, &request, &contexts),
         "primaryGroup" => primary_group(runtime, &request, &contexts),
@@ -550,13 +653,17 @@ async fn respond(
                     .map_err(Failure::from_core)?,
             )
         }
-        "reload" => as_json(
-            runtime
-                .reload(request.actor())
-                .await
-                .map_err(Failure::from_core)?,
-        ),
+        "reload" => {
+            request.reject_contexts()?;
+            as_json(
+                runtime
+                    .reload(request.actor())
+                    .await
+                    .map_err(Failure::from_core)?,
+            )
+        }
         "ensureUser" => {
+            request.reject_contexts()?;
             let uuid = request.uuid.as_deref().map(Uuid::parse_str);
             let uuid = match uuid {
                 Some(Ok(uuid)) => Some(uuid),
@@ -575,6 +682,7 @@ async fn respond(
             )
         }
         "deleteUser" => {
+            request.reject_contexts()?;
             let id = request.user_target("id")?;
             let actor = request.actor();
             as_json(
@@ -585,6 +693,7 @@ async fn respond(
             )
         }
         "setPrimaryGroup" => {
+            request.reject_contexts()?;
             let id = request.user_target("id")?;
             let group = request.group_name()?;
             as_json(
@@ -732,7 +841,13 @@ async fn respond(
             let id = request.user_target("id")?;
             as_json(
                 runtime
-                    .remove_prefix(id, request.priority(), request.actor())
+                    .remove_prefix_with_contexts(
+                        id,
+                        request.priority(),
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
@@ -773,12 +888,19 @@ async fn respond(
             let id = request.user_target("id")?;
             as_json(
                 runtime
-                    .remove_suffix(id, request.priority(), request.actor())
+                    .remove_suffix_with_contexts(
+                        id,
+                        request.priority(),
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
         }
         "clearUser" => {
+            request.reject_contexts()?;
             let id = request.user_target("id")?;
             let scope = request.scope.as_deref().unwrap_or("all");
             as_json(
@@ -789,6 +911,7 @@ async fn respond(
             )
         }
         "promote" => {
+            request.reject_contexts()?;
             let id = request.user_target("id")?;
             let track = request.track_field()?;
             as_json(
@@ -799,6 +922,7 @@ async fn respond(
             )
         }
         "demote" => {
+            request.reject_contexts()?;
             let id = request.user_target("id")?;
             let track = request.track_field()?;
             as_json(
@@ -824,12 +948,18 @@ async fn respond(
             let track = request.track_field()?;
             as_json(
                 runtime
-                    .clear_track(id, track, request.actor())
+                    .clear_track_with_contexts(
+                        id,
+                        track,
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
         }
         "createGroup" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             as_json(
                 runtime
@@ -844,6 +974,7 @@ async fn respond(
             )
         }
         "patchGroup" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             as_json(
                 runtime
@@ -858,6 +989,7 @@ async fn respond(
             )
         }
         "deleteGroup" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             as_json(
                 runtime
@@ -867,6 +999,7 @@ async fn respond(
             )
         }
         "renameGroup" => {
+            request.reject_contexts()?;
             let old = field(
                 request.old_name.as_ref().or(request.name.as_ref()),
                 "oldName",
@@ -1015,7 +1148,13 @@ async fn respond(
             let name = request.named_target("name")?;
             as_json(
                 runtime
-                    .group_remove_prefix(name, request.priority(), request.actor())
+                    .group_remove_prefix_with_contexts(
+                        name,
+                        request.priority(),
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
@@ -1056,7 +1195,13 @@ async fn respond(
             let name = request.named_target("name")?;
             as_json(
                 runtime
-                    .group_remove_suffix(name, request.priority(), request.actor())
+                    .group_remove_suffix_with_contexts(
+                        name,
+                        request.priority(),
+                        request.temporary.unwrap_or(false),
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
@@ -1083,12 +1228,18 @@ async fn respond(
             let track = request.track_field()?;
             as_json(
                 runtime
-                    .clear_group_track(name, track, request.actor())
+                    .clear_group_track_with_contexts(
+                        name,
+                        track,
+                        &request.write_contexts(),
+                        request.actor(),
+                    )
                     .await
                     .map_err(Failure::from_core)?,
             )
         }
         "createTrack" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             let groups = request.groups.clone().unwrap_or_default();
             as_json(
@@ -1099,6 +1250,7 @@ async fn respond(
             )
         }
         "putTrack" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             let groups = request
                 .groups
@@ -1112,6 +1264,7 @@ async fn respond(
             )
         }
         "renameTrack" => {
+            request.reject_contexts()?;
             let old = field(
                 request.old_name.as_ref().or(request.name.as_ref()),
                 "oldName",
@@ -1125,6 +1278,7 @@ async fn respond(
             )
         }
         "deleteTrack" => {
+            request.reject_contexts()?;
             let name = request.named_target("name")?;
             as_json(
                 runtime
@@ -1134,6 +1288,7 @@ async fn respond(
             )
         }
         "bulkUpdate" => {
+            request.reject_contexts()?;
             let request_body = stonyperms_core::model::BulkUpdateRequest {
                 scope: field(request.scope.as_ref(), "scope")?.to_owned(),
                 action: field(request.action.as_ref(), "action")?.to_owned(),
@@ -1163,7 +1318,14 @@ async fn respond(
             }))
         }
         other => Err(Failure::unknown_op(other)),
+    };
+    if let Ok(value) = &outcome {
+        if let Some(revision) = value.get("revision").and_then(Value::as_u64) {
+            runtime.observe_revision(revision);
+        }
+        sync_after_ipc_write(runtime, op, &request).await;
     }
+    outcome
 }
 
 /// `status`: adapter mode, write state, default actor, and discovered vocabulary counts.
@@ -1402,10 +1564,10 @@ mod tests {
     }
 
     impl Fixture {
-        /// Opens an empty store with separate read and write allowlists.
-        fn empty_with(allowed: &[&str], writers: &[&str]) -> Self {
+        /// Opens an empty store with the supplied configuration.
+        fn empty_config(config: Config) -> Self {
             let directory = std::env::temp_dir().join(format!("stonyperms-ipc-{}", Uuid::new_v4()));
-            let runtime = Runtime::standalone(config_with(allowed, writers), directory.clone());
+            let runtime = Runtime::standalone(config, directory.clone());
             assert!(
                 runtime.is_ok(),
                 "standalone runtime failed: {:?}",
@@ -1429,7 +1591,11 @@ mod tests {
         }
 
         fn seeded_with(allowed: &[&str], writers: &[&str]) -> Self {
-            let fixture = Self::empty_with(allowed, writers);
+            Self::seeded_config(config_with(allowed, writers))
+        }
+
+        fn seeded_config(config: Config) -> Self {
+            let fixture = Self::empty_config(config);
             let runtime = &fixture.runtime;
             let id = fixture.uuid.to_string();
             let contexts = BTreeMap::new();
@@ -2086,5 +2252,208 @@ mod tests {
         fixture.result(json!({"v": 1, "op": "deleteUser", "id": uuid}));
         let gone = fixture.error(json!({"v": 1, "op": "user", "id": uuid}), "user_not_found");
         assert_eq!(gone["ok"], false);
+    }
+
+    #[test]
+    fn allowlisted_writer_is_refused_when_write_tier_is_disabled() {
+        let mut config = config_with(&[SENDER], &[SENDER]);
+        config.standalone.write_enabled = false;
+        let fixture = Fixture::seeded_config(config);
+        let response = fixture.error(
+            json!({
+                "v": 1,
+                "op": "deleteUser",
+                "id": fixture.uuid.to_string(),
+            }),
+            "write_disabled",
+        );
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("disabled"),
+            "unexpected message: {message}"
+        );
+        let user = block_on(fixture.runtime.user(&fixture.uuid.to_string()));
+        assert!(
+            user.is_ok(),
+            "read-only IPC writer must not delete the user: {:?}",
+            user.as_ref().err()
+        );
+    }
+
+    #[test]
+    fn scoped_removals_preserve_contexts_and_reject_unsupported_contexts() {
+        let fixture = Fixture::seeded_with(&[SENDER], &[SENDER]);
+        let uuid = fixture.uuid.to_string();
+
+        fixture.error(
+            json!({
+                "v": 1,
+                "op": "setPrimaryGroup",
+                "id": uuid,
+                "group": "vip",
+                "contexts": {"world": "lobby"},
+            }),
+            "invalid_body",
+        );
+
+        fixture.result(json!({
+            "v": 1,
+            "op": "addPrefix",
+            "id": uuid,
+            "value": "L ",
+            "priority": 100,
+            "contexts": {"world": "lobby"},
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "addPrefix",
+            "id": uuid,
+            "value": "N ",
+            "priority": 100,
+            "contexts": {"world": "nether"},
+        }));
+        assert_eq!(
+            fixture.result(json!({
+                "v": 1, "op": "prefix", "uuid": uuid, "contexts": {"world": "lobby"},
+            }))["prefix"],
+            "L "
+        );
+        assert_eq!(
+            fixture.result(json!({
+                "v": 1, "op": "prefix", "uuid": uuid, "contexts": {"world": "nether"},
+            }))["prefix"],
+            "N "
+        );
+        fixture.result(json!({
+            "v": 1,
+            "op": "removePrefix",
+            "id": uuid,
+            "priority": 100,
+            "contexts": {"world": "lobby"},
+        }));
+        let lobby = fixture.result(json!({
+            "v": 1, "op": "prefix", "uuid": uuid, "contexts": {"world": "lobby"},
+        }));
+        assert_ne!(
+            lobby["prefix"], "L ",
+            "lobby prefix must be removed: {lobby}"
+        );
+        let nether = fixture.result(json!({
+            "v": 1, "op": "prefix", "uuid": uuid, "contexts": {"world": "nether"},
+        }));
+        assert_eq!(
+            nether["prefix"], "N ",
+            "nether prefix must survive: {nether}"
+        );
+
+        fixture.result(json!({
+            "v": 1,
+            "op": "addGroupPrefix",
+            "name": "vip",
+            "value": "GL ",
+            "priority": 100,
+            "contexts": {"world": "lobby"},
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "addGroupPrefix",
+            "name": "vip",
+            "value": "GN ",
+            "priority": 100,
+            "contexts": {"world": "nether"},
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "removeGroupPrefix",
+            "name": "vip",
+            "priority": 100,
+            "contexts": {"world": "lobby"},
+        }));
+        let group = block_on(fixture.runtime.group("vip"));
+        assert!(
+            group.is_ok(),
+            "group read failed: {:?}",
+            group.as_ref().err()
+        );
+        if let Ok(group) = group {
+            let prefixes = group.group["prefixes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !prefixes
+                    .iter()
+                    .any(|entry| entry["value"] == "GL " && entry["contexts"]["world"] == "lobby")
+            );
+            assert!(
+                prefixes
+                    .iter()
+                    .any(|entry| entry["value"] == "GN " && entry["contexts"]["world"] == "nether")
+            );
+        }
+
+        fixture.result(json!({
+            "v": 1, "op": "createTrack", "name": "ctxstaff", "groups": ["vip"],
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "setUserTrack",
+            "id": uuid,
+            "track": "ctxstaff",
+            "group": "vip",
+            "contexts": {"world": "lobby"},
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "clearUserTrack",
+            "id": uuid,
+            "track": "ctxstaff",
+            "contexts": {"world": "lobby"},
+        }));
+        let user = block_on(fixture.runtime.user(&uuid));
+        assert!(user.is_ok(), "user read failed: {:?}", user.as_ref().err());
+        if let Ok(user) = user {
+            let parents = user.user["parents"].as_array().cloned().unwrap_or_default();
+            assert!(
+                !parents.iter().any(
+                    |parent| parent["group"] == "vip" && parent["contexts"]["world"] == "lobby"
+                ),
+                "lobby track assignment must be cleared: {parents:?}"
+            );
+        }
+
+        fixture.result(json!({
+            "v": 1, "op": "createGroup", "name": "ctxparent",
+        }));
+        fixture.result(json!({
+            "v": 1, "op": "createTrack", "name": "grouptrack", "groups": ["ctxparent"],
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "setGroupTrack",
+            "name": "vip",
+            "track": "grouptrack",
+            "group": "ctxparent",
+            "contexts": {"world": "lobby"},
+        }));
+        fixture.result(json!({
+            "v": 1,
+            "op": "clearGroupTrack",
+            "name": "vip",
+            "track": "grouptrack",
+            "contexts": {"world": "lobby"},
+        }));
+        let group = block_on(fixture.runtime.group("vip"));
+        if let Ok(group) = group {
+            let parents = group.group["parents"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !parents.iter().any(|parent| parent["group"] == "ctxparent"
+                    && parent["contexts"]["world"] == "lobby"),
+                "lobby group-track assignment must be cleared: {parents:?}"
+            );
+        }
     }
 }

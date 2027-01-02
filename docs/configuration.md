@@ -282,6 +282,10 @@ Worth knowing before enabling it:
 - **Mutations fail closed when the write tier is off.** A disabled bridge write
   tier or read-only standalone store returns `write_disabled`; errors from the
   hub/local store are returned with their stable error code.
+- **Scoped removals preserve contexts.** `clearUserTrack`, `clearGroupTrack`, and
+  user/group prefix/suffix removals forward the normalized `contexts` (and
+  `temporary` as `tempOnly` where supported); operations that cannot apply contexts
+  reject a non-empty `contexts` map with `invalid_body`.
 - **Not exposed over IPC:** editor/tree session links, paste/verbose commands,
   standalone export/import files, and placeholders. There is no push event
   either; callers poll `revision`.
