@@ -713,7 +713,8 @@ impl Runtime {
             || current.bridge.stale_grace_seconds != loaded.bridge.stale_grace_seconds
             || current.bridge.require_write_node != loaded.bridge.require_write_node
             || current.bridge.apply_to_ops != loaded.bridge.apply_to_ops;
-        let ipc_changed = current.ipc.allowed_plugins != loaded.ipc.allowed_plugins;
+        let ipc_changed = current.ipc.allowed_plugins != loaded.ipc.allowed_plugins
+            || current.ipc.write_plugins != loaded.ipc.write_plugins;
         let mut applied_fields = Vec::new();
         if chat_changed {
             applied_fields.push("chat/display");
@@ -721,8 +722,11 @@ impl Runtime {
         if bridge_policy_changed {
             applied_fields.push("bridge/policy");
         }
-        if ipc_changed {
+        if current.ipc.allowed_plugins != loaded.ipc.allowed_plugins {
             applied_fields.push("ipc.allowed_plugins");
+        }
+        if current.ipc.write_plugins != loaded.ipc.write_plugins {
+            applied_fields.push("ipc.write_plugins");
         }
 
         let (web_base_url_changed, web_paste_url_changed) = {
@@ -1606,6 +1610,52 @@ impl Runtime {
         });
     }
 
+    /// Records the highest hub revision observed by any operation.
+    pub fn observe_revision(&self, revision: u64) {
+        let mut status = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        status.revision = status.revision.max(revision);
+    }
+
+    /// Invalidates or refreshes the cache/display state affected by a user write.
+    pub async fn sync_after_user_write(&self, target: &str) {
+        if let Some(player) = self.online_player_for_target(target) {
+            if let Err(error) = self.refresh_player(&player).await {
+                warn!(%error, %target, "stonyperms refresh after IPC write failed");
+                return;
+            }
+            self.update_display_name(&player);
+            return;
+        }
+        if let Ok(uuid) = Uuid::parse_str(target.trim()) {
+            self.invalidate_user(uuid);
+        }
+    }
+
+    /// Invalidates the cache and rebuilds it for online players after a global write.
+    pub async fn sync_after_global_write(&self) -> stonyperms_core::Result<()> {
+        self.invalidate_all();
+        if let Some(server) = &self.server {
+            self.refresh_all(server).await?;
+        }
+        Ok(())
+    }
+
+    fn online_player_for_target(&self, target: &str) -> Option<Player> {
+        let server = self.server.as_ref()?;
+        let target = target.trim();
+        if let Ok(uuid) = Uuid::parse_str(target) {
+            server
+                .get_all_players()
+                .into_iter()
+                .find(|player| uuid_of(player) == uuid)
+        } else {
+            server.get_player_by_name(target)
+        }
+    }
+
     /// Invalidates one user's cache, used after a user write.
     pub fn invalidate_user(&self, uuid: Uuid) {
         if self.is_standalone() {
@@ -1741,7 +1791,11 @@ impl Runtime {
     /// Fetches `GET /v1/health`, or the local equivalent.
     pub async fn health(&self) -> stonyperms_core::Result<Health> {
         match &self.backend {
-            Backend::Bridge(client) => client.health().await,
+            Backend::Bridge(client) => {
+                let health = client.health().await?;
+                self.observe_revision(health.revision);
+                Ok(health)
+            }
             Backend::Standalone(local) => Ok(Health {
                 status: "ok".to_owned(),
                 schema_version: 1,
@@ -1749,6 +1803,31 @@ impl Runtime {
                 write_enabled: self.config.standalone.write_enabled,
                 sse_enabled: false,
             }),
+        }
+    }
+
+    /// Fetches one page of stored users.
+    pub async fn list_users(
+        &self,
+        group: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> stonyperms_core::Result<stonyperms_core::model::UsersPage> {
+        match &self.backend {
+            Backend::Bridge(client) => client.list_users(group, limit, offset).await,
+            Backend::Standalone(local) => Ok(local.users_page(limit, offset, group)),
+        }
+    }
+
+    /// Deletes one user record.
+    pub async fn delete_user(
+        &self,
+        id: &str,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
+        match &self.backend {
+            Backend::Bridge(client) => client.delete_user(id, actor).await.map(mutation),
+            Backend::Standalone(local) => local.delete_user(id, actor),
         }
     }
 
@@ -2016,12 +2095,24 @@ impl Runtime {
         track: &str,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.clear_track_with_contexts(id, track, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user's track assignment scoped to contexts.
+    pub async fn clear_track_with_contexts(
+        &self,
+        id: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .clear_user_track(id, track, actor)
+                .clear_user_track_with_contexts(id, track, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.clear_track(id, track, &BTreeMap::new(), actor),
+            Backend::Standalone(local) => local.clear_track(id, track, contexts, actor),
         }
     }
 
@@ -2052,14 +2143,24 @@ impl Runtime {
         track: &str,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.clear_group_track_with_contexts(name, track, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group's track assignment scoped to contexts.
+    pub async fn clear_group_track_with_contexts(
+        &self,
+        name: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .clear_group_track(name, track, actor)
+                .clear_group_track_with_contexts(name, track, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => {
-                local.clear_group_track(name, track, &BTreeMap::new(), actor)
-            }
+            Backend::Standalone(local) => local.clear_group_track(name, track, contexts, actor),
         }
     }
 
@@ -2713,12 +2814,27 @@ impl Runtime {
         priority: i32,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.remove_prefix_with_contexts(id, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user prefix by priority with optional contexts and temporary-only filtering.
+    pub async fn remove_prefix_with_contexts(
+        &self,
+        id: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .remove_prefix(id, priority, actor)
+                .remove_prefix_with_contexts(id, priority, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.remove_prefix(id, priority, actor),
+            Backend::Standalone(local) => {
+                local.remove_prefix_match(id, priority, None, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -2771,12 +2887,27 @@ impl Runtime {
         priority: i32,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.remove_suffix_with_contexts(id, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user suffix by priority with optional contexts and temporary-only filtering.
+    pub async fn remove_suffix_with_contexts(
+        &self,
+        id: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .remove_suffix(id, priority, actor)
+                .remove_suffix_with_contexts(id, priority, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.remove_suffix(id, priority, actor),
+            Backend::Standalone(local) => {
+                local.remove_suffix_match(id, priority, None, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -3143,12 +3274,27 @@ impl Runtime {
         priority: i32,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.group_remove_prefix_with_contexts(name, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group prefix by priority with optional contexts and temporary-only filtering.
+    pub async fn group_remove_prefix_with_contexts(
+        &self,
+        name: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_remove_prefix(name, priority, actor)
+                .group_remove_prefix_with_contexts(name, priority, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_remove_prefix(name, priority, actor),
+            Backend::Standalone(local) => {
+                local.group_remove_prefix_match(name, priority, None, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -3201,12 +3347,27 @@ impl Runtime {
         priority: i32,
         actor: Option<&str>,
     ) -> stonyperms_core::Result<MutationResponse> {
+        self.group_remove_suffix_with_contexts(name, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group suffix by priority with optional contexts and temporary-only filtering.
+    pub async fn group_remove_suffix_with_contexts(
+        &self,
+        name: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> stonyperms_core::Result<MutationResponse> {
         match &self.backend {
             Backend::Bridge(client) => client
-                .group_remove_suffix(name, priority, actor)
+                .group_remove_suffix_with_contexts(name, priority, temp_only, contexts, actor)
                 .await
                 .map(mutation),
-            Backend::Standalone(local) => local.group_remove_suffix(name, priority, actor),
+            Backend::Standalone(local) => {
+                local.group_remove_suffix_match(name, priority, None, temp_only, contexts, actor)
+            }
         }
     }
 
@@ -4553,6 +4714,7 @@ region = "old"
 
 [ipc]
 allowed_plugins = ["old-plugin"]
+write_plugins = ["old-writer"]
 "#;
         assert!(std::fs::write(&config_path, initial_toml).is_ok());
         let loaded = Config::load(&config_path);
@@ -4592,6 +4754,7 @@ region = "new"
 
 [ipc]
 allowed_plugins = ["new-plugin"]
+write_plugins = ["new-writer"]
 "#;
         assert!(std::fs::write(&config_path, updated_toml).is_ok());
         let summary = runtime.reload_config();
@@ -4606,6 +4769,7 @@ allowed_plugins = ["new-plugin"]
         assert!(summary.applied_fields.contains(&"chat/display"));
         assert!(summary.applied_fields.contains(&"bridge/policy"));
         assert!(summary.applied_fields.contains(&"ipc.allowed_plugins"));
+        assert!(summary.applied_fields.contains(&"ipc.write_plugins"));
         assert!(summary.restart_required_fields.contains(&"api.base_url"));
         assert!(
             summary
@@ -4628,6 +4792,8 @@ allowed_plugins = ["new-plugin"]
         assert!(!active.bridge.apply_to_ops);
         assert!(active.ipc.allows("new-plugin"));
         assert!(!active.ipc.allows("old-plugin"));
+        assert!(active.ipc.allows_write("new-writer"));
+        assert!(!active.ipc.allows_write("old-writer"));
         // Structural changes are reported, not half-applied to the live client/schedulers.
         assert_eq!(active.api.base_url, "http://127.0.0.1:8737");
         assert_eq!(active.bridge.refresh_seconds, 30);
@@ -4835,14 +5001,30 @@ allowed_plugins = ["new-plugin"]
         );
     }
 
-    #[derive(Default)]
     struct CaptureTransport {
         requests: Mutex<Vec<HttpRequest>>,
+        response: Vec<u8>,
+    }
+
+    impl Default for CaptureTransport {
+        fn default() -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                response: b"{}".to_vec(),
+            }
+        }
     }
 
     impl CaptureTransport {
         fn new() -> Arc<Self> {
             Arc::new(Self::default())
+        }
+
+        fn responding(body: &str) -> Arc<Self> {
+            Arc::new(Self {
+                requests: Mutex::new(Vec::new()),
+                response: body.as_bytes().to_vec(),
+            })
         }
 
         fn requests(&self) -> Vec<HttpRequest> {
@@ -4866,10 +5048,104 @@ allowed_plugins = ["new-plugin"]
                 Ok(HttpResponse {
                     status: 200,
                     headers: BTreeMap::new(),
-                    body: b"{}".to_vec(),
+                    body: self.response.clone(),
                 })
             })
         }
+    }
+
+    #[test]
+    fn ipc_revision_tracks_health_and_survives_in_status_and_refusals() {
+        let transport = CaptureTransport::responding(
+            r#"{"status":"ok","schemaVersion":1,"revision":42,"writeEnabled":false,"sseEnabled":false}"#,
+        );
+        let mut settings = Config::with_defaults();
+        settings.mode = Mode::Bridge;
+        settings.api.base_url = "http://127.0.0.1:8737".to_owned();
+        settings.api.token = "read-token-0123456789abcdef".to_owned();
+        settings.ipc.allowed_plugins = vec!["ipc-probe".to_owned()];
+        let mut runtime =
+            Runtime::bridge(settings.clone(), PathBuf::from("/tmp/sp-ipc-revision-test"));
+        runtime.backend =
+            Backend::Bridge(Box::new(StonyPermsClient::new(transport.clone(), settings)));
+
+        let health = block_on(crate::ipc::handle(
+            &runtime,
+            "ipc-probe",
+            br#"{"v":1,"op":"health"}"#,
+        ));
+        let health: serde_json::Value =
+            serde_json::from_slice(&health).unwrap_or(serde_json::Value::Null);
+        assert_eq!(health["result"]["revision"], 42);
+        assert_eq!(runtime.status().revision, 42);
+
+        let status = block_on(crate::ipc::handle(
+            &runtime,
+            "ipc-probe",
+            br#"{"v":1,"op":"status"}"#,
+        ));
+        let status: serde_json::Value =
+            serde_json::from_slice(&status).unwrap_or(serde_json::Value::Null);
+        assert_eq!(status["result"]["revision"], 42);
+        assert_eq!(status["revision"], 42);
+
+        let refused = block_on(crate::ipc::handle(
+            &runtime,
+            "not-allowed",
+            br#"{"v":1,"op":"status"}"#,
+        ));
+        let refused: serde_json::Value =
+            serde_json::from_slice(&refused).unwrap_or(serde_json::Value::Null);
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["revision"], 42);
+    }
+
+    #[test]
+    fn ipc_user_write_invalidates_cached_snapshot() {
+        let transport = CaptureTransport::new();
+        let mut settings = Config::with_defaults();
+        settings.mode = Mode::Bridge;
+        settings.api.base_url = "http://127.0.0.1:8737".to_owned();
+        settings.api.token = "read-token-0123456789abcdef".to_owned();
+        settings.api.write_enabled = true;
+        settings.api.write_token = "write-token-0123456789abcdef".to_owned();
+        settings.ipc.allowed_plugins = vec!["ipc-probe".to_owned()];
+        settings.ipc.write_plugins = vec!["ipc-probe".to_owned()];
+        let mut runtime = Runtime::bridge(settings.clone(), PathBuf::from("/tmp/sp-ipc-sync-test"));
+        runtime.backend =
+            Backend::Bridge(Box::new(StonyPermsClient::new(transport.clone(), settings)));
+        let uuid = Uuid::from_u64_pair(0x1234, 0x5678);
+        let contexts = BTreeMap::new();
+        runtime
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(
+                uuid,
+                &contexts,
+                snapshot(true),
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                None,
+            );
+        assert_eq!(runtime.cache_len(), 1);
+        let request = serde_json::to_vec(&serde_json::json!({
+            "v": 1,
+            "op": "setPermission",
+            "id": uuid.to_string(),
+            "key": NODE,
+            "value": false,
+        }))
+        .unwrap_or_default();
+        let reply = block_on(crate::ipc::handle(&runtime, "ipc-probe", &request));
+        let reply: serde_json::Value =
+            serde_json::from_slice(&reply).unwrap_or(serde_json::Value::Null);
+        assert_eq!(reply["ok"], true, "IPC write failed: {reply}");
+        assert_eq!(
+            runtime.cache_len(),
+            0,
+            "a successful user write must invalidate the cached snapshot"
+        );
     }
 
     fn request_json_strings(request: &HttpRequest, field: &str) -> Option<Vec<String>> {

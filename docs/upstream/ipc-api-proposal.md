@@ -1,5 +1,11 @@
 # Proposal: the IPC surface this adapter could expose
 
+> **Status:** the read/write request/response surface described here is implemented in
+> `crates/stonyperms-pumpkin/src/ipc.rs`; writes require the separate
+> `ipc.write_plugins` allowlist. Push events remain unavailable on the host, so callers poll
+> the `revision` carried by every response. See `[ipc]` in
+> [`docs/configuration.md`](../configuration.md#ipc) for the current operation list.
+
 Pumpkin has no `ServicesManager`, no `ServicesManager`-style registry, and no
 PlaceholderAPI. What it does have is `pumpkin-plugin-api/wit/ipc.wit`:
 

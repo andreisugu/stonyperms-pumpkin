@@ -676,17 +676,28 @@ impl StonyPermsClient {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.remove_prefix_with_contexts(id, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user prefix by priority with optional contexts and temp-only filtering.
+    pub async fn remove_prefix_with_contexts(
+        &self,
+        id: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/users/{}/prefixes/{priority}",
                 percent_encode(id.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            temp_only,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Adds a user suffix.
@@ -749,17 +760,28 @@ impl StonyPermsClient {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.remove_suffix_with_contexts(id, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user suffix by priority with optional contexts and temp-only filtering.
+    pub async fn remove_suffix_with_contexts(
+        &self,
+        id: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/users/{}/suffixes/{priority}",
                 percent_encode(id.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            temp_only,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Promotes a user along a track.
@@ -1159,17 +1181,28 @@ impl StonyPermsClient {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.group_remove_prefix_with_contexts(name, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group prefix with optional contexts and temp-only filtering.
+    pub async fn group_remove_prefix_with_contexts(
+        &self,
+        name: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/groups/{}/prefixes/{priority}",
                 percent_encode(name.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            temp_only,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Adds a group suffix.
@@ -1232,17 +1265,28 @@ impl StonyPermsClient {
         priority: i32,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.group_remove_suffix_with_contexts(name, priority, false, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group suffix with optional contexts and temp-only filtering.
+    pub async fn group_remove_suffix_with_contexts(
+        &self,
+        name: &str,
+        priority: i32,
+        temp_only: bool,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/groups/{}/suffixes/{priority}",
                 percent_encode(name.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            temp_only,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Creates a track.
@@ -1370,18 +1414,28 @@ impl StonyPermsClient {
         track: &str,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.clear_user_track_with_contexts(id, track, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a user's track assignment scoped to contexts.
+    pub async fn clear_user_track_with_contexts(
+        &self,
+        id: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/users/{}/tracks/{}",
                 context::percent_encode(id.trim()),
                 context::percent_encode(track.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            false,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Assigns a group to a group through a track: `POST /v1/groups/{name}/tracks/{track}`.
@@ -1416,18 +1470,28 @@ impl StonyPermsClient {
         track: &str,
         actor: Option<&str>,
     ) -> Result<WriteResponse> {
-        self.write(
-            Method::DELETE,
-            &format!(
+        self.clear_group_track_with_contexts(name, track, &BTreeMap::new(), actor)
+            .await
+    }
+
+    /// Removes a group's track assignment scoped to contexts.
+    pub async fn clear_group_track_with_contexts(
+        &self,
+        name: &str,
+        track: &str,
+        contexts: &BTreeMap<String, String>,
+        actor: Option<&str>,
+    ) -> Result<WriteResponse> {
+        let path = with_context_query(
+            format!(
                 "/v1/groups/{}/tracks/{}",
                 context::percent_encode(name.trim()),
                 context::percent_encode(track.trim())
             ),
-            None,
-            actor,
-            None,
-        )
-        .await
+            contexts,
+            false,
+        );
+        self.write(Method::DELETE, &path, None, actor, None).await
     }
 
     /// Applies a mass update or delete: `POST /v1/bulkupdate`.
@@ -1795,4 +1859,23 @@ fn percent_encode(value: &str) -> String {
         }
     }
     out
+}
+
+fn with_context_query(
+    mut path: String,
+    contexts: &BTreeMap<String, String>,
+    temp_only: bool,
+) -> String {
+    let mut query = context::query_string(contexts);
+    if temp_only {
+        if !query.is_empty() {
+            query.push('&');
+        }
+        query.push_str("tempOnly=true");
+    }
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query);
+    }
+    path
 }

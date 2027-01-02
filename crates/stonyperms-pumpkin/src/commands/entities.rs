@@ -147,17 +147,7 @@ const AFFIX_EXAMPLES: [(&str, &str); 2] = [
 /// display names. An offline target is invalidated by UUID when the operator named one; a username
 /// cannot be mapped to a cache key without another request, and the periodic refresh covers it.
 pub(crate) async fn after_user_write(context: &Ctx<'_>, target: &str) {
-    if let Some(player) = context.online_player(target) {
-        if let Err(error) = context.runtime.refresh_player(&player).await {
-            tracing::warn!(%error, %target, "stonyperms refresh after write failed");
-            return;
-        }
-        context.runtime.update_display_name(&player);
-        return;
-    }
-    if let Ok(uuid) = uuid::Uuid::parse_str(target.trim()) {
-        context.runtime.invalidate_user(uuid);
-    }
+    context.runtime.sync_after_user_write(target).await;
 }
 
 /// Drops the whole cache after a group or track write and rebuilds it for online players.
@@ -166,8 +156,7 @@ pub(crate) async fn after_user_write(context: &Ctx<'_>, target: &str) {
 /// to perform; the rebuild keeps `check` answering from a warm cache instead of failing closed
 /// until the next scheduler tick.
 pub(crate) async fn after_global_write(context: &Ctx<'_>) {
-    context.runtime.invalidate_all();
-    if let Err(error) = context.runtime.refresh_all(context.server).await {
+    if let Err(error) = context.runtime.sync_after_global_write().await {
         context.send_err("Cache rebuild after write failed", &error);
     }
 }
