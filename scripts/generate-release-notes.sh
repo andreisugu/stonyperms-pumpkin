@@ -57,8 +57,14 @@ if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
         printf 'generate-release-notes: %s must contain the exact heading: %s\n' "$CURATED_FILE" "$expected_heading" >&2
         exit 1
     fi
-    if ! grep -Eq '^###[[:space:]]+[^[:space:]]' "$CURATED_FILE" || ! grep -Eq '^- .+' "$CURATED_FILE"; then
-        printf 'generate-release-notes: %s must include at least one ### section and a bulleted highlight\n' "$CURATED_FILE" >&2
+    if ! awk -v heading="$expected_heading" '
+        $0 == heading { in_section = 1; next }
+        in_section && /^##[[:space:]]/ { in_section = 0 }
+        in_section && /^###[[:space:]]+[^[:space:]]/ { in_subsection = 1 }
+        in_section && in_subsection && /^[[:space:]]*[-*+][[:space:]]+[^[:space:]]/ { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$CURATED_FILE"; then
+        printf 'generate-release-notes: %s must include at least one ### subsection with a bulleted highlight under %s\n' "$CURATED_FILE" "$expected_heading" >&2
         exit 1
     fi
     HAS_CURATED=true

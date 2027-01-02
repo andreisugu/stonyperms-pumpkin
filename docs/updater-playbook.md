@@ -82,9 +82,9 @@ below is proven with real command output:
 
 - **Write the highlights before tagging:** Every versioned release (`vX.Y.Z`) MUST commit
   `docs/releases/vX.Y.Z.md` with the exact heading `` ## Highlights in `vX.Y.Z` `` and at least one
-  `###` section with bulleted highlights. `scripts/generate-release-notes.sh` and every Release
-  workflow refuse to publish a versioned tag without it; commit-only notes are not an acceptable
-  fallback. The rolling `nightly` channel is exempt.
+  `###` section containing a bulleted highlight (`-`, `*`, or `+` marker). `scripts/generate-release-notes.sh`
+  and every Release workflow refuse to publish a versioned tag without it; commit-only notes are
+  not an acceptable fallback. The rolling `nightly` channel is exempt.
 
 ### 1.1 Intake, Multi-Issue Batching & Non-Spam Blocker Policy
 List all open `upstream-release` issues across all three repos:
