@@ -259,37 +259,7 @@ jobs:
             --jq '"\(.tagName) prerelease=\(.isPrerelease) target=\(.targetCommitish) url=\(.url) assets=\([.assets[].name] | sort | join(","))"'
 
       - name: Prepare Pumpkin Market metadata
-        run: |
-          python3 - <<'PY'
-          import json, re
-          from pathlib import Path
-
-          # Pumpkin Market renders uploaded screenshots in its native gallery above the
-          # description and does not constrain raw wide <img> tags inside .pd-prose.
-          # Strip redundant wide inline banner/screenshot images so the listing never
-          # overflows behind the sidebar, keeping shields badges and all documentation intact.
-          raw = Path("docs/storefront/pumpkin.md").read_text(encoding="utf-8")
-          lines = [
-              line
-              for line in raw.splitlines()
-              if "storefront-banner-pumpkin.png" not in line
-              and "stonyperms-web-editor.png" not in line
-          ]
-          body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-          description = "# StonyPerms for PumpkinMC\n\n" + body
-          commands = json.loads(Path(".github/market-commands.json").read_text(encoding="utf-8"))
-          Path("market-metadata.json").write_text(
-              json.dumps(
-                  {
-                      "translatedDescriptions": {"en-US": description},
-                      "commands": commands,
-                  },
-                  indent=2,
-              )
-              + "\n",
-              encoding="utf-8",
-          )
-          PY
+        run: python3 -B scripts/build-market-metadata.py --output market-metadata.json
 
       - name: Publish to Pumpkin Market
         uses: damienmillet/pumpkinmc-market-action@0b01dcc9def544800faa0cb864083f31b8b132a7 # v1.1.0
