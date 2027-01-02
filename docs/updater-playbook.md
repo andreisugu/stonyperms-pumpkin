@@ -586,3 +586,10 @@ these, and append new entries across all 3 repos whenever future upgrades uncove
     consistently in chat and tablist instead of leaking literal `#RRGGBB` text. Whenever touching
     `web/`, run `node scripts/web-smoke.mjs` to catch JS exceptions, broken assets, and clipped
     mobile navbar controls at `390×844`.
+17. **Pumpkin Market WASM 5 MiB Upload Ceiling:**
+    Pumpkin Market rejected the `v0.5.14` standard WASM at 5,401,299 bytes with HTTP 413
+    (`WASM file too large`), while `v0.5.13` at 5,081,947 bytes was accepted. Keep the shipped
+    standard component below 5 MiB (5,242,880 bytes) via the workspace release profile
+    (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`).
+    `release.yml` fails before upload if the Market artifact exceeds the ceiling; validate the
+    optimized component with the real Pumpkin smoke tests before tagging.

@@ -24,6 +24,9 @@ env:
   WASM_TARGET: wasm32-wasip3
   WASI_SDK_VERSION: "35.0"
   WASI_SDK_SHA256: "92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72"
+  # Pumpkin Market rejected v0.5.14 (5,401,299 bytes) with HTTP 413 while the
+  # v0.5.13 component (5,081,947 bytes) was accepted; enforce the 5 MiB ceiling.
+  PUMPKIN_MARKET_MAX_WASM_BYTES: "5242880"
 
 jobs:
   release:
@@ -98,6 +101,13 @@ jobs:
           test -s "$artifact"
           mkdir -p dist
           cp "$artifact" "dist/stonyperms-pumpkin-${VERSION}.wasm"
+          size=$(stat -c %s "dist/stonyperms-pumpkin-${VERSION}.wasm")
+          max="$PUMPKIN_MARKET_MAX_WASM_BYTES"
+          if (( size > max )); then
+            printf '::error::Pumpkin Market upload limit is %s bytes (5 MiB); standard WASM is %s bytes\n' "$max" "$size" >&2
+            exit 1
+          fi
+          printf 'Standard WASM size: %s bytes (Market limit: %s bytes)\n' "$size" "$max"
 
       - name: Install wasi-sdk ${{ env.WASI_SDK_VERSION }}
         run: |
