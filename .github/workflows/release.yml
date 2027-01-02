@@ -75,6 +75,12 @@ jobs:
       - name: Assert the tag names the version this commit reports
         run: ./scripts/git-version.sh --tag "$TAG"
 
+      - name: Require curated release description
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/generate-release-notes.sh "$TAG" "" "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" >/dev/null
+
       - name: Verify spec/SHA256SUMS
         run: (cd spec && sha256sum -c SHA256SUMS)
 
