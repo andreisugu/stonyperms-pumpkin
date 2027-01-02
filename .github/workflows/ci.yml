@@ -292,6 +292,9 @@ jobs:
       - name: cargo build --release --target ${{ env.WASM_TARGET }}
         run: cargo build -p stonyperms-pumpkin --release --locked --target "$WASM_TARGET"
 
+      - name: Enforce Pumpkin Market 5 MiB WASM ceiling
+        run: ./scripts/check-wasm-size.sh "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
+
       - name: Smoke-test component on real Pumpkin host (standalone + bridge)
         run: ./scripts/smoke-test.sh --mode both "target/$WASM_TARGET/release/stonyperms_pumpkin.wasm"
 
