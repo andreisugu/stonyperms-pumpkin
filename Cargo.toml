@@ -32,3 +32,12 @@ pumpkin-plugin-api = "0.3.0"
 wstd = "0.7.0"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 getrandom = "0.4"
+
+# Keep the shipped WASI component compact enough for storefront upload limits:
+# size-first codegen, link-time optimization, symbol stripping and abort unwinding.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
