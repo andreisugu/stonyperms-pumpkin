@@ -171,6 +171,33 @@ def pinned_host_version(repo_root: Path | None = None) -> str:
     return m.group(1)
 
 
+def pinned_crate_git_tag(repo_root: Path | None = None) -> str | None:
+    """Git tag pinning pumpkin-plugin-api in Cargo.lock (URL-decoded), or None for non-git pins."""
+    root = repo_root or REPO_ROOT
+    lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
+    m = re.search(
+        r'name = "pumpkin-plugin-api"\nversion = "[^"]+"\nsource = "git\+[^"]*[?&]tag=([^&#"]+)',
+        lock_text,
+    )
+    if not m:
+        return None
+    return urllib.parse.unquote(m.group(1))
+
+
+def check_pin_lockstep(repo_root: Path | None = None) -> str | None:
+    """Error message when the pumpkin-plugin-api git tag and the smoke-test host pin drift apart."""
+    tag = pinned_crate_git_tag(repo_root)
+    if tag is None:
+        return None
+    host = pinned_host_version(repo_root)
+    if tag != host:
+        return (
+            f"pin lockstep: Cargo.lock pumpkin-plugin-api git tag `{tag}` does not match "
+            f"PUMPKIN_VERSION `{host}` in scripts/smoke-test.sh"
+        )
+    return None
+
+
 def parse_crates_index(index_text: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in index_text.splitlines() if line.strip()]
 
@@ -362,6 +389,14 @@ def main(argv: list[str] | None = None) -> int:
 
     findings: list[Finding] = []
     errors: list[str] = []
+
+    # 0. Lockstep: the pumpkin-plugin-api git tag (Cargo.lock) must match the smoke-test host pin.
+    lockstep_error = check_pin_lockstep()
+    if lockstep_error:
+        errors.append(lockstep_error)
+        print(f"ERROR: {lockstep_error}", file=sys.stderr)
+    else:
+        print(f"Pin lockstep      api_git_tag={pinned_crate_git_tag() or '(non-git pin)'}  host={pinned_host}")
 
     # Optional informational WIT context (never fails the run on its own)
     wit_ver, wit_path = "", ""

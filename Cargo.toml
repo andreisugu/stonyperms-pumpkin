@@ -28,7 +28,7 @@ regex = "1.11"
 time = { version = "0.3", features = ["formatting", "macros"] }
 http = "1.6"
 tracing = "0.1"
-pumpkin-plugin-api = "0.3.0"
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.1+26.4.1-26.70" }
 wstd = "0.7.0"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 getrandom = "0.4"

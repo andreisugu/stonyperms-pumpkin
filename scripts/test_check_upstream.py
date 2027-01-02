@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -66,6 +67,40 @@ class PumpkinUpstreamWatchTests(unittest.TestCase):
         assert f_new is not None
         self.assertEqual(f_new.dedup_key, "pumpkin:0.3.2+26.4.1-26.71")
         self.assertEqual(f_new.labels, ("upstream-release", "upstream:pumpkin"))
+
+    def test_pin_lockstep_matches_smoke_test_host(self) -> None:
+        lock_template = (
+            '[[package]]\nname = "pumpkin-plugin-api"\nversion = "{ver}"\n'
+            'source = "git+https://github.com/Pumpkin-MC/Pumpkin?tag={tag}#07c5eb10"\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "smoke-test.sh").write_text(
+                'PUMPKIN_VERSION="${PUMPKIN_VERSION:-0.3.1+26.4.1-26.70}"\n', encoding="utf-8"
+            )
+            # Matching git tag (Cargo URL-encodes '+' as '%2B') -> decoded, no error.
+            (root / "Cargo.lock").write_text(
+                lock_template.format(ver="0.3.1+26.4.1-26.70", tag="0.3.1%2B26.4.1-26.70"), encoding="utf-8"
+            )
+            self.assertEqual(MOD.pinned_crate_git_tag(root), "0.3.1+26.4.1-26.70")
+            self.assertIsNone(MOD.check_pin_lockstep(root))
+            # Drifted tag -> error naming both pins.
+            (root / "Cargo.lock").write_text(
+                lock_template.format(ver="0.3.0+26.4-26.70", tag="0.3.0%2B26.4-26.70"), encoding="utf-8"
+            )
+            err = MOD.check_pin_lockstep(root)
+            assert err is not None
+            self.assertIn("0.3.0+26.4-26.70", err)
+            self.assertIn("0.3.1+26.4.1-26.70", err)
+            # Non-git (registry) pin -> lockstep check does not apply.
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "pumpkin-plugin-api"\nversion = "0.3.0+26.4-26.70"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+                encoding="utf-8",
+            )
+            self.assertIsNone(MOD.pinned_crate_git_tag(root))
+            self.assertIsNone(MOD.check_pin_lockstep(root))
 
     def test_issue_exists_uses_marker_search(self) -> None:
         finding = MOD.Finding("pumpkin:0.3.2+26.4.1-26.71", "T", "B", ("upstream-release", "upstream:pumpkin"))
